@@ -4667,7 +4667,25 @@ exports.getDiagnosticoSublimacionBusint = onCallAuth(
       };
     }
 
-    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, facturasConcepto, entradasProveedor, advertencias };
+    // 6) (2026-11-29) "Entrada proveedor especial": asi carga Busint el VALOR de la factura de insumos (entrada 19999, factura
+    // CUC-49049, 29/10/2026): una sola linea "INSUMOS", cant 1, costo = Base IVA (8.829.729 = neto sin IVA y con descuento), concepto
+    // CINSD; IVA 1.677.649, retencion 220.743, total 10.286.635. Se buscan las tablas candidatas y las filas de esa factura.
+    const tablasEspecial = tablas.filter((t) => /entrada/i.test(t) && /(prov|especial|\besp)/i.test(t)).slice(0, 8);
+    const entradasEspeciales = [];
+    for (const tabla of tablasEspecial) {
+      const filas = await seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla));
+      if (!filas) continue;
+      const hallazgo = filas.filter((f) => Object.keys(f).some((k) => { const v = clave(f[k]).toUpperCase(); return v === "CUC-49049" || v === "19999"; }));
+      entradasEspeciales.push({
+        tabla,
+        totalFilas: filas.length,
+        columnas: filas.length ? Object.keys(filas[0]) : [],
+        filasDeLaFacturaCUC49049: hallazgo.slice(0, 5).map(compacta),
+        muestraUltimas: hallazgo.length ? [] : filas.slice(-3).map(compacta),
+      });
+    }
+
+    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, facturasConcepto, entradasProveedor, tablasEntradaEspecial: tablasEspecial, entradasEspeciales, advertencias };
   }
 );
 
