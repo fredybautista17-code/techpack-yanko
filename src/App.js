@@ -15353,6 +15353,9 @@ function BusintCatalogoTestView() {
   const [validacionPPEsp, setValidacionPPEsp] = useState(null);
   const [cargandoValidacionPC, setCargandoValidacionPC] = useState(false);
   const [validacionPC, setValidacionPC] = useState(null);
+  const [cargandoDiagSub, setCargandoDiagSub] = useState(false);
+  const [diagSub, setDiagSub] = useState(null);
+  const [diagSubCopiado, setDiagSubCopiado] = useState(false);
   const [endpointGen, setEndpointGen] = useState("");
   const [cargandoGen, setCargandoGen] = useState(false);
   const [resultadoGen, setResultadoGen] = useState(null);
@@ -15918,6 +15921,31 @@ function BusintCatalogoTestView() {
       setError(err?.message || "No se pudo validar 'pedidos pendientes'.");
     } finally {
       setCargandoValidacionPPEsp(false);
+    }
+  }
+  // (2026-11-29) Fase 0 de Zona Calor -> Sublimación/DTF: solo lee Busint (salidas a las plantas 1018 y 1015, compras de
+  // papel/tintas/protector/film y tablas de la ficha del lote). No guarda nada.
+  async function verDiagnosticoSublimacion() {
+    setCargandoDiagSub(true);
+    setError("");
+    setDiagSub(null);
+    setDiagSubCopiado(false);
+    try {
+      const llamar = httpsCallable(functionsClient, "getDiagnosticoSublimacionBusint");
+      const resp = await llamar();
+      setDiagSub(resp.data);
+    } catch (err) {
+      setError(err?.message || "No se pudo correr el diagnóstico de Sublimación.");
+    } finally {
+      setCargandoDiagSub(false);
+    }
+  }
+  async function copiarDiagnosticoSublimacion() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(diagSub, null, 2));
+      setDiagSubCopiado(true);
+    } catch (e) {
+      setError("No se pudo copiar; selecciona el texto de abajo y cópialo a mano.");
     }
   }
   async function verValidacionPC() {
@@ -17247,6 +17275,32 @@ function BusintCatalogoTestView() {
           <div style={{ fontSize: 12, fontWeight: 700, color: T.slate, textTransform: "uppercase", marginBottom: 6 }}>Muestra (20 lotes más recientes)</div>
           <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 320, border: `1px solid ${T.border}` }}>
             {JSON.stringify(validacionPC.muestra, null, 2)}
+          </pre>
+        </div>
+      )}
+      <div style={{ height: 1, background: T.border, margin: "24px 0" }} />
+      <div style={{ fontWeight: 700, fontSize: 15, color: T.ink, marginBottom: 6 }}>Diagnóstico de Sublimación / DTF (Zona Calor, solo lectura)</div>
+      <div style={{ fontSize: 13, color: T.slate, marginBottom: 16 }}>
+        Busca en Busint las salidas a las plantas <code>1018</code> (Sublimación) y <code>1015</code> (DTF), las compras de papel, tintas, papel protector y PET film con su código, proveedor, costo y descuento, y las tablas de la ficha del lote. No guarda nada. Al terminar, copia el resultado y pégalo en el chat.
+      </div>
+      <div style={{ marginBottom: 16, display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <Btn onClick={verDiagnosticoSublimacion} disabled={cargandoDiagSub}>{cargandoDiagSub ? "Leyendo Busint... (puede tardar 1-2 min)" : "🔥 Correr diagnóstico de Sublimación"}</Btn>
+        {diagSub && <Btn variant="secondary" onClick={copiarDiagnosticoSublimacion}>{diagSubCopiado ? "✔ Copiado" : "📋 Copiar resultado"}</Btn>}
+      </div>
+      {diagSub && (
+        <div style={{ padding: 16, background: T.canvas, borderRadius: 10, border: `1px solid ${T.border}`, marginBottom: 16 }}>
+          <div style={{ display: "flex", gap: 16, marginBottom: 12, fontSize: 13, color: T.slate, flexWrap: "wrap" }}>
+            <span>tablas de salida halladas: <strong style={{ color: T.ink }}>{(diagSub.salidas || []).length}</strong></span>
+            <span>insumos de compras hallados: <strong style={{ color: T.ink }}>{diagSub.compras?.insumosEncontrados ?? "—"}</strong></span>
+            <span>tablas posibles de ficha: <strong style={{ color: T.ink }}>{(diagSub.tablasFicha || []).length}</strong></span>
+          </div>
+          {(diagSub.advertencias || []).length > 0 && (
+            <div style={{ padding: "8px 12px", background: T.amberBg, color: T.amber, borderRadius: 8, fontSize: 12, fontWeight: 600, marginBottom: 12 }}>
+              ⚠ {(diagSub.advertencias || []).join(" · ")}
+            </div>
+          )}
+          <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 420, border: `1px solid ${T.border}` }}>
+            {JSON.stringify(diagSub, null, 2)}
           </pre>
         </div>
       )}

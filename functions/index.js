@@ -4509,6 +4509,123 @@ exports.buscarTablasBusintBDPorNombre = onCallAuth(
   }
 );
 
+// (2026-11-29, a pedido de Fredy) FASE 0 de Zona Calor -> Sublimacion / DTF. SOLO LEE, no guarda nada.
+// Sirve para saber, antes de construir: (1) que tablas de Busint tienen las salidas a las plantas 1018
+// (SUBLIMACION IND-YKO) y 1015 (DTF INDUSTRIAS YANKO) y sus columnas; (2) que insumos (papel, tintas, papel
+// protector, PET film) se compran, con su codigo de componente, proveedor, cantidad, costo y descuento
+// ("orden de compra" + "orden de compra detalles"); (3) que tablas parecen ser la ficha del lote
+// (consumo teorico vs real, VR procesos). Solo administradores.
+exports.getDiagnosticoSublimacionBusint = onCallAuth(
+  {
+    secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY],
+    timeoutSeconds: 300,
+    memory: "1GiB",
+  },
+  async (request) => {
+    const snapUser = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+    if (snapUser.empty || !snapUser.docs[0].data().isAdmin) {
+      throw new HttpsError("permission-denied", "Solo los administradores pueden correr este diagnóstico.");
+    }
+    const advertencias = [];
+    const clave = (v) => String(v ?? "").trim().replace(/\.0+$/, "");
+    const num = (v) => (v !== undefined && v !== null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : 0);
+    const aISO = (f) => {
+      if (!f) return null;
+      if (typeof f === "string") return f.slice(0, 10);
+      if (f.year && f.month && f.day) return `${f.year}-${String(f.month).padStart(2, "0")}-${String(f.day).padStart(2, "0")}`;
+      return null;
+    };
+    const norm = (t) => String(t ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    const seguro = async (nombre, fn) => {
+      try { return await fn(); } catch (err) { advertencias.push(`${nombre}: ${err?.message || String(err)}`); return null; }
+    };
+    const PLANTAS = new Set(["1018", "1015"]);
+    const compacta = (f) => {
+      const o = {};
+      Object.keys(f || {}).forEach((k) => { const v = f[k]; o[k] = (v && typeof v === "object") ? (aISO(v) || JSON.stringify(v).slice(0, 60)) : v; });
+      return o;
+    };
+
+    // 1) Lista de tablas (swagger de Busint BD).
+    const tablas = (await seguro("lista de tablas", async () => {
+      const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
+      const swagger = await resp.json();
+      return swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum;
+    })) || [];
+    const tablasSalida = tablas.filter((t) => /salida/i.test(t) && /plant/i.test(t)).slice(0, 8);
+    const tablasInvPlanta = tablas.filter((t) => /inv.*plant|comp x salida|plantas? proc/i.test(t)).slice(0, 8);
+    const tablasFicha = tablas.filter((t) => /consumo|ficha|vr proc|procesos? lote|proceso1|insumos dig|estandar/i.test(t)).slice(0, 30);
+
+    // 2) Salidas a las plantas 1018 y 1015 en cada tabla candidata.
+    const salidas = [];
+    const vistas = new Set();
+    for (const tabla of [...tablasSalida, ...tablasInvPlanta]) {
+      if (vistas.has(tabla)) continue;
+      vistas.add(tabla);
+      const filas = await seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla));
+      if (!filas) continue;
+      const columnas = filas.length ? Object.keys(filas[0]) : [];
+      const colPlanta = columnas.filter((c) => /planta/i.test(c));
+      const deLasPlantas = colPlanta.length ? filas.filter((f) => colPlanta.some((c) => PLANTAS.has(clave(f[c])))) : [];
+      const colFecha = columnas.find((c) => /^fecha|f-?salida|fechaini/i.test(c));
+      const ordenadas = colFecha ? [...deLasPlantas].sort((a, b) => String(aISO(b[colFecha]) || "").localeCompare(String(aISO(a[colFecha]) || ""))) : deLasPlantas;
+      salidas.push({
+        tabla,
+        totalFilas: filas.length,
+        columnas,
+        columnasDePlanta: colPlanta,
+        filasDePlantas1018y1015: deLasPlantas.length,
+        ultimasDeLasPlantas: ordenadas.slice(0, 15).map(compacta),
+        muestraGeneral: deLasPlantas.length ? [] : filas.slice(-3).map(compacta),
+      });
+    }
+
+    // 3) Compras de insumos de sublimacion / DTF.
+    const [cabeceras, detalles, proveedores, componentes] = await Promise.all([
+      seguro('leer "orden de compra"', () => consultarTablaBusintBDCompleta("orden de compra")),
+      seguro('leer "orden de compra detalles"', () => consultarTablaBusintBDCompleta("orden de compra detalles")),
+      seguro('leer "maestro de proveedores"', () => consultarTablaBusintBDCompleta("maestro de proveedores")),
+      seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod")),
+    ]);
+    let compras = null;
+    if (cabeceras && detalles) {
+      const nombreProv = new Map();
+      (proveedores || []).forEach((p) => { const k = clave(p?.Codigo); if (k) nombreProv.set(k, String(p.Nombre || "").trim()); });
+      const nombreComp = new Map();
+      (componentes || []).forEach((c) => {
+        const k = clave(c?.Codcomp);
+        if (k) nombreComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+      });
+      const cabPorOC = new Map();
+      cabeceras.forEach((c) => { const k = clave(c?.NumOC); if (k) cabPorOC.set(k, { fecha: aISO(c.Fechaini), prov: nombreProv.get(clave(c.codprove)) || clave(c.codprove) }); });
+      const PATRON = /sublim|tinta|\bink\b|protec|pet film|\bdtf\b|papel|paper|fastdry|transfer|epson|plotter/i;
+      const grupos = new Map();
+      detalles.forEach((d) => {
+        const cod = clave(d?.Codcomp);
+        const nombre = nombreComp.get(cod) || "";
+        if (!PATRON.test(norm(nombre))) return;
+        const cab = cabPorOC.get(clave(d?.NumOC)) || {};
+        if (!grupos.has(cod)) grupos.set(cod, { codigo: cod, nombre, lineas: 0, proveedores: new Set(), ultima: null, unidad: new Set() });
+        const g = grupos.get(cod);
+        g.lineas += 1;
+        if (cab.prov) g.proveedores.add(cab.prov);
+        if (d.Observacion) g.unidad.add(String(d.Observacion).trim().slice(0, 30));
+        if (!g.ultima || String(cab.fecha || "") > String(g.ultima.fecha || "")) {
+          g.ultima = { orden: clave(d.NumOC), fecha: cab.fecha || null, proveedor: cab.prov || "", cantidad: num(d.Cant), costo: num(d.Costo), descuentoPct: num(d.Dsc) };
+        }
+      });
+      const lista = [...grupos.values()]
+        .map((g) => ({ ...g, proveedores: [...g.proveedores].slice(0, 5), unidad: [...g.unidad].slice(0, 3) }))
+        .sort((a, b) => String(b.ultima?.fecha || "").localeCompare(String(a.ultima?.fecha || "")))
+        .slice(0, 80);
+      const buscar = ["2743", "565", "6029", "454", "1383"].map((c) => ({ codigo: c, nombre: nombreComp.get(c) || null }));
+      compras = { totalLineasDeOrdenes: detalles.length, insumosEncontrados: grupos.size, columnasDetalle: detalles.length ? Object.keys(detalles[0]) : [], insumos: lista, codigosConocidos: buscar };
+    }
+
+    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, advertencias };
+  }
+);
+
 // (2026-09-26) EXPLORATORIO / TEMPORAL -- a pedido de Fredy, para encontrar en
 // que tabla de Busint BD vive el valor de "Devolucion" de Cuentas por Pagar
 // (columna "Devoluci" en el reporte oficial de Busint, ej. factura FH-4533
