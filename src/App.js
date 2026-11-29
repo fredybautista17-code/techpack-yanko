@@ -17326,8 +17326,8 @@ function BusintCatalogoTestView() {
         </div>
       )}
       <div style={{ marginBottom: 16, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <Btn variant="secondary" onClick={verDiagnosticoTns} disabled={cargandoDiagTns}>{cargandoDiagTns ? "Consultando TNS..." : "🧾 Probar compras detalladas en TNS (ESS, oct–nov)"}</Btn>
-        <span style={{ fontSize: 12, color: T.slate }}>Solo lectura: pide a TNS las compras de GRUPO ESS para ver si trae los ítems de la factura.</span>
+        <Btn variant="secondary" onClick={verDiagnosticoTns} disabled={cargandoDiagTns}>{cargandoDiagTns ? "Consultando TNS..." : "🧾 Probar compras detalladas en TNS (ESS, 29–31 oct)"}</Btn>
+        <span style={{ fontSize: 12, color: T.slate }}>Solo lectura: pide a TNS las compras del 29 al 31 de octubre (solo fechas, luego por NIT, código y nombre de GRUPO ESS) para ver si trae los ítems de la factura.</span>
       </div>
       {diagTns && (
         <div style={{ padding: 16, background: T.canvas, borderRadius: 10, border: `1px solid ${T.border}`, marginBottom: 16 }}>

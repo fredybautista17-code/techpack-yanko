@@ -13757,34 +13757,44 @@ exports.getDiagnosticoTnsComprasInsumos = onCallAuth(
       throw new HttpsError("permission-denied", "Solo los administradores pueden correr este diagnóstico.");
     }
     const empresa = request.data?.empresa === "indutex" ? "indutex" : "yanko";
-    const ini = /^\d{4}-\d{2}-\d{2}$/.test(String(request.data?.fechaInicial || "")) ? request.data.fechaInicial : "2026-10-01";
-    const fin = /^\d{4}-\d{2}-\d{2}$/.test(String(request.data?.fechaFinal || "")) ? request.data.fechaFinal : "2026-11-30";
-    const proveedor = String(request.data?.proveedor ?? "ESS").trim();
-    const [yi, mi, di] = ini.split("-");
-    const [yf, mf, df] = fin.split("-");
-    const formatos = [
-      { nombre: "yyyy-mm-dd", ini, fin },
-      { nombre: "ISO con hora", ini: `${ini}T00:00:00`, fin: `${fin}T23:59:59` },
-      { nombre: "mm-dd-yyyy", ini: `${mi}-${di}-${yi}`, fin: `${mf}-${df}-${yf}` },
-    ];
+    // (2026-11-29, 2.ª versión) El 404 «No se encontraron registros» de la 1.ª prueba (proveedor=ESS, oct–nov) NO era ruta mala: el reporte existe pero el filtro
+    // no coincidió (probablemente «proveedor» espera NIT/código y no la sigla). Ahora: 1) solo por fechas (sin proveedor) en un rango corto alrededor de la factura
+    // (29/10/2026), 2) con el proveedor como NIT (900789248, con dígito de verificación, con guion), código Busint 2034 y nombre, 3) por artículo (referencia de la factura).
+    // Se detiene en el primer intento que devuelva filas. Solo lectura.
+    const esFecha = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+    const ini = esFecha(request.data?.fechaInicial) ? request.data.fechaInicial : "2026-10-29";
+    const fin = esFecha(request.data?.fechaFinal) ? request.data.fechaFinal : "2026-10-31";
+    const extra = Array.isArray(request.data?.proveedores) ? request.data.proveedores.map((x) => String(x).trim()).filter(Boolean).slice(0, 6) : [];
+    const proveedores = ["900789248", "9007892480", "900789248-0", "2034", "GRUPO ESS", "GRUPO ESS S.A.S.", ...extra];
+    const articulos = ["QFD063G160-00200"];
     const recorte = (data) => {
       const lista = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : null);
-      if (lista) return { tipo: "lista", total: lista.length, columnas: lista.length && typeof lista[0] === "object" ? Object.keys(lista[0]) : [], primeras: lista.slice(0, 12), estado: data && !Array.isArray(data) ? { status: data.status, message: data.message } : undefined };
+      if (lista) {
+        const filas = lista.length > 12
+          ? [...lista.filter((x) => /ESS|QFD063|Q4SPP|PROTECTION|QDPF061/i.test(JSON.stringify(x))).slice(0, 12), ...lista.slice(0, 3)]
+          : lista;
+        return { tipo: "lista", total: lista.length, columnas: lista.length && typeof lista[0] === "object" ? Object.keys(lista[0]) : [], primeras: filas.slice(0, 15), estado: data && !Array.isArray(data) ? { status: data.status, message: data.message } : undefined };
+      }
       return { tipo: typeof data, contenido: JSON.stringify(data)?.slice(0, 3000) };
     };
+    const base = `fechaInicial=${encodeURIComponent(ini)}&fechaFinal=${encodeURIComponent(fin)}`;
+    const consultas = [
+      { nombre: "solo fechas", q: base },
+      ...proveedores.map((pv) => ({ nombre: `proveedor=${pv}`, q: `${base}&proveedor=${encodeURIComponent(pv)}` })),
+      ...articulos.map((ar) => ({ nombre: `articulo=${ar}`, q: `${base}&articulo=${encodeURIComponent(ar)}` })),
+    ];
     const intentos = [];
-    for (const f of formatos) {
-      const q = `fechaInicial=${encodeURIComponent(f.ini)}&fechaFinal=${encodeURIComponent(f.fin)}${proveedor ? `&proveedor=${encodeURIComponent(proveedor)}` : ""}`;
+    for (const c of consultas) {
       try {
-        const data = await llamarTNS(`/v2/inventario/Reportes/ComprasDetalladas?${q}`, { empresa });
+        const data = await llamarTNS(`/v2/inventario/Reportes/ComprasDetalladas?${c.q}`, { empresa });
         const r = recorte(data);
-        intentos.push({ formatoFecha: f.nombre, consulta: q, ok: true, ...r });
-        if (r.tipo === "lista" && r.total > 0) break; // ya hay datos: no se prueban mas formatos
+        intentos.push({ intento: c.nombre, consulta: c.q, ok: true, ...r });
+        if (r.tipo === "lista" && r.total > 0) break; // ya hay datos: no se prueban mas consultas
       } catch (err) {
-        intentos.push({ formatoFecha: f.nombre, consulta: q, ok: false, error: String(err?.message || err).slice(0, 500) });
+        intentos.push({ intento: c.nombre, consulta: c.q, ok: false, error: String(err?.message || err).slice(0, 300) });
       }
     }
-    return { generado: new Date().toISOString(), empresa, fechaInicial: ini, fechaFinal: fin, proveedor, intentos };
+    return { generado: new Date().toISOString(), empresa, fechaInicial: ini, fechaFinal: fin, intentos };
   }
 );
 
