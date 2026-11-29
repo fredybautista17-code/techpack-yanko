@@ -4514,7 +4514,7 @@ exports.buscarTablasBusintBDPorNombre = onCallAuth(
 // (SUBLIMACION IND-YKO) y 1015 (DTF INDUSTRIAS YANKO) y sus columnas; (2) que insumos (papel, tintas, papel
 // protector, PET film) se compran, con su codigo de componente, proveedor, cantidad, costo y descuento
 // ("orden de compra" + "orden de compra detalles"); (3) que tablas parecen ser la ficha del lote
-// (consumo teorico vs real, VR procesos). Solo administradores.
+// (consumo teorico vs real, VR procesos); (4) las facturas de Cuentas por Pagar con concepto CISUB / CIDTF. Solo administradores.
 exports.getDiagnosticoSublimacionBusint = onCallAuth(
   {
     secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY],
@@ -4622,7 +4622,33 @@ exports.getDiagnosticoSublimacionBusint = onCallAuth(
       compras = { totalLineasDeOrdenes: detalles.length, insumosEncontrados: grupos.size, columnasDetalle: detalles.length ? Object.keys(detalles[0]) : [], insumos: lista, codigosConocidos: buscar };
     }
 
-    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, advertencias };
+    // 4) (2026-11-29) Facturas de Cuentas por Pagar cargadas con los conceptos CISUB (INSUMOS SUBLIMACION) y CIDTF
+    // (COMPRA INSUMOS DTF): el concepto vive en el campo FCBI de "cartera cxp-fact". Se trae lo que haya, con sus columnas,
+    // para ver cuales traen valor bruto, descuento e IVA, y como se reparte cada factura.
+    let facturasConcepto = null;
+    const factCxp = await seguro('leer "cartera cxp-fact"', () => consultarTablaBusintBDCompleta("cartera cxp-fact"));
+    if (factCxp) {
+      const CONCEPTOS = new Set(["CISUB", "CIDTF"]);
+      const nombreProvCxp = new Map();
+      (proveedores || []).forEach((p) => { const k = clave(p?.Codigo); if (k) nombreProvCxp.set(k, String(p.Nombre || "").trim()); });
+      const concepto = (f) => String(f?.FCBI ?? "").trim().toUpperCase();
+      const filasConcepto = factCxp.filter((f) => CONCEPTOS.has(concepto(f)));
+      const cuentaConceptos = new Map();
+      factCxp.forEach((f) => { const c = concepto(f); if (c) cuentaConceptos.set(c, (cuentaConceptos.get(c) || 0) + 1); });
+      const conI = [...cuentaConceptos.entries()].filter(([c]) => /^CI/.test(c)).sort((a, b) => b[1] - a[1]).slice(0, 20);
+      facturasConcepto = {
+        totalFilasCxpFact: factCxp.length,
+        columnas: factCxp.length ? Object.keys(factCxp[0]) : [],
+        filasConCISUBoCIDTF: filasConcepto.length,
+        conceptosQueEmpiezanPorCI: conI.map(([c, n]) => ({ concepto: c, filas: n })),
+        ultimas: filasConcepto
+          .map((f) => ({ ...compacta(f), _proveedor: nombreProvCxp.get(clave(f.CODIGO)) || "" }))
+          .sort((a, b) => String(b.Fechaini || "").localeCompare(String(a.Fechaini || "")))
+          .slice(0, 25),
+      };
+    }
+
+    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, facturasConcepto, advertencias };
   }
 );
 
