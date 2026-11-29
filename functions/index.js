@@ -13744,6 +13744,50 @@ async function llamarTNS(path, { method = "GET", body, empresa = "yanko" } = {})
   return data;
 }
 
+// (2026-11-29, a pedido de Fredy) PRUEBA de solo lectura: Fredy vio que en TNS la factura de compra de insumos (GRUPO ESS, CUC-49049)
+// SI muestra los items. La API de TNS no tiene un listado de facturas de compra, pero si el reporte
+// GET /v2/inventario/Reportes/ComprasDetalladas (fechaInicial, fechaFinal, articulo, proveedor, ...). Esta funcion lo llama (probando
+// varios formatos de fecha, porque el swagger solo dice "date-time") y devuelve lo que responda, recortado, para ver si trae los items
+// (referencia, cantidad, valor, descuento). No guarda nada. Solo administradores.
+exports.getDiagnosticoTnsComprasInsumos = onCallAuth(
+  { secrets: TNS_SECRETS_TODAS, timeoutSeconds: 120, memory: "512MiB" },
+  async (request) => {
+    const snapUser = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+    if (snapUser.empty || !snapUser.docs[0].data().isAdmin) {
+      throw new HttpsError("permission-denied", "Solo los administradores pueden correr este diagnóstico.");
+    }
+    const empresa = request.data?.empresa === "indutex" ? "indutex" : "yanko";
+    const ini = /^\d{4}-\d{2}-\d{2}$/.test(String(request.data?.fechaInicial || "")) ? request.data.fechaInicial : "2026-10-01";
+    const fin = /^\d{4}-\d{2}-\d{2}$/.test(String(request.data?.fechaFinal || "")) ? request.data.fechaFinal : "2026-11-30";
+    const proveedor = String(request.data?.proveedor ?? "ESS").trim();
+    const [yi, mi, di] = ini.split("-");
+    const [yf, mf, df] = fin.split("-");
+    const formatos = [
+      { nombre: "yyyy-mm-dd", ini, fin },
+      { nombre: "ISO con hora", ini: `${ini}T00:00:00`, fin: `${fin}T23:59:59` },
+      { nombre: "mm-dd-yyyy", ini: `${mi}-${di}-${yi}`, fin: `${mf}-${df}-${yf}` },
+    ];
+    const recorte = (data) => {
+      const lista = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : null);
+      if (lista) return { tipo: "lista", total: lista.length, columnas: lista.length && typeof lista[0] === "object" ? Object.keys(lista[0]) : [], primeras: lista.slice(0, 12), estado: data && !Array.isArray(data) ? { status: data.status, message: data.message } : undefined };
+      return { tipo: typeof data, contenido: JSON.stringify(data)?.slice(0, 3000) };
+    };
+    const intentos = [];
+    for (const f of formatos) {
+      const q = `fechaInicial=${encodeURIComponent(f.ini)}&fechaFinal=${encodeURIComponent(f.fin)}${proveedor ? `&proveedor=${encodeURIComponent(proveedor)}` : ""}`;
+      try {
+        const data = await llamarTNS(`/v2/inventario/Reportes/ComprasDetalladas?${q}`, { empresa });
+        const r = recorte(data);
+        intentos.push({ formatoFecha: f.nombre, consulta: q, ok: true, ...r });
+        if (r.tipo === "lista" && r.total > 0) break; // ya hay datos: no se prueban mas formatos
+      } catch (err) {
+        intentos.push({ formatoFecha: f.nombre, consulta: q, ok: false, error: String(err?.message || err).slice(0, 500) });
+      }
+    }
+    return { generado: new Date().toISOString(), empresa, fechaInicial: ini, fechaFinal: fin, proveedor, intentos };
+  }
+);
+
 // Trae el catálogo de Centro de Costo de TNS — primer catálogo que se
 // consulta en vivo para empezar a cruzar los códigos reales contra las
 // ÁREAS de BASE DE DATOS PERSONAL. No se conoce de antemano la forma exacta

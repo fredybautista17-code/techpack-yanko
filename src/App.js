@@ -15356,6 +15356,8 @@ function BusintCatalogoTestView() {
   const [cargandoDiagSub, setCargandoDiagSub] = useState(false);
   const [diagSub, setDiagSub] = useState(null);
   const [diagSubCopiado, setDiagSubCopiado] = useState(false);
+  const [cargandoDiagTns, setCargandoDiagTns] = useState(false);
+  const [diagTns, setDiagTns] = useState(null);
   const [endpointGen, setEndpointGen] = useState("");
   const [cargandoGen, setCargandoGen] = useState(false);
   const [resultadoGen, setResultadoGen] = useState(null);
@@ -15938,6 +15940,21 @@ function BusintCatalogoTestView() {
       setError(err?.message || "No se pudo correr el diagnóstico de Sublimación.");
     } finally {
       setCargandoDiagSub(false);
+    }
+  }
+  // (2026-11-29) Prueba de solo lectura contra TNS: el reporte «Compras detalladas» con la factura de insumos de ESS.
+  async function verDiagnosticoTns() {
+    setCargandoDiagTns(true);
+    setError("");
+    setDiagTns(null);
+    try {
+      const llamar = httpsCallable(functionsClient, "getDiagnosticoTnsComprasInsumos");
+      const resp = await llamar({});
+      setDiagTns(resp.data);
+    } catch (err) {
+      setError(err?.message || "No se pudo consultar TNS.");
+    } finally {
+      setCargandoDiagTns(false);
     }
   }
   async function copiarDiagnosticoSublimacion() {
@@ -17302,6 +17319,17 @@ function BusintCatalogoTestView() {
           )}
           <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 420, border: `1px solid ${T.border}` }}>
             {JSON.stringify(diagSub, null, 2)}
+          </pre>
+        </div>
+      )}
+      <div style={{ marginBottom: 16, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <Btn variant="secondary" onClick={verDiagnosticoTns} disabled={cargandoDiagTns}>{cargandoDiagTns ? "Consultando TNS..." : "🧾 Probar compras detalladas en TNS (ESS, oct–nov)"}</Btn>
+        <span style={{ fontSize: 12, color: T.slate }}>Solo lectura: pide a TNS las compras de GRUPO ESS para ver si trae los ítems de la factura.</span>
+      </div>
+      {diagTns && (
+        <div style={{ padding: 16, background: T.canvas, borderRadius: 10, border: `1px solid ${T.border}`, marginBottom: 16 }}>
+          <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 420, border: `1px solid ${T.border}` }}>
+            {JSON.stringify(diagTns, null, 2)}
           </pre>
         </div>
       )}
