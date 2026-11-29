@@ -4628,7 +4628,7 @@ exports.getDiagnosticoSublimacionBusint = onCallAuth(
     let facturasConcepto = null;
     const factCxp = await seguro('leer "cartera cxp-fact"', () => consultarTablaBusintBDCompleta("cartera cxp-fact"));
     if (factCxp) {
-      const CONCEPTOS = new Set(["CISUB", "CIDTF"]);
+      const CONCEPTOS = new Set(["CISUB", "CIDTF", "CINSD"]);
       const nombreProvCxp = new Map();
       (proveedores || []).forEach((p) => { const k = clave(p?.Codigo); if (k) nombreProvCxp.set(k, String(p.Nombre || "").trim()); });
       const concepto = (f) => String(f?.FCBI ?? "").trim().toUpperCase();
@@ -4639,7 +4639,7 @@ exports.getDiagnosticoSublimacionBusint = onCallAuth(
       facturasConcepto = {
         totalFilasCxpFact: factCxp.length,
         columnas: factCxp.length ? Object.keys(factCxp[0]) : [],
-        filasConCISUBoCIDTF: filasConcepto.length,
+        filasConCISUBoCIDTFoCINSD: filasConcepto.length,
         conceptosQueEmpiezanPorCI: conI.map(([c, n]) => ({ concepto: c, filas: n })),
         ultimas: filasConcepto
           .map((f) => ({ ...compacta(f), _proveedor: nombreProvCxp.get(clave(f.CODIGO)) || "" }))
@@ -4648,7 +4648,26 @@ exports.getDiagnosticoSublimacionBusint = onCallAuth(
       };
     }
 
-    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, facturasConcepto, advertencias };
+    // 5) (2026-11-29) Entradas de proveedor de papel (2743) y PET film (2708): "bmp - entrada planta comp" trae Codcomp, Cant y
+    // NumOC; la cabecera "bmp - entrada planta" trae la factura y la fecha. Ejemplo mostrado por Fredy: entrada 20013, orden 3869,
+    // factura CUC-49049 (GRUPO ESS): papel 4.800 ml y PET film 200 ml, costo 0, concepto CINSD.
+    let entradasProveedor = null;
+    const entComp = await seguro('leer "bmp - entrada planta comp"', () => consultarTablaBusintBDCompleta("bmp - entrada planta comp"));
+    const entCab = await seguro('leer "bmp - entrada planta"', () => consultarTablaBusintBDCompleta("bmp - entrada planta"));
+    if (entComp) {
+      const COD = new Set(["2743", "2708"]);
+      const colCod = entComp.length ? Object.keys(entComp[0]).find((c) => /^codcomp$/i.test(c)) : null;
+      const filasPapel = colCod ? entComp.filter((f) => COD.has(clave(f[colCod]))) : [];
+      entradasProveedor = {
+        columnasComp: entComp.length ? Object.keys(entComp[0]) : [],
+        columnasCabecera: entCab && entCab.length ? Object.keys(entCab[0]) : [],
+        totalFilasDePapelYFilm: filasPapel.length,
+        ultimasDePapelYFilm: filasPapel.slice(-15).map(compacta),
+        cabeceraEntrada20013: (entCab || []).filter((f) => Object.keys(f).some((k) => clave(f[k]) === "20013")).slice(0, 3).map(compacta),
+      };
+    }
+
+    return { generado: new Date().toISOString(), totalTablasBusint: tablas.length, tablasSalida, tablasInvPlanta, tablasFicha, salidas, compras, facturasConcepto, entradasProveedor, advertencias };
   }
 );
 
