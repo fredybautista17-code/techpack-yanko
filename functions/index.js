@@ -18137,3 +18137,129 @@ exports.recalcularTarifaMuestrasAhora = onCallAuth(
     return recalcularTarifaMuestras(`manual:${u.name || ""}`);
   }
 );
+
+// ─── FACTURAS DE INSUMOS DE ZONA CALOR (Sublimación / DTF) ──────────────────────────────────────────────────────────
+// (2026-11-29, a pedido de Fredy) Se sube el PDF de la factura del proveedor (ej. GRUPO ESS) y ATLAS lee sus líneas. Busint carga el valor
+// en una sola línea «INSUMOS» (entrada proveedor especial, concepto CINSD) y los metros en otra entrada a costo $0, así que el desglose
+// papel / tintas / protector / film solo existe en la factura. La IA SOLO transcribe; la clasificación y los cálculos los hace el frontend
+// (src/insumos-factura.js) y Fredy confirma antes de guardar. Se guarda en «zona_calor_facturas_insumos» (id = proveedor + factura) solo por
+// estas funciones (sin reglas de Firestore para el cliente). Puede usarlo quien puede traer gastos de planta (admin, costosPlanta o Centro de Costo).
+const PROMPT_FACTURA_INSUMOS = `Eres un transcriptor de facturas de compra colombianas. Recibes el PDF de UNA factura y devuelves SOLO un objeto JSON (sin texto adicional, sin markdown) con esta forma exacta:
+{"proveedor":"","nit":"","numeroFactura":"","fecha":"AAAA-MM-DD","vencimiento":"AAAA-MM-DD","lineas":[{"referencia":"","descripcion":"","cantidad":0,"valorUnitario":0,"descuentoPct":0,"ivaPct":0,"totalBruto":0}],"totales":{"valorBruto":0,"descuentos":0,"subtotal":0,"iva":0,"retefuente":0,"total":0}}
+Reglas: transcribe cada línea de la tabla de ítems tal como aparece, sin inventar ni omitir ninguna. Los números van como números JSON con punto decimal y SIN separador de miles (6030252.00, no 6.030.252,00). descuentoPct e ivaPct son porcentajes (6.35 significa 6,35 %). totalBruto es el valor total de la línea ANTES de descuento (cantidad por valor unitario). En totales, "subtotal" es el valor después de descuentos y antes de IVA; si el PDF no trae un dato, usa 0 o "". El nombre y el NIT son los del PROVEEDOR (quien vende), no los del comprador.`;
+
+function numeroSeguroFactura(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+function normalizarFacturaLeida(crudo) {
+  const t = crudo?.totales || {};
+  const lineas = (Array.isArray(crudo?.lineas) ? crudo.lineas : []).slice(0, 200).map((l) => ({
+    referencia: String(l?.referencia ?? "").trim().slice(0, 80),
+    descripcion: String(l?.descripcion ?? "").trim().slice(0, 200),
+    cantidad: numeroSeguroFactura(l?.cantidad),
+    valorUnitario: numeroSeguroFactura(l?.valorUnitario),
+    descuentoPct: numeroSeguroFactura(l?.descuentoPct),
+    ivaPct: numeroSeguroFactura(l?.ivaPct),
+    totalBruto: numeroSeguroFactura(l?.totalBruto),
+  }));
+  const fechaOk = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(String(f || "")) ? String(f) : "");
+  return {
+    proveedor: String(crudo?.proveedor ?? "").trim().slice(0, 120),
+    nit: String(crudo?.nit ?? "").trim().slice(0, 30),
+    numeroFactura: String(crudo?.numeroFactura ?? "").trim().slice(0, 40),
+    fecha: fechaOk(crudo?.fecha),
+    vencimiento: fechaOk(crudo?.vencimiento),
+    lineas,
+    totales: { valorBruto: numeroSeguroFactura(t.valorBruto), descuentos: numeroSeguroFactura(t.descuentos), subtotal: numeroSeguroFactura(t.subtotal), iva: numeroSeguroFactura(t.iva), retefuente: numeroSeguroFactura(t.retefuente), total: numeroSeguroFactura(t.total) },
+  };
+}
+function idFacturaInsumos(f) {
+  const limpio = (s) => String(s ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, "");
+  const prov = limpio(String(f.nit || "").split("-")[0]) || limpio(f.proveedor).slice(0, 20);
+  return `${prov}_${limpio(f.numeroFactura)}`.slice(0, 80);
+}
+
+exports.leerFacturaInsumosPdf = onCallAuth(
+  { secrets: [ANTHROPIC_API_KEY], timeoutSeconds: 180, memory: "512MiB" },
+  async (request) => {
+    await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const b64 = String(request.data?.pdfBase64 || "").replace(/^data:application\/pdf;base64,/, "");
+    if (!b64 || b64.length < 200) throw new HttpsError("invalid-argument", "No llegó el PDF de la factura.");
+    if (b64.length > 9 * 1024 * 1024) throw new HttpsError("invalid-argument", "El PDF pesa demasiado (máximo unos 6 MB). Súbelo comprimido.");
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": String(ANTHROPIC_API_KEY.value() || "").replace(/[\s"']/g, ""), "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: MODELO_ASISTENTE,
+        max_tokens: 4000,
+        system: PROMPT_FACTURA_INSUMOS,
+        messages: [{ role: "user", content: [
+          { type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 } },
+          { type: "text", text: "Transcribe esta factura al JSON indicado." },
+        ] }],
+      }),
+    });
+    const texto = await resp.text();
+    if (!resp.ok) {
+      logger.error("leerFacturaInsumosPdf: error de la API de Claude", { status: resp.status, cuerpo: texto.slice(0, 500) });
+      throw new HttpsError("unavailable", `No se pudo leer la factura (la API respondió ${resp.status}).`);
+    }
+    let salida = "";
+    try {
+      salida = (JSON.parse(texto).content || []).filter((c) => c.type === "text").map((c) => c.text).join("");
+    } catch (e) { /* se valida abajo */ }
+    const ini = salida.indexOf("{");
+    const fin = salida.lastIndexOf("}");
+    let crudo = null;
+    try { crudo = JSON.parse(salida.slice(ini, fin + 1)); } catch (e) { crudo = null; }
+    if (!crudo || !Array.isArray(crudo.lineas)) throw new HttpsError("failed-precondition", "No pude leer las líneas de esa factura. Prueba con otro PDF (el original del proveedor, no una foto).");
+    const factura = normalizarFacturaLeida(crudo);
+    if (!factura.lineas.length) throw new HttpsError("failed-precondition", "La factura no trae líneas de ítems legibles.");
+    return { factura, id: idFacturaInsumos(factura) };
+  }
+);
+
+exports.guardarFacturaInsumos = onCallAuth(
+  { timeoutSeconds: 60, memory: "256MiB" },
+  async (request) => {
+    const usuarioDoc = await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const f = request.data?.factura;
+    if (!f || !Array.isArray(f.lineas) || !f.lineas.length) throw new HttpsError("invalid-argument", "La factura no trae líneas.");
+    const norm = normalizarFacturaLeida(f);
+    if (!norm.numeroFactura) throw new HttpsError("invalid-argument", "Falta el número de factura.");
+    if (!norm.fecha) throw new HttpsError("invalid-argument", "Falta la fecha de la factura (AAAA-MM-DD).");
+    const TIPOS = new Set(["papel", "tinta", "protector", "film", "otro"]);
+    const lineas = f.lineas.slice(0, 200).map((l, i) => {
+      const medida = l?.medida && numeroSeguroFactura(l.medida.porUnidad) > 0 && ["m", "L"].includes(l.medida.unidad) ? { unidad: l.medida.unidad, porUnidad: numeroSeguroFactura(l.medida.porUnidad) } : null;
+      return { ...norm.lineas[i], tipo: TIPOS.has(l?.tipo) ? l.tipo : "otro", neto: numeroSeguroFactura(l?.neto), medida };
+    });
+    const id = idFacturaInsumos(norm);
+    const ref = db.collection("zona_calor_facturas_insumos").doc(id);
+    const previo = await ref.get();
+    if (previo.exists && !request.data?.reemplazar) {
+      return { guardada: false, existe: true, id, mensaje: `La factura ${norm.numeroFactura} de ${norm.proveedor} ya está guardada.` };
+    }
+    const u = usuarioDoc.data();
+    await ref.set({
+      ...norm,
+      lineas,
+      sumaLineas: numeroSeguroFactura(request.data?.sumaLineas),
+      cuadra: !!request.data?.cuadra,
+      baseBusint: numeroSeguroFactura(request.data?.baseBusint),
+      guardadoPor: String(u.name || u.email || ""),
+      guardadoEn: new Date().toISOString(),
+    });
+    return { guardada: true, existe: previo.exists, id };
+  }
+);
+
+exports.listarFacturasInsumos = onCallAuth(
+  { timeoutSeconds: 60, memory: "256MiB" },
+  async (request) => {
+    await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const snap = await db.collection("zona_calor_facturas_insumos").get();
+    const facturas = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || ""))).slice(0, 300);
+    return { facturas };
+  }
+);

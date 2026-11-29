@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import AsistenteAtlas from "./asistente-atlas";
+import FacturasInsumos from "./facturas-insumos";
 import { setDiasSinTrabajar } from "./dias-habiles";
 import { GRUPOS_MI_DIA, TARJETAS_DEFECTO_MIDIA, claveCierreDeArea, esAreaCorte } from "./mi-dia-tarjetas-catalogo";
 import DisponibleDespacharView from "./disponible-despachar";
@@ -17295,6 +17296,8 @@ function BusintCatalogoTestView() {
           </pre>
         </div>
       )}
+      <div style={{ height: 1, background: T.border, margin: "24px 0" }} />
+      <FacturasInsumos />
       <div style={{ height: 1, background: T.border, margin: "24px 0" }} />
       <div style={{ fontWeight: 700, fontSize: 15, color: T.ink, marginBottom: 6 }}>Diagnóstico de Sublimación / DTF (Zona Calor, solo lectura)</div>
       <div style={{ fontSize: 13, color: T.slate, marginBottom: 16 }}>
