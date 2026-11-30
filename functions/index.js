@@ -18386,7 +18386,10 @@ exports.getSublimacionBusint = onCallAuth(
       const swagger = await resp.json();
       return swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum || [];
     })) || [];
-    const candidatas = tablasBusint.filter((t) => (/(entrada|salida)/i.test(t) && /plant/i.test(t)) || /comp.*x.*salida|inv.*plant/i.test(t)).slice(0, 12);
+    // (2026-11-30) Antes se cortaba en 12 y quedaban SOLO entradas (salidas nunca se leían). Ahora: sin «evacuar» ni «servpub» (vacías), las de
+    // «plantaproc» primero (ahí está la planta 1018) y tope de 24.
+    const candidatasTodas = tablasBusint.filter((t) => (/(entrada|salida)/i.test(t) && /plant/i.test(t) && !/evacuar|servpub/i.test(t)) || /comp.*x.*salida|inv.*plant/i.test(t));
+    const candidatas = [...candidatasTodas].sort((a, b) => (/plantaproc/i.test(b) ? 1 : 0) - (/plantaproc/i.test(a) ? 1 : 0)).slice(0, 24);
     if (!candidatas.length) avisos.push("No encontré tablas de entradas/salidas de planta en el catálogo de Busint.");
     const esEntrada = (t) => /entrada/i.test(t) && !/salida/i.test(t);
     const esSalida = (t) => /salida/i.test(t);
@@ -18398,7 +18401,7 @@ exports.getSublimacionBusint = onCallAuth(
       const columnas = filas.length ? Object.keys(filas[0]) : [];
       const colPlanta = columnas.filter((c) => /planta/i.test(c));
       const de1018 = colPlanta.length ? filas.filter((f) => colPlanta.some((c) => String(f[c] ?? "").trim().replace(/\.0+$/, "") === sub.PLANTA_SUBLIMACION)) : [];
-      tablas.push({ tabla, totalFilas: filas.length, columnas, filasDePlanta1018: de1018.length, ultimasDePlanta1018: de1018.slice(-5) });
+      tablas.push({ tabla, totalFilas: filas.length, columnas, filasDePlanta1018: de1018.length, ultimasDePlanta1018: de1018.slice(-5), _filas: filas });
       if (esEntrada(tabla)) { cabE.push(...filas); detE.push(...filas); }
       if (esSalida(tabla)) { cabS.push(...filas); detS.push(...filas); }
     }
@@ -18408,6 +18411,19 @@ exports.getSublimacionBusint = onCallAuth(
       const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
       if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
     });
+    // Para las tablas de detalle (sin columna de planta): cuántas líneas pertenecen a entradas/salidas de la planta 1018 y las últimas 5.
+    const cabEntMapa = sub.cabecerasPorNumero(cabE, /^entrada$/i);
+    const cabSalMapa = sub.cabecerasPorNumero(cabS, /^salida$/i);
+    tablas.forEach((t) => {
+      if (t.filasDePlanta1018 || !t.columnas.length) return;
+      const cNum = t.columnas.find((c) => /^(entrada|salida)$/i.test(c));
+      if (!cNum) return;
+      const mapa = /^salida$/i.test(cNum) ? cabSalMapa : cabEntMapa;
+      const f1018 = (t._filas || []).filter((f) => mapa.get(String(f[cNum] ?? "").trim().replace(/\.0+$/, ""))?.planta === sub.PLANTA_SUBLIMACION);
+      t.lineasDe1018PorNumero = f1018.length;
+      t.ultimasLineasDe1018 = f1018.slice(-5).map((f) => ({ ...f, _componente: nombresComp.get(String(f.Codcomp ?? "").trim().replace(/\.0+$/, "")) || null }));
+    });
+    tablas.forEach((t) => { delete t._filas; });
     const r = sub.calcularSublimacion({ cabEntradas: cabE, detEntradas: detE, cabSalidas: cabS, detSalidas: detS, nombresComp });
     const totalRegresado = Object.values(r.metrosPorDia).reduce((s, m) => s + m, 0);
     const salidas = sub.asignarRegresados(r.salidas.filter((s) => s.fecha >= "2026-01-01"), totalRegresado);
@@ -18420,6 +18436,7 @@ exports.getSublimacionBusint = onCallAuth(
       salidas,
       mapeo: r.mapeo,
       avisos: [...avisos, ...r.avisos],
+      catalogoPlanta: candidatasTodas, // nombres de TODAS las tablas de entrada/salida de planta que hay en Busint
       tablas, // columnas y últimas filas de la planta 1018 de cada tabla candidata (para ajustar si algo no cuadra)
     };
   }

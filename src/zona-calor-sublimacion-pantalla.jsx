@@ -201,7 +201,7 @@ export default function SublimacionZonaCalor({ trabajadores }) {
           <button style={{ ...btn(false), background: C.white, color: C.ink, border: `1px solid ${C.border}`, fontSize: 12 }} onClick={() => setVerTablas((v) => !v)}>{verTablas ? "Ocultar" : "Ver"} lo que encontré en Busint</button>
           {verTablas && (
             <pre style={{ background: C.white, borderRadius: 10, padding: 12, fontSize: 11.5, overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, marginTop: 8 }}>
-              {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, tablas: datos.tablas }, null, 2)}
+              {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, catalogoPlanta: datos.catalogoPlanta, tablas: datos.tablas }, null, 2)}
             </pre>
           )}
         </div>

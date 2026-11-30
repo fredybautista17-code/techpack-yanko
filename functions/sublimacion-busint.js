@@ -73,6 +73,16 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
   const ent = sumarDetalle({ detalle: detEntradas, cabeceras: cabE, reNumero: /^entrada$/i, nombresComp, planta, acepta: (nom) => RE_SUBLIMADA.test(nom) });
   const sal = sumarDetalle({ detalle: detSalidas, cabeceras: cabS, reNumero: /^salida$/i, nombresComp, planta, acepta: (nom) => !!nom && !RE_PAPEL.test(nom) });
   if (ent.sinFecha) avisos.push(`${ent.sinFecha} m de entradas sin fecha en la cabecera (no se pudieron poner en un día).`);
+  // Diagnóstico: qué componentes (sin filtrar) tienen las entradas y salidas de la planta, para ver si el filtro «sublimad» acierta.
+  const todoE = sumarDetalle({ detalle: detEntradas, cabeceras: cabE, reNumero: /^entrada$/i, nombresComp, planta, acepta: () => true });
+  const todoS = sumarDetalle({ detalle: detSalidas, cabeceras: cabS, reNumero: /^salida$/i, nombresComp, planta, acepta: () => true });
+  const top = (lineas) => {
+    const m = new Map();
+    lineas.forEach((l) => { const k = `${l.codcomp} ${l.componente}`; m.set(k, (m.get(k) || 0) + l.metros); });
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([componente, metros]) => ({ componente, metros: Math.round(metros) }));
+  };
+  const componentesEntrada = top(todoE.lineas);
+  const componentesSalida = top(todoS.lineas);
   const porSalida = new Map();
   sal.lineas.forEach((l) => {
     const s = porSalida.get(l.numero) || { salida: l.numero, fecha: l.fecha, metros: 0, componentes: new Set() };
@@ -85,7 +95,7 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
     metrosPorDia: ent.porDia,
     entradas: ent.lineas,
     salidas,
-    mapeo: { cabecerasEntrada: cabE.size, cabecerasSalida: cabS.size, lineasEntradaSublimada: ent.lineas.length, lineasSalidaTela: sal.lineas.length },
+    mapeo: { cabecerasEntrada: cabE.size, cabecerasSalida: cabS.size, lineasEntradaSublimada: ent.lineas.length, lineasSalidaTela: sal.lineas.length, lineasEntrada1018SinFiltro: todoE.lineas.length, lineasSalida1018SinFiltro: todoS.lineas.length, componentesEntrada, componentesSalida },
     avisos,
   };
 }
@@ -103,4 +113,4 @@ function asignarRegresados(salidas, metrosRegresadosTotal) {
     });
 }
 
-module.exports = { calcularSublimacion, asignarRegresados, fechaISO, PLANTA_SUBLIMACION };
+module.exports = { calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION };
