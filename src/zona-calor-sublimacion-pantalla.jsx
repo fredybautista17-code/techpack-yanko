@@ -1,127 +1,88 @@
-// ─── ÁREAS → ZONA CALOR → 🔥 SUBLIMACIÓN (Fase 1, 2026-11-30, a pedido de Fredy) ───────────────────────────────────────
-// Sublimación como centro de costo de Zona Calor, SIN marca diaria: lo producido son los metros que regresan sublimados a la planta 1018 (Busint) por el
-// precio de referencia; se compara con el sueldo de las personas que Nómina tiene asignadas a Sublimación (campo «Proceso de Zona Calor» del trabajador).
-// Además verifica cada salida de tela contra lo que regresó. Cálculo puro en zona-calor-sublimacion.js (con pruebas); datos de Busint con la función
-// getSublimacionBusint (solo lectura). Lo de papel, tintas y protector llega en la Fase 3.
-import React, { useMemo, useState, useCallback } from "react";
-import { getApps } from "firebase/app";
-import { getFunctions, httpsCallable } from "firebase/functions";
-import { personasDeProceso, diaADia, verificarSalidas, PRECIO_REFERENCIA_METRO } from "./zona-calor-sublimacion";
-import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
+// ─── ÁREAS → ZONA CALOR → CENTROS DE COSTO: SUBLIMACIÓN (rollo a rollo) y VERIFICACIÓN CON BUSINT ────────────────────────────────────────────
+// (2026-11-30, a pedido de Fredy) Sublimación como centro de costo de Zona Calor, SIN marca diaria: lo producido son los metros que regresan sublimados a la
+// planta 1018 (Busint) por el precio de referencia; el costo es papel + tinta (de la última factura guardada, por la regla de gasto) + la nómina de las personas
+// que Nómina tiene asignadas a Sublimación. Cálculo puro en zona-calor-sublimacion.js (con pruebas); el estado compartido sale de useZonaCalor (zona-calor-contexto.js).
+// El papel protector NO cuenta aquí (solo se usa en pieza a pieza).
+import React, { useState } from "react";
+import { PRECIO_REFERENCIA_METRO, COSTO_ESTANDAR_METRO, LITROS_TINTA_POR_METRO } from "./zona-calor-sublimacion";
+import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaDia, fmtFecha, caja } from "./zona-calor-ui";
 
-const C = {
-  ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF",
-  green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", violet: "#7A55B3", violetBg: "#F0EAF8",
-};
-const fmt = (n) => `${n < 0 ? "−" : ""}$${Math.abs(Math.round(Number(n) || 0)).toLocaleString("es-CO")}`;
-const fmt1 = (n) => (Number(n) || 0).toLocaleString("es-CO", { maximumFractionDigits: 1 });
-const pill = (bg, color) => ({ display: "inline-block", padding: "2px 10px", borderRadius: 20, fontSize: 11.5, fontWeight: 700, whiteSpace: "nowrap", background: bg, color });
-const btn = (deshabilitado) => ({ padding: "9px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: deshabilitado ? "not-allowed" : "pointer", opacity: deshabilitado ? 0.6 : 1, border: "none", background: C.ink, color: "#fff" });
-const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-const DIAS_SEM = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
-const hoyISO = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
-const etiquetaDia = (iso) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  return `${DIAS_SEM[d.getUTCDay()]} ${String(d.getUTCDate()).padStart(2, "0")}`;
-};
-const fmtFecha = (iso) => String(iso || "").split("-").reverse().join("/");
-
-export default function SublimacionZonaCalor({ trabajadores }) {
-  const fx = useMemo(() => getFunctions(getApps()[0]), []);
-  const hoy = hoyISO();
-  const [anio, setAnio] = useState(Number(hoy.slice(0, 4)));
-  const [mes, setMes] = useState(Number(hoy.slice(5, 7)));
-  const [cargando, setCargando] = useState(false);
-  const [error, setError] = useState("");
-  const [datos, setDatos] = useState(null); // respuesta de getSublimacionBusint
-  const [verTablas, setVerTablas] = useState(false);
-
-  const cargar = useCallback(async () => {
-    setCargando(true); setError("");
-    try {
-      const r = await httpsCallable(fx, "getSublimacionBusint", { timeout: 300000 })({});
-      setDatos(r.data);
-    } catch (e) {
-      setError(e?.message || "No se pudo consultar Busint.");
-    } finally {
-      setCargando(false);
-    }
-  }, [fx]);
-
-  const { personas, sueldoDia } = useMemo(() => personasDeProceso(trabajadores, anio, mes, PROCESO_SUBLIMACION), [trabajadores, anio, mes]);
-  const esMesActual = `${anio}-${String(mes).padStart(2, "0")}` === hoy.slice(0, 7);
-  const hastaISO = esMesActual ? hoy : null;
-  const calculo = useMemo(
-    () => diaADia({ anio, mes, hastaISO, metrosPorDia: datos?.metrosPorDia || {}, sueldoDia }),
-    [anio, mes, hastaISO, datos, sueldoDia]
+export function AvisosZona({ ctx }) {
+  return (
+    <>
+      {ctx.error && <div style={{ padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>{ctx.error}</div>}
+      {ctx.datos && (ctx.datos.avisos || []).length > 0 && (
+        <div style={{ padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 12 }}>⚠ {(ctx.datos.avisos || []).join(" · ")}</div>
+      )}
+    </>
   );
-  const t = calculo.totales;
-  const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy), [datos, hoy]);
-  const sinDatosBusint = !!datos && Object.keys(datos.metrosPorDia || {}).length === 0;
-  const hayPersonas = personas.length > 0;
-  const filasMostradas = [...calculo.filas].reverse();
+}
 
-  const cambiarMes = (delta) => {
-    let m = mes + delta, a = anio;
-    if (m < 1) { m = 12; a -= 1; } else if (m > 12) { m = 1; a += 1; }
-    setMes(m); setAnio(a);
-  };
+export function BotonBusint({ ctx }) {
+  return <button style={btn(ctx.cargando)} disabled={ctx.cargando} onClick={() => ctx.cargar(true)}>{ctx.cargando ? "Consultando Busint…" : ctx.datos ? "↻ Actualizar de Busint" : "Traer datos de Busint"}</button>;
+}
+
+function SinDatos({ ctx }) {
+  return (
+    <div style={{ padding: "14px 16px", background: C.canvas, borderRadius: 10, fontSize: 13, color: C.slate, marginBottom: 12 }}>
+      Pulsa «Traer datos de Busint» para cargar los metros sublimados, el papel gastado y las salidas de tela. Es solo lectura: no cambia nada en Busint. {ctx.cargando ? "Consultando…" : ""}
+    </div>
+  );
+}
+
+// Barra de costo por metro; la marca negra es lo que se cobra (el ancho de todas las barras comparte la misma escala).
+function BarraCosto({ etiqueta, valor, color, escala }) {
+  const ancho = Math.min(100, escala > 0 ? (valor / escala) * 100 : 0);
+  return (
+    <div style={{ margin: "10px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, marginBottom: 3 }}><span>{etiqueta}</span><b>{fmt(valor)}</b></div>
+      <div style={{ position: "relative", height: 14, borderRadius: 7, background: C.canvas, overflow: "hidden" }}>
+        <div style={{ width: `${ancho}%`, height: "100%", borderRadius: 7, background: color }} />
+        <span style={{ position: "absolute", top: 0, bottom: 0, width: 2, background: C.ink, left: `${Math.min(100, (PRECIO_REFERENCIA_METRO / escala) * 100)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function PanelSublimacion({ ctx }) {
+  const t = ctx.calculo.totales;
+  const k = ctx.costo;
+  const filasMostradas = [...ctx.calculo.filas].reverse();
+  const escala = Math.max(k.costoPorMetro, PRECIO_REFERENCIA_METRO, COSTO_ESTANDAR_METRO) * 1.05;
+  const tarjetas = [
+    { k: "Metros sublimados", v: `${fmt1(t.metros)} m`, s: `promedio ${fmt1(t.metrosPorDia)} m por día de trabajo`, bg: C.violetBg, col: C.violet },
+    { k: `Producido (a ${fmt(PRECIO_REFERENCIA_METRO)}/m)`, v: fmt(t.producido), s: "valor que se cobra", bg: C.greenBg, col: C.green },
+    { k: "Papel y tinta", v: k.faltaFactura ? "Falta factura" : fmt(k.papel + k.tinta), s: k.faltaFactura ? "sube la factura del proveedor" : `papel ${fmt(k.papel)} · tinta ${fmt(k.tinta)}`, bg: k.faltaFactura ? C.amberBg : C.white, col: k.faltaFactura ? C.amber : C.slate },
+    { k: "Mano de obra", v: fmt(t.sueldo), s: ctx.hayPersonas ? `${ctx.personas.length} persona${ctx.personas.length === 1 ? "" : "s"} · ${t.diasDeTrabajo} días de trabajo` : "sin personas asignadas", bg: C.white, col: C.slate },
+    { k: "Saldo del mes", v: fmt(t.saldo), s: ctx.calculo.cubre ? "cubre sus costos" : "no cubre sus costos", bg: ctx.calculo.cubre ? C.greenBg : C.redBg, col: ctx.calculo.cubre ? C.green : C.red },
+  ];
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-        <div>
-          <div style={{ fontWeight: 800, fontSize: 16, color: C.ink }}>🔥 Sublimación · {MESES[mes - 1]} {anio}</div>
-          <div style={{ fontSize: 12.5, color: C.slate }}>Metros que regresan sublimados a la planta 1018 (Busint) contra la nómina de las personas asignadas a Sublimación.</div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <button style={{ ...btn(false), background: C.white, color: C.ink, border: `1px solid ${C.border}` }} onClick={() => cambiarMes(-1)} aria-label="Mes anterior">‹</button>
-          <button style={{ ...btn(false), background: C.white, color: C.ink, border: `1px solid ${C.border}` }} onClick={() => cambiarMes(1)} aria-label="Mes siguiente">›</button>
-          <button style={btn(cargando)} disabled={cargando} onClick={cargar}>{cargando ? "Consultando Busint…" : datos ? "↻ Actualizar de Busint" : "Traer metros de Busint"}</button>
-        </div>
-      </div>
-
-      {error && <div style={{ padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>{error}</div>}
-
-      {!hayPersonas && (
+      {!ctx.hayPersonas && (
         <div style={{ padding: "10px 14px", background: C.amberBg, color: C.amber, borderRadius: 10, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
           Ninguna persona está asignada a Sublimación. En Nómina → Trabajadores, edita a la persona de Zona Calor y elige «Proceso de Zona Calor: Sublimación».
         </div>
       )}
-
-      {!datos && !cargando && (
-        <div style={{ padding: "14px 16px", background: C.canvas, borderRadius: 10, fontSize: 13, color: C.slate, marginBottom: 12 }}>
-          Pulsa «Traer metros de Busint» para cargar los metros sublimados y las salidas de tela. Es solo lectura: no cambia nada en Busint.
-        </div>
-      )}
-
-      {datos && (datos.avisos || []).length > 0 && (
-        <div style={{ padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 12 }}>
-          ⚠ {(datos.avisos || []).join(" · ")}
-        </div>
-      )}
-      {sinDatosBusint && (
+      <AvisosZona ctx={ctx} />
+      {!ctx.datos && <SinDatos ctx={ctx} />}
+      {ctx.sinDatosBusint && (
         <div style={{ padding: "10px 14px", background: C.amberBg, color: C.amber, borderRadius: 10, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
-          Busint no devolvió metros sublimados de la planta 1018. Mira «Ver lo que encontré en Busint» abajo y pega ese texto a Claude para ajustar la lectura.
+          Busint no devolvió metros sublimados de la planta 1018. Mira «Ver lo que encontré en Busint» en Verificación con Busint y pega ese texto a Claude para ajustar la lectura.
         </div>
       )}
 
-      {datos && !sinDatosBusint && (
+      {ctx.datos && !ctx.sinDatosBusint && (
         <>
-          <div style={{ background: C.violetBg, borderRadius: 12, padding: "12px 14px", marginBottom: 14, fontSize: 13.5, color: C.ink }}>
-            {hayPersonas
-              ? <>Sublimación lleva <b>{fmt1(t.metros)} m</b> sublimados: producido <b>{fmt(t.producido)}</b> contra nómina asignada <b>{fmt(t.sueldo)}</b>. {calculo.cubre ? "Saldo a favor" : "Saldo en contra"}: <b>{fmt(Math.abs(t.saldo))}</b>. Nómina por metro: <b>{t.nominaPorMetro ? fmt(t.nominaPorMetro) : "—"}</b>.</>
-              : <>Sublimación lleva <b>{fmt1(t.metros)} m</b> sublimados (producido <b>{fmt(t.producido)}</b>). Falta asignar personas para comparar con la nómina.</>}
+          <div style={{ background: ctx.calculo.cubre ? C.greenBg : C.redBg, borderRadius: 12, padding: "12px 14px", marginBottom: 14, fontSize: 13.5, color: C.ink }}>
+            {k.faltaFactura
+              ? <>Sublimación lleva <b>{fmt1(t.metros)} m</b> sublimados: producido <b>{fmt(t.producido)}</b> contra nómina <b>{fmt(t.sueldo)}</b>. Falta la factura del papel y la tinta para saber el costo real: súbela en <b>Facturas e insumos</b>.</>
+              : <>Cada metro sublimado costó <b>{fmt(k.costoPorMetro)}</b> (papel y tinta {fmt(k.insumosPorMetro)} + mano de obra {fmt(k.manoPorMetro)}) y se cobra a <b>{fmt(PRECIO_REFERENCIA_METRO)}</b>. El mes queda en <b>{fmt(t.saldo)}</b>.</>}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10, marginBottom: 16 }}>
-            {[
-              { k: "Metros sublimados", v: `${fmt1(t.metros)} m`, s: `promedio ${fmt1(t.metrosPorDia)} m por día de trabajo`, bg: C.violetBg, col: C.violet },
-              { k: `Producido (a ${fmt(PRECIO_REFERENCIA_METRO)}/m)`, v: fmt(t.producido), s: "precio de referencia por confirmar", bg: C.greenBg, col: C.green },
-              { k: "Nómina asignada", v: fmt(t.sueldo), s: `${personas.length} persona${personas.length === 1 ? "" : "s"} · ${t.diasDeTrabajo} días de trabajo`, bg: C.canvas, col: C.slate },
-              { k: "Saldo del mes", v: fmt(t.saldo), s: hayPersonas ? (calculo.cubre ? "cubre su nómina" : "no cubre su nómina") : "sin personas asignadas", bg: calculo.cubre ? C.greenBg : C.redBg, col: calculo.cubre ? C.green : C.red },
-            ].map((x) => (
-              <div key={x.k} style={{ background: x.bg, borderRadius: 12, padding: "11px 13px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, marginBottom: 16 }}>
+            {tarjetas.map((x) => (
+              <div key={x.k} style={{ background: x.bg, border: `1px solid ${x.bg === C.white ? C.border : "transparent"}`, borderRadius: 12, padding: "11px 13px" }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: x.col, textTransform: "uppercase", letterSpacing: 0.3 }}>{x.k}</div>
                 <div style={{ fontSize: 21, fontWeight: 800, color: C.ink }}>{x.v}</div>
                 <div style={{ fontSize: 11.5, color: C.slate }}>{x.s}</div>
@@ -129,18 +90,49 @@ export default function SublimacionZonaCalor({ trabajadores }) {
             ))}
           </div>
 
-          {hayPersonas && (
-            <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12 }}>
-              Personas en Sublimación: {personas.map((p) => `${p.nombre} (${fmt(p.sueldoDia)} por día)`).join(" · ")}. Sueldo del día = (sueldo + auxilio de transporte) ÷ días de trabajo del mes; no cuenta domingos ni festivos.
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16, marginBottom: 16 }}>
+            <div style={caja}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>De dónde sale cada cifra</div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 380 }}>
+                  <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Concepto", "Cantidad", "Precio", "Valor"].map((h, i) => <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel{ctx.hayPapelBusint ? "" : " (metros sublimados)"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.papelMetros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.papel ? `${fmt(ctx.precios.papel.precio)}/m` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.papel)}</td></tr>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Tinta ({String(LITROS_TINTA_POR_METRO).replace(".", ",")} L por metro)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.litros)} L</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.tinta ? `${fmt(ctx.precios.tinta.precio)}/L` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.tinta)}</td></tr>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Mano de obra (nómina asignada)</td><td style={{ padding: "6px", textAlign: "right" }}>{t.diasDeTrabajo} días</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.sueldoDia ? `${fmt(ctx.sueldoDia)}/día` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(t.sueldo)}</td></tr>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel protector</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>$0</td></tr>
+                  </tbody>
+                  <tfoot><tr style={{ borderTop: `2px solid ${C.border}`, fontWeight: 800 }}><td style={{ padding: "6px" }}>Costo real del mes</td><td /><td /><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.total)}</td></tr></tfoot>
+                </table>
+              </div>
+              <div style={{ fontSize: 11.5, color: C.slate, marginTop: 8 }}>
+                {ctx.precios.papel || ctx.precios.tinta
+                  ? <>Precios de la factura guardada más reciente a esa fecha: <b>{[ctx.precios.papel && `${ctx.precios.papel.factura} (${fmtFecha(ctx.precios.papel.fecha)})`, ctx.precios.tinta && ctx.precios.tinta.factura !== ctx.precios.papel?.factura && `${ctx.precios.tinta.factura} (${fmtFecha(ctx.precios.tinta.fecha)})`].filter(Boolean).join(" y ")}</b>. Sin IVA y neto de descuento.</>
+                  : <>No hay factura guardada con fecha hasta este mes{ctx.facturas === null ? " (no se pudieron leer las facturas)" : ""}: los costos de papel y tinta quedan en $0.</>}
+                {!ctx.hayPapelBusint && " Busint no trajo líneas de papel en las salidas; se usaron los metros sublimados como papel gastado."}
+              </div>
             </div>
-          )}
+
+            <div style={caja}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Costo por metro: real vs lo que se cobra</div>
+              <BarraCosto etiqueta="Solo papel y tinta" valor={k.insumosPorMetro} color={C.violet} escala={escala} />
+              <BarraCosto etiqueta="Estándar de la encargada" valor={COSTO_ESTANDAR_METRO} color={C.amber} escala={escala} />
+              <BarraCosto etiqueta="Real con mano de obra" valor={k.costoPorMetro} color={C.red} escala={escala} />
+              <div style={{ fontSize: 11.5, color: C.slate }}>│ línea negra = {fmt(PRECIO_REFERENCIA_METRO)} que se cobra por metro</div>
+              {k.metrosEquilibrio && !k.faltaFactura && (
+                <div style={{ marginTop: 12, padding: "9px 12px", background: C.amberBg, color: C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
+                  Para cubrir papel, tinta y nómina a {fmt(PRECIO_REFERENCIA_METRO)}/m harían falta unos <b>{k.metrosEquilibrio.toLocaleString("es-CO")} m al mes</b> (hoy {fmt1(t.metros)} m).
+                </div>
+              )}
+            </div>
+          </div>
 
           <div style={{ fontWeight: 700, fontSize: 13, color: C.ink, marginBottom: 6 }}>Día a día</div>
-          <div style={{ overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, borderRadius: 10, background: C.white, marginBottom: 18 }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 620 }}>
+          <div style={{ overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 760 }}>
               <thead>
                 <tr style={{ background: C.ink, color: "#E8E2DA" }}>
-                  {["Día", "Metros sublimados", "Producido", "Sueldo del día", "Saldo del día", "Saldo acumulado"].map((h, i) => (
+                  {["Día", "Metros sublimados", "Producido", "Papel y tinta", "Sueldo del día", "Saldo del día", "Saldo acumulado"].map((h, i) => (
                     <th key={h} style={{ padding: "8px 10px", textAlign: i === 0 ? "left" : "right", whiteSpace: "nowrap", fontSize: 11.5, position: "sticky", top: 0, background: C.ink }}>{h}</th>
                   ))}
                 </tr>
@@ -151,17 +143,33 @@ export default function SublimacionZonaCalor({ trabajadores }) {
                     <td style={{ padding: "7px 10px" }}>{etiquetaDia(f.iso)}{!f.diaDeTrabajo && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 6 }}>sin sueldo</span>}</td>
                     <td style={{ padding: "7px 10px", textAlign: "right" }}>{f.metros ? `${fmt1(f.metros)} m` : "—"}</td>
                     <td style={{ padding: "7px 10px", textAlign: "right" }}>{f.metros ? fmt(f.producido) : "—"}</td>
+                    <td style={{ padding: "7px 10px", textAlign: "right" }}>{f.insumos ? fmt(f.insumos) : "—"}</td>
                     <td style={{ padding: "7px 10px", textAlign: "right" }}>{f.sueldo ? fmt(f.sueldo) : "—"}</td>
                     <td style={{ padding: "7px 10px", textAlign: "right", fontWeight: 700, color: f.saldoDia >= 0 ? C.green : C.red }}>{fmt(f.saldoDia)}</td>
                     <td style={{ padding: "7px 10px", textAlign: "right", fontWeight: 700, color: f.saldoAcum >= 0 ? C.green : C.red }}>{fmt(f.saldoAcum)}</td>
                   </tr>
                 ))}
-                {!filasMostradas.length && <tr><td colSpan={6} style={{ padding: 14, color: C.slate }}>No hay días con trabajo ni metros en este mes.</td></tr>}
+                {!filasMostradas.length && <tr><td colSpan={7} style={{ padding: 14, color: C.slate }}>No hay días con trabajo ni metros en este mes.</td></tr>}
               </tbody>
             </table>
           </div>
+          <div style={{ fontSize: 11.5, color: C.slate, marginTop: 6 }}>Papel y tinta del mes se reparten por los metros sublimados de cada día. Sueldo del día = (sueldo + auxilio de transporte) ÷ días de trabajo del mes; no cuenta domingos ni festivos.</div>
+        </>
+      )}
+    </div>
+  );
+}
 
-          <div style={{ fontWeight: 700, fontSize: 13, color: C.ink, marginBottom: 2 }}>Verificación contra Busint · salidas de tela a la planta 1018</div>
+export function PanelVerificacion({ ctx }) {
+  const [verTablas, setVerTablas] = useState(false);
+  const v = ctx.verificacion;
+  const datos = ctx.datos;
+  return (
+    <div>
+      <AvisosZona ctx={ctx} />
+      {!datos && <SinDatos ctx={ctx} />}
+      {datos && (
+        <>
           <div style={{ fontSize: 12, color: C.slate, marginBottom: 6 }}>Cada entrada de la planta indica en Busint la salida a la que responde (campo NumOC); lo regresado es la tela que volvió por esa entrada, sublimada o no. El papel no cuenta como metros.</div>
           <div style={{ overflowX: "auto", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 680 }}>
@@ -169,7 +177,7 @@ export default function SublimacionZonaCalor({ trabajadores }) {
                 {["Salida", "Fecha", "Metros que salieron", "Metros que regresaron", "Pendiente", "Días en planta", "Estado"].map((h, i) => <th key={h} style={{ padding: "8px 10px", textAlign: i === 0 || i === 1 ? "left" : "right", fontSize: 11.5 }}>{h}</th>)}
               </tr></thead>
               <tbody>
-                {verificacion.filas.map((s) => (
+                {v.filas.map((s) => (
                   <tr key={s.salida} style={{ borderTop: `1px solid ${C.border}` }}>
                     <td style={{ padding: "7px 10px" }}><b>{s.salida}</b>{s.detalle ? <div style={{ color: C.slate, fontSize: 11.5 }}>{s.detalle}</div> : null}</td>
                     <td style={{ padding: "7px 10px" }}>{fmtFecha(s.fecha)}</td>
@@ -184,27 +192,24 @@ export default function SublimacionZonaCalor({ trabajadores }) {
                     </td>
                   </tr>
                 ))}
-                {!verificacion.filas.length && <tr><td colSpan={7} style={{ padding: 14, color: C.slate }}>Busint no devolvió salidas de tela de la planta 1018 en 2026.</td></tr>}
+                {!v.filas.length && <tr><td colSpan={7} style={{ padding: 14, color: C.slate }}>Busint no devolvió salidas de tela de la planta 1018 en 2026.</td></tr>}
               </tbody>
             </table>
           </div>
-          {verificacion.sinRegresar.length > 0 && (
+          {v.sinRegresar.length > 0 && (
             <div style={{ marginTop: 10, padding: "9px 12px", background: C.redBg, color: C.red, borderRadius: 10, fontSize: 13, fontWeight: 600 }}>
-              ⚠ {verificacion.sinRegresar.map((s) => `Salida ${s.salida}: ${fmt1(s.pendiente)} m sin regresar desde el ${fmtFecha(s.fecha)} (${s.dias} días)`).join(" · ")}. ¿Siguen en Sublimación o ya se devolvieron sin registrar la entrada?
+              ⚠ {v.sinRegresar.map((s) => `Salida ${s.salida}: ${fmt1(s.pendiente)} m sin regresar desde el ${fmtFecha(s.fecha)} (${s.dias} días)`).join(" · ")}. ¿Siguen en Sublimación o ya se devolvieron sin registrar la entrada?
             </div>
           )}
+          <div style={{ marginTop: 16 }}>
+            <button style={{ ...btnClaro(false), fontSize: 12 }} onClick={() => setVerTablas((x) => !x)}>{verTablas ? "Ocultar" : "Ver"} lo que encontré en Busint</button>
+            {verTablas && (
+              <pre style={{ background: C.white, borderRadius: 10, padding: 12, fontSize: 11.5, overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, marginTop: 8 }}>
+                {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, tablas: datos.tablas }, null, 2)}
+              </pre>
+            )}
+          </div>
         </>
-      )}
-
-      {datos && (
-        <div style={{ marginTop: 16 }}>
-          <button style={{ ...btn(false), background: C.white, color: C.ink, border: `1px solid ${C.border}`, fontSize: 12 }} onClick={() => setVerTablas((v) => !v)}>{verTablas ? "Ocultar" : "Ver"} lo que encontré en Busint</button>
-          {verTablas && (
-            <pre style={{ background: C.white, borderRadius: 10, padding: 12, fontSize: 11.5, overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, marginTop: 8 }}>
-              {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, tablas: datos.tablas }, null, 2)}
-            </pre>
-          )}
-        </div>
       )}
     </div>
   );

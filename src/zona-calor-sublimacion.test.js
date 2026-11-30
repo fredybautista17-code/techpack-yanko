@@ -90,3 +90,65 @@ describe("verificar salidas", () => {
     expect(r.filas[0]).toMatchObject({ estado: "completa", pendiente: 0, sobra: 2 });
   });
 });
+
+// ─── Costo real y cuadre de insumos ───
+import { preciosDeInsumos, costoRealMes, cuadreInsumos } from "./zona-calor-sublimacion";
+const facturaESS = {
+  id: "ESS_49049", fecha: "2026-10-29", proveedor: "GRUPO ESS", numeroFactura: "49049",
+  lineas: [
+    { referencia: "FASTDRY-200", descripcion: "papel", cantidad: 24, valorUnitario: 235300, descuentoPct: 0, tipo: "papel", medida: { unidad: "m", porUnidad: 200 } },
+    { referencia: "INK", descripcion: "tinta", cantidad: 20, valorUnitario: 120000, descuentoPct: 0, tipo: "tinta", medida: { unidad: "L", porUnidad: 1 } },
+  ],
+};
+describe("costo real del mes", () => {
+  test("precio vigente: de la factura más reciente hasta la fecha, sin IVA", () => {
+    const p = preciosDeInsumos([facturaESS], "2026-11-30");
+    expect(p.papel.precio).toBeCloseTo(1176.5, 1);
+    expect(p.tinta.precio).toBe(120000);
+    expect(preciosDeInsumos([facturaESS], "2026-09-30")).toEqual({ papel: null, tinta: null });
+  });
+  test("papel + tinta (0,01 L por metro) + mano de obra, por metro y punto de equilibrio", () => {
+    const precios = preciosDeInsumos([facturaESS], "2026-11-30");
+    const c = costoRealMes({ metrosSublimados: 400.5, papelMetros: 400.5, precios, manoDeObra: 2000000 });
+    expect(c.papel).toBe(471188);
+    expect(c.litros).toBeCloseTo(4, 0);
+    expect(c.tinta).toBe(480600);
+    expect(c.total).toBe(2951788);
+    expect(c.costoPorMetro).toBeCloseTo(7370, -1);
+    expect(c.metrosEquilibrio).toBeGreaterThan(1700);
+    expect(c.metrosEquilibrio).toBeLessThan(1850);
+    expect(c.faltaFactura).toBe(false);
+  });
+  test("sin factura avisa que falta y no inventa precios", () => {
+    const c = costoRealMes({ metrosSublimados: 100, papelMetros: 100, precios: preciosDeInsumos([], "2026-11-30"), manoDeObra: 1000 });
+    expect(c.faltaFactura).toBe(true);
+    expect(c.papel).toBe(0);
+  });
+});
+describe("cuadre mensual de insumos", () => {
+  test("comprado − gastado = existencia acumulada desde el mes de la primera factura", () => {
+    const q = cuadreInsumos({ facturas: [facturaESS], papelPorDia: { "2026-10-30": 50, "2026-11-10": 200.5, "2026-11-11": 200, "2026-09-01": 900 }, hastaMes: "2026-11" });
+    expect(q.filas.map((f) => f.mes)).toEqual(["2026-10", "2026-11"]);
+    expect(q.filas[0]).toMatchObject({ compPapel: 4800, gastPapel: 50, exPapel: 4750, compTinta: 20 });
+    expect(q.filas[1]).toMatchObject({ gastPapel: 400.5, exPapel: 4349.5 });
+    expect(q.filas[1].gastTinta).toBeCloseTo(4, 0);
+    expect(q.avisos).toEqual([]);
+    expect(q.mesesAlcanza).toBeGreaterThan(10);
+  });
+  test("existencia negativa = falta subir una factura", () => {
+    const q = cuadreInsumos({ facturas: [facturaESS], papelPorDia: { "2026-11-10": 6000 }, hastaMes: "2026-11" });
+    expect(q.avisos.some((a) => /papel/.test(a.texto) && a.nivel === "falta")).toBe(true);
+  });
+  test("sin facturas no hay filas", () => {
+    expect(cuadreInsumos({ facturas: [], papelPorDia: {}, hastaMes: "2026-11" }).filas).toEqual([]);
+  });
+});
+
+describe("día a día con papel y tinta", () => {
+  test("el saldo acumulado cierra igual que el del mes (insumos repartidos por metros)", () => {
+    const r = diaADia({ anio: 2026, mes: 11, hastaISO: "2026-11-30", metrosPorDia: { "2026-11-13": 148, "2026-11-18": 10 }, sueldoDia: 100000, insumoMetro: 2376 });
+    expect(r.totales.insumos).toBeCloseTo(158 * 2376, 0);
+    expect(r.totales.saldo).toBeCloseTo(158 * 3500 - r.totales.sueldo - 158 * 2376, 0);
+    expect(r.filas[r.filas.length - 1].saldoAcum).toBeCloseTo(r.totales.saldo, 0);
+  });
+});

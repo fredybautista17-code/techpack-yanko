@@ -22,6 +22,12 @@ function fechaISO(v) {
 const PLANTA_SUBLIMACION = "1018";
 const RE_SUBLIMADA = /sublimad/;
 const RE_PAPEL = /papel|paper|protec|fastdry|tinta|\bink\b/;
+// (2026-11-30) Papel de sublimación GASTADO: líneas de papel de las SALIDAS a la planta 1018 (código 2743 FASTDRY). El papel protector (solo pieza a pieza) y
+// las tintas no cuentan aquí. Las cantidades de esas líneas se toman como metros; si Busint no trae ninguna, la pantalla usa los metros sublimados.
+const CODIGO_PAPEL_SUBLIMACION = "2743";
+const RE_PAPEL_SUBLIMACION = /papel|paper|fastdry/;
+const RE_PROTECTOR = /protec/;
+const esPapelSublimacion = (nombre, cod) => cod === CODIGO_PAPEL_SUBLIMACION || (RE_PAPEL_SUBLIMACION.test(nombre) && !RE_PROTECTOR.test(nombre) && !/tinta|\bink\b/.test(nombre));
 
 // Une cabecera (número → { fecha, planta }) a partir de filas con Entrada/Salida + Codplanta + Fecha.
 function cabecerasPorNumero(filas, reNumero) {
@@ -119,10 +125,18 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
     salida: x.salida, fecha: x.fecha, metros: x.metros, detalle: [...x.componentes].slice(0, 3).join(", "),
     regresados: Math.round((regresadosPorSalida.get(x.salida) || 0) * 100) / 100,
   }));
+  // Papel gastado: líneas de papel de las salidas de la planta, por día.
+  const pap = sumarDetalle({ detalle: detSalidas, cabeceras: cabS, reNumero: /^salida$/i, nombresComp, planta, acepta: (nom, cod) => esPapelSublimacion(nom, cod) });
+  const papelPorCodigo = {};
+  pap.lineas.forEach((l) => {
+    const x = (papelPorCodigo[l.codcomp] = papelPorCodigo[l.codcomp] || { codcomp: l.codcomp, componente: l.componente, metros: 0 });
+    x.metros = Math.round((x.metros + l.metros) * 100) / 100;
+  });
   const entradasSinSalida = entradas.filter((e) => e.salida && e.salida !== "0" && !porSalida.has(e.salida));
   if (sinFecha) avisos.push(`${sinFecha} m de entradas sin fecha en la cabecera (no se pudieron poner en un día).`);
   return {
     metrosPorDia: porDia,
+    papelPorDia: pap.porDia,
     entradas,
     salidas,
     mapeo: {
@@ -133,6 +147,8 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
       lineasSalidaTela: sal.lineas.length,
       entradasEnlazadasASalida: entradas.filter((e) => e.salida && porSalida.has(e.salida)).length,
       entradasSinSalidaEncontrada: entradasSinSalida.length,
+      lineasPapelSalida: pap.lineas.length,
+      papelSalidaPorCodigo: Object.values(papelPorCodigo),
     },
     avisos,
   };
@@ -151,4 +167,4 @@ function asignarRegresados(salidas, metrosRegresadosTotal) {
     });
 }
 
-module.exports = { calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION };
+module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION };

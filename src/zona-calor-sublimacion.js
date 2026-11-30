@@ -5,6 +5,7 @@
 // (sin domingos ni festivos; el sábado puente sí) y el sueldo del día = (sueldo + auxilio de transporte de la ficha) ÷ días de trabajo del mes.
 import { esDiaDeTrabajoISO, diasDeTrabajoDelMes } from "./dias-habiles";
 import { PROCESO_SUBLIMACION, procesoDeTrabajador } from "./zona-calor-procesos";
+import { prepararLineas, resumenPorTipo } from "./insumos-factura";
 
 export const PRECIO_REFERENCIA_METRO = 3500; // valor P que Busint usa en la salida; por confirmar con Fredy
 export const DIAS_ALERTA_SIN_REGRESAR = 30;
@@ -32,13 +33,15 @@ export function personasDeProceso(trabajadores, anio, mes, proceso = PROCESO_SUB
 }
 
 // Día a día del mes hasta `hastaISO` (inclusive). metrosPorDia: { "AAAA-MM-DD": metros }. Incluye los días de trabajo y los días con metros.
-export function diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro = PRECIO_REFERENCIA_METRO }) {
+// insumoMetro: costo de papel + tinta por metro sublimado (de costoRealMes); se reparte por los metros de cada día para que el saldo acumulado cierre igual que el del mes.
+export function diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro = PRECIO_REFERENCIA_METRO, insumoMetro = 0 }) {
   const ult = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
   const filas = [];
   let acum = 0;
   let metros = 0;
   let producido = 0;
   let sueldo = 0;
+  let insumos = 0;
   for (let d = 1; d <= ult; d++) {
     const iso = `${anio}-${pad(mes)}-${pad(d)}`;
     if (hastaISO && iso > hastaISO) break;
@@ -46,19 +49,22 @@ export function diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMe
     const trabaja = esDiaDeTrabajoISO(iso);
     if (!trabaja && !m) continue;
     const prod = m * precioMetro;
-    const costo = trabaja ? NUM(sueldoDia) : 0;
-    const saldoDia = prod - costo;
+    const costoSueldo = trabaja ? NUM(sueldoDia) : 0;
+    const costoInsumos = m * NUM(insumoMetro);
+    const costo = costoSueldo;
+    const saldoDia = prod - costoSueldo - costoInsumos;
     acum += saldoDia;
     metros += m;
     producido += prod;
     sueldo += costo;
-    filas.push({ iso, metros: redondear2(m), producido: prod, sueldo: costo, saldoDia, saldoAcum: acum, diaDeTrabajo: trabaja });
+    insumos += costoInsumos;
+    filas.push({ iso, metros: redondear2(m), producido: prod, sueldo: costo, insumos: costoInsumos, saldoDia, saldoAcum: acum, diaDeTrabajo: trabaja });
   }
   const dias = filas.filter((f) => f.diaDeTrabajo).length;
   return {
     filas,
-    totales: { metros: redondear2(metros), producido, sueldo, saldo: producido - sueldo, diasDeTrabajo: dias, nominaPorMetro: metros > 0 ? sueldo / metros : 0, metrosPorDia: dias > 0 ? metros / dias : 0 },
-    cubre: producido >= sueldo,
+    totales: { metros: redondear2(metros), producido, sueldo, insumos, saldo: producido - sueldo - insumos, diasDeTrabajo: dias, nominaPorMetro: metros > 0 ? sueldo / metros : 0, metrosPorDia: dias > 0 ? metros / dias : 0 },
+    cubre: producido >= sueldo + insumos,
   };
 }
 
@@ -80,3 +86,92 @@ export function verificarSalidas(salidas, hoyISO, diasAlerta = DIAS_ALERTA_SIN_R
     metrosPendientes: redondear2(filas.reduce((s, f) => s + f.pendiente, 0)),
   };
 }
+
+// ─── COSTO REAL DEL MES Y CUADRE DE INSUMOS (2026-11-30, a pedido de Fredy) ────────────────────────────────────────────────────────────────
+// Reglas: costos de insumos SIEMPRE sin IVA y netos de descuento (vienen de la factura guardada). Papel gastado = metros de papel que salieron a la
+// planta 1018 en Busint (si Busint no trae líneas de papel se usan los metros sublimados). Tinta gastada = 0,01 L por metro de papel (2 rollos de
+// 200 m = 4 L). El papel protector NO va aquí (solo se usa en pieza a pieza). Rollo = 200 m.
+export const LITROS_TINTA_POR_METRO = 0.01;
+export const COSTO_ESTANDAR_METRO = 3140; // estándar de la encargada, para comparar
+
+const mesISO = (anio, mes) => `${anio}-${pad(mes)}`;
+const finDeMesISO = (anio, mes) => `${anio}-${pad(mes)}-${pad(new Date(Date.UTC(anio, mes, 0)).getUTCDate())}`;
+const sumaMes = (porDia, mm) => redondear2(Object.entries(porDia || {}).reduce((s, [f, m]) => (String(f).slice(0, 7) === mm ? s + NUM(m) : s), 0));
+
+// Por factura guardada: metros de papel y litros de tinta comprados y su costo por metro / litro (sin IVA, neto de descuento).
+function insumosDeFactura(f) {
+  const t = resumenPorTipo(prepararLineas(f?.lineas || [])).porTipo;
+  const g = (tipo) => ({ cantidad: NUM(t[tipo]?.totalMedida), costo: t[tipo]?.costoPorMedida || null, neto: NUM(t[tipo]?.neto) });
+  return { id: f?.id, fecha: String(f?.fecha || ""), proveedor: f?.proveedor || "", numeroFactura: f?.numeroFactura || "", papel: g("papel"), tinta: g("tinta") };
+}
+
+// Precio vigente de papel (por metro) y de tinta (por litro) a una fecha: el de la factura MÁS RECIENTE hasta esa fecha que trae ese insumo.
+export function preciosDeInsumos(facturas, hastaISO) {
+  const lista = (facturas || []).map(insumosDeFactura).filter((f) => f.fecha && (!hastaISO || f.fecha <= hastaISO)).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const buscar = (tipo) => {
+    const f = lista.find((x) => x[tipo].costo);
+    return f ? { precio: f[tipo].costo, factura: `${f.proveedor} · ${f.numeroFactura}`.replace(/^ · /, ""), fecha: f.fecha } : null;
+  };
+  return { papel: buscar("papel"), tinta: buscar("tinta") };
+}
+
+// Costo real de un mes de Sublimación rollo a rollo: papel + tinta + mano de obra, por metro sublimado, contra lo que se cobra.
+export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, precios, manoDeObra, precioCobro = PRECIO_REFERENCIA_METRO }) {
+  const metros = NUM(metrosSublimados);
+  const papelM = NUM(papelMetros);
+  const litros = Math.round(papelM * LITROS_TINTA_POR_METRO * 1000) / 1000;
+  const pPapel = precios?.papel?.precio || 0;
+  const pTinta = precios?.tinta?.precio || 0;
+  const papel = Math.round(papelM * pPapel);
+  const tinta = Math.round(litros * pTinta);
+  const mano = NUM(manoDeObra);
+  const total = papel + tinta + mano;
+  const producido = metros * precioCobro;
+  const insumosPorMetro = metros > 0 ? (papel + tinta) / metros : 0;
+  const margen = precioCobro - insumosPorMetro;
+  return {
+    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, manoDeObra: mano, total, producido, saldo: producido - total,
+    faltaFactura: !precios?.papel || !precios?.tinta,
+    costoPorMetro: metros > 0 ? total / metros : 0,
+    insumosPorMetro,
+    manoPorMetro: metros > 0 ? mano / metros : 0,
+    metrosEquilibrio: margen > 0 && mano > 0 ? Math.ceil(mano / margen) : null,
+  };
+}
+
+// Cuadre mensual de insumos: comprado (facturas guardadas) vs gastado (la regla), con la existencia acumulada. Arranca en el mes de la primera factura
+// (antes de eso no hay compras registradas y el gasto dejaría la existencia en negativo sin ser un error). hastaMes = "AAAA-MM".
+export function cuadreInsumos({ facturas, papelPorDia, hastaMes }) {
+  const fs = (facturas || []).map(insumosDeFactura).filter((f) => f.fecha);
+  const meses = [];
+  const primero = fs.map((f) => f.fecha.slice(0, 7)).sort()[0];
+  if (primero && hastaMes && primero <= hastaMes) {
+    let [a, m] = primero.split("-").map(Number);
+    while (mesISO(a, m) <= hastaMes) { meses.push(mesISO(a, m)); m += 1; if (m > 12) { m = 1; a += 1; } }
+  }
+  let exPapel = 0;
+  let exTinta = 0;
+  const filas = meses.map((mm) => {
+    const delMes = fs.filter((f) => f.fecha.slice(0, 7) === mm);
+    const compPapel = redondear2(delMes.reduce((s, f) => s + f.papel.cantidad, 0));
+    const compTinta = redondear2(delMes.reduce((s, f) => s + f.tinta.cantidad, 0));
+    const gastPapel = sumaMes(papelPorDia, mm);
+    const gastTinta = redondear2(gastPapel * LITROS_TINTA_POR_METRO);
+    exPapel = redondear2(exPapel + compPapel - gastPapel);
+    exTinta = redondear2(exTinta + compTinta - gastTinta);
+    return { mes: mm, facturas: delMes.length, compPapel, gastPapel, difPapel: redondear2(compPapel - gastPapel), exPapel, compTinta, gastTinta, difTinta: redondear2(compTinta - gastTinta), exTinta };
+  });
+  const avisos = [];
+  const nombreMes = (mm) => `${MESES_CORTOS[Number(mm.slice(5, 7)) - 1]} ${mm.slice(0, 4)}`;
+  filas.forEach((f) => {
+    if (f.exPapel < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exPapel).toLocaleString("es-CO")} m de papel más de lo comprado: falta subir una factura de papel.` });
+    if (f.exTinta < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exTinta).toLocaleString("es-CO")} L de tinta más de lo comprado: falta subir una factura de tinta.` });
+  });
+  const conGasto = filas.filter((f) => f.gastPapel > 0);
+  const ultima = filas[filas.length - 1];
+  const promPapel = conGasto.length ? conGasto.reduce((s, f) => s + f.gastPapel, 0) / conGasto.length : 0;
+  const mesesAlcanza = ultima && promPapel > 0 && ultima.exPapel > 0 ? redondear2(ultima.exPapel / promPapel) : null;
+  return { filas, avisos, ultima: ultima || null, mesesAlcanza };
+}
+const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+export { finDeMesISO, sumaMes };

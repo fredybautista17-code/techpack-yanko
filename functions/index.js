@@ -18402,11 +18402,14 @@ exports.getSublimacionBusint = onCallAuth(
     const r = sub.calcularSublimacion({ cabEntradas: fCabE || [], detEntradas: fDetE || [], cabSalidas: fCabS || [], detSalidas: fDetS || [], nombresComp });
     const metrosPorDia = {};
     Object.entries(r.metrosPorDia).forEach(([f, m]) => { if (f >= "2026-01-01") metrosPorDia[f] = Math.round(m * 100) / 100; });
+    const papelPorDia = {};
+    Object.entries(r.papelPorDia || {}).forEach(([f, m]) => { if (f >= "2026-01-01") papelPorDia[f] = Math.round(m * 100) / 100; });
     const resumenTabla = (tabla, filas) => ({ tabla, totalFilas: (filas || []).length, columnas: (filas || []).length ? Object.keys(filas[0]) : [] });
     return {
       generado: new Date().toISOString(),
       planta: sub.PLANTA_SUBLIMACION,
       metrosPorDia,
+      papelPorDia,
       salidas: r.salidas.filter((x) => x.fecha >= "2026-01-01"),
       mapeo: r.mapeo,
       avisos: [...avisos, ...r.avisos],

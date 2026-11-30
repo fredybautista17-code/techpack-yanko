@@ -2,7 +2,7 @@
 // (2026-11-29, a pedido de Fredy) Se sube el PDF de la factura del proveedor; ATLAS lee sus líneas (función leerFacturaInsumosPdf),
 // las clasifica (papel, tintas, papel protector, PET film → Sublimación o DTF) y calcula el costo SIN IVA y neto de descuento, por metro o
 // por litro. Fredy revisa y confirma antes de guardar. Funciones de cálculo en insumos-factura.js (puras, con pruebas).
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { TIPOS_INSUMO, prepararLineas, cuadre, resumenPorTipo } from "./insumos-factura";
@@ -31,7 +31,7 @@ function archivoABase64(file) {
   });
 }
 
-export default function FacturasInsumos() {
+export default function FacturasInsumos({ onGuardadas }) {
   const fx = useMemo(() => getFunctions(getApps()[0]), []);
   const [leyendo, setLeyendo] = useState(false);
   const [error, setError] = useState("");
@@ -45,10 +45,13 @@ export default function FacturasInsumos() {
   // (2026-11-30) Comparación de una factura contra TNS y Busint: origen = "actual" (la que se está revisando) o el id de una guardada.
   const [comparacion, setComparacion] = useState(null); // { origen, cargando, datos, error }
 
+  const onGuardadasRef = useRef(onGuardadas); // (2026-11-30) avisa a Zona Calor cuando cambia la lista, para que el costo real use la factura nueva
+  onGuardadasRef.current = onGuardadas;
   const cargarGuardadas = useCallback(async () => {
     try {
       const r = await httpsCallable(fx, "listarFacturasInsumos")({});
       setGuardadas(r.data?.facturas || []);
+      if (onGuardadasRef.current) onGuardadasRef.current(r.data?.facturas || []);
     } catch (e) {
       setGuardadas([]);
       setError(e?.message || "No se pudieron traer las facturas guardadas.");
@@ -255,7 +258,7 @@ export default function FacturasInsumos() {
             </tr></thead>
             <tbody>
               {guardadas.map((f) => {
-                const r = resumenPorTipo(f.lineas || []).porProceso;
+                const r = resumenPorTipo(prepararLineas(f.lineas || [])).porProceso; // (2026-11-30) lo guardado no trae el proceso: se calcula igual que al revisar
                 return (
                   <tr key={f.id} style={{ borderTop: `1px solid ${C.border}` }}>
                     <td style={{ padding: "8px 10px" }}>{f.fecha}</td>

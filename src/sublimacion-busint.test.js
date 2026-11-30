@@ -38,6 +38,18 @@ describe("calcularSublimacion", () => {
     expect(r.mapeo).toMatchObject({ cabecerasEntrada: 3, cabecerasSalida: 3, lineasEntradaSublimada: 2, lineasSalidaTela: 2 });
     expect(r.avisos).toEqual([]);
   });
+  test("papel gastado por día: líneas de papel de las salidas de la planta 1018 (no el protector ni otras plantas)", () => {
+    const det = [
+      ...detSalidas,
+      { Salida: 30370, Codcomp: 2743, Cant: 200 },
+      { Salida: 30000, Codcomp: 2743, Cant: 999 }, // otra planta
+      { Salida: 30370, Codcomp: 9001, Cant: 50 },  // papel protector
+    ];
+    const n = new Map([...nombres, ["9001", "PAPEL PROTECTOR"]]);
+    const v = s.calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas: det, nombresComp: n });
+    expect(v.papelPorDia["2026-11-18"]).toBe(215);
+    expect(v.mapeo.papelSalidaPorCodigo.map((x) => x.codcomp).sort()).toEqual(["2743", "565"]);
+  });
   test("si faltan las cabeceras avisa en vez de inventar", () => {
     const v = s.calcularSublimacion({ cabEntradas: [], detEntradas, cabSalidas: [], detSalidas, nombresComp: nombres });
     expect(v.metrosPorDia).toEqual({});

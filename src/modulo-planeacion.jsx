@@ -30,7 +30,7 @@ import { CONCEPTOS_GASTOS_BUSINT, proveedoresDeTexto, candidatosGastos, gastoDeF
 import { MESES_HIST, COLECCION_HISTORICO_MAQUILA, textoAFilas, parsearHistorial, docHistoricoMes, resumenAnual } from "./historial-maquila-calculo";
 import { PLANTA_PROPIA_VENTAS, rangoDelPeriodo, plantasDeEntradas, clientePorLoteDeCargas, candidatosVentas, ventaDeEntrada, totalLineaVenta, SERVICIOS_VENTA, SIN_SERVICIO, servicioValido, etiquetaServicio, sugerirServicio, resumenPorServicio, bloqueoLinea, servicioDeVenta } from "./ventas-entradas-calculo";
 import ResumenAreasCC from "./centro-costo-resumen-areas";
-import SublimacionZonaCalor from "./zona-calor-sublimacion-pantalla";
+import ZonaCalorCentro from "./zona-calor-centro";
 import { esAreaZonaCalor } from "./zona-calor-procesos";
 import SubirNominaQuincenaModal, { COLECCION_NOMINA_QUINCENA, COLECCION_NOMINA_CONFIG, NINGUNA as NINGUNA_NOMINA } from "./centro-costo-subir-nomina";
 import { hojaHistoricoCargado, hojaCoberturaNomina, hojaPantalla, hojaNominaSubida } from "./centro-costo-datos-cargados";
@@ -8828,7 +8828,7 @@ function CentroCostoCierreView({ area, trabajadores, produccion, currentUser }) 
 const AREAS_SECCIONES = [
   { id: "centro_costo", icon: "💰", label: "Centro de Costo" },
   { id: "cierre", icon: "🔒", label: "Centro de Costo Cierre" },
-  { id: "sublimacion", icon: "🔥", label: "Sublimación" }, // (2026-11-30) solo para Zona Calor; ver zona-calor-sublimacion-pantalla.jsx
+  { id: "sublimacion", icon: "🔥", label: "Zona Calor" }, // (2026-11-30) solo para Zona Calor; ver zona-calor-sublimacion-pantalla.jsx
   { id: "estadisticas", icon: "📈", label: "Estadísticas" },
   { id: "reclamos", icon: "🔍", label: "Reclamos" },
   { id: "programador", icon: "📋", label: "Programador" },
@@ -9132,7 +9132,7 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
                 />
               )}
               {seccion === "sublimacion" && PERMISO_TAB.sublimacion && esAreaZonaCalor(areaActual?.nombre) && (
-                <SublimacionZonaCalor trabajadores={trabajadoresArea} />
+                <ZonaCalorCentro trabajadores={trabajadoresArea} />
               )}
               {seccion === "cierre" && PERMISO_TAB.cierre && (
                 String(areaActual?.nombre || "").trim().toUpperCase() === "CORTE"
