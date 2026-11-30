@@ -7272,7 +7272,11 @@ exports.getMovimientosProcesoBusintBD = onCallAuth(
 // "Sin entrada en Busint" a pesar de que Nomina SI tenia las 238 unidades
 // registradas y coincidian exacto contra Busint.
 const AREAS_AUDITORIA_BUSINT = ["ZONA CALOR", "CONTROL DE CALIDAD"];
-const CODPLANTAS_PROPIAS = new Set([1002, 1021]);
+// (2026-11-30, a pedido de Fredy, Fase 1 de Zona Calor) Se agrega 1018 (SUBLIMACION IND-YKO) como planta propia: es de la empresa (ya estaba confirmado en
+// Planeación) y su gente está en la nómina de Zona Calor. Efecto: sus entradas cuentan para la auditoría Busint vs Nómina, pero esa auditoría solo
+// mira los procesos marcados en «Procesos que cuentan para Centro de Costo» de cada área, así que no genera alertas nuevas mientras el proceso de
+// Sublimación no esté marcado ahí. 1015 (DTF INDUSTRIAS YANKO) sigue como externa hasta que Fredy la confirme.
+const CODPLANTAS_PROPIAS = new Set([1002, 1021, 1018]);
 
 // (2026-10-02, a pedido de Fredy) "sinNotificar": para el botón de revisar
 // UN lote puntual desde Contabilidad -> Dado por Cumplido -- recalcula y
@@ -18361,5 +18365,62 @@ exports.compararFacturaInsumos = onCallAuth(
 
     resultado.general = cmp.resumenGeneral({ tns: resultado.tns, metros: resultado.busintMetros, valor: resultado.busintValor });
     return resultado;
+  }
+);
+
+// (2026-11-30, a pedido de Fredy, Fase 1 de Zona Calor) Sublimación desde Busint, SOLO LECTURA: metros que regresan sublimados por día y salidas de
+// tela de la planta 1018 (SUBLIMACION IND-YKO). La lógica está en functions/sublimacion-busint.js (pura, con pruebas). Como los nombres de columna de
+// las tablas de entradas/salidas de planta todavía no se vieron en vivo, esta función TAMBIÉN devuelve `tablas` (columnas y últimas filas de la
+// planta 1018 de cada tabla candidata) y `mapeo`/`avisos`: si algo no se pudo leer, ahí queda a la vista qué ajustar.
+exports.getSublimacionBusint = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async (request) => {
+    await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const sub = require("./sublimacion-busint");
+    const avisos = [];
+    const seguro = async (nombre, fn) => {
+      try { return await fn(); } catch (err) { avisos.push(`${nombre}: ${String(err?.message || err).slice(0, 160)}`); return null; }
+    };
+    const tablasBusint = (await seguro("lista de tablas", async () => {
+      const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
+      const swagger = await resp.json();
+      return swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum || [];
+    })) || [];
+    const candidatas = tablasBusint.filter((t) => (/(entrada|salida)/i.test(t) && /plant/i.test(t)) || /comp.*x.*salida|inv.*plant/i.test(t)).slice(0, 12);
+    if (!candidatas.length) avisos.push("No encontré tablas de entradas/salidas de planta en el catálogo de Busint.");
+    const esEntrada = (t) => /entrada/i.test(t) && !/salida/i.test(t);
+    const esSalida = (t) => /salida/i.test(t);
+    const cabE = [], detE = [], cabS = [], detS = [];
+    const tablas = [];
+    for (const tabla of candidatas) {
+      const filas = await seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla));
+      if (!filas) continue;
+      const columnas = filas.length ? Object.keys(filas[0]) : [];
+      const colPlanta = columnas.filter((c) => /planta/i.test(c));
+      const de1018 = colPlanta.length ? filas.filter((f) => colPlanta.some((c) => String(f[c] ?? "").trim().replace(/\.0+$/, "") === sub.PLANTA_SUBLIMACION)) : [];
+      tablas.push({ tabla, totalFilas: filas.length, columnas, filasDePlanta1018: de1018.length, ultimasDePlanta1018: de1018.slice(-5) });
+      if (esEntrada(tabla)) { cabE.push(...filas); detE.push(...filas); }
+      if (esSalida(tabla)) { cabS.push(...filas); detS.push(...filas); }
+    }
+    const comps = await seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod"));
+    const nombresComp = new Map();
+    (comps || []).forEach((c) => {
+      const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
+      if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+    });
+    const r = sub.calcularSublimacion({ cabEntradas: cabE, detEntradas: detE, cabSalidas: cabS, detSalidas: detS, nombresComp });
+    const totalRegresado = Object.values(r.metrosPorDia).reduce((s, m) => s + m, 0);
+    const salidas = sub.asignarRegresados(r.salidas.filter((s) => s.fecha >= "2026-01-01"), totalRegresado);
+    const metrosPorDia = {};
+    Object.entries(r.metrosPorDia).forEach(([f, m]) => { if (f >= "2026-01-01") metrosPorDia[f] = Math.round(m * 100) / 100; });
+    return {
+      generado: new Date().toISOString(),
+      planta: sub.PLANTA_SUBLIMACION,
+      metrosPorDia,
+      salidas,
+      mapeo: r.mapeo,
+      avisos: [...avisos, ...r.avisos],
+      tablas, // columnas y últimas filas de la planta 1018 de cada tabla candidata (para ajustar si algo no cuadra)
+    };
   }
 );

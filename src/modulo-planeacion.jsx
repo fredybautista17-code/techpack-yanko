@@ -30,6 +30,8 @@ import { CONCEPTOS_GASTOS_BUSINT, proveedoresDeTexto, candidatosGastos, gastoDeF
 import { MESES_HIST, COLECCION_HISTORICO_MAQUILA, textoAFilas, parsearHistorial, docHistoricoMes, resumenAnual } from "./historial-maquila-calculo";
 import { PLANTA_PROPIA_VENTAS, rangoDelPeriodo, plantasDeEntradas, clientePorLoteDeCargas, candidatosVentas, ventaDeEntrada, totalLineaVenta, SERVICIOS_VENTA, SIN_SERVICIO, servicioValido, etiquetaServicio, sugerirServicio, resumenPorServicio, bloqueoLinea, servicioDeVenta } from "./ventas-entradas-calculo";
 import ResumenAreasCC from "./centro-costo-resumen-areas";
+import SublimacionZonaCalor from "./zona-calor-sublimacion-pantalla";
+import { esAreaZonaCalor } from "./zona-calor-procesos";
 import SubirNominaQuincenaModal, { COLECCION_NOMINA_QUINCENA, COLECCION_NOMINA_CONFIG, NINGUNA as NINGUNA_NOMINA } from "./centro-costo-subir-nomina";
 import { hojaHistoricoCargado, hojaCoberturaNomina, hojaPantalla, hojaNominaSubida } from "./centro-costo-datos-cargados";
 import { aporteDeLote, despachadaEfectiva } from "./costos-general-calculo";
@@ -8826,6 +8828,7 @@ function CentroCostoCierreView({ area, trabajadores, produccion, currentUser }) 
 const AREAS_SECCIONES = [
   { id: "centro_costo", icon: "💰", label: "Centro de Costo" },
   { id: "cierre", icon: "🔒", label: "Centro de Costo Cierre" },
+  { id: "sublimacion", icon: "🔥", label: "Sublimación" }, // (2026-11-30) solo para Zona Calor; ver zona-calor-sublimacion-pantalla.jsx
   { id: "estadisticas", icon: "📈", label: "Estadísticas" },
   { id: "reclamos", icon: "🔍", label: "Reclamos" },
   { id: "programador", icon: "📋", label: "Programador" },
@@ -8839,7 +8842,7 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
   // admin siempre las ve las 5 porque moduloVisible le da acceso total.
   // (2026-09-03, a pedido de Fredy) "cierre" usa el mismo permiso que
   // "centro_costo" -- no se pidió un rol aparte para esta pestaña.
-  const PERMISO_TAB = { centro_costo: !!puedeCentroCosto, cierre: !!puedeCentroCosto, estadisticas: !!puedeEstadisticas, reclamos: !!puedeReclamos, programador: !!puedeProgramador };
+  const PERMISO_TAB = { centro_costo: !!puedeCentroCosto, cierre: !!puedeCentroCosto, sublimacion: !!puedeCentroCosto, estadisticas: !!puedeEstadisticas, reclamos: !!puedeReclamos, programador: !!puedeProgramador };
   const seccionesVisibles = AREAS_SECCIONES.filter((s) => PERMISO_TAB[s.id]);
   const [areas, setAreas] = useState([]);
   const [trabajadores, setTrabajadores] = useState([]);
@@ -9067,7 +9070,7 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
           ) : (
             <div>
               <div style={{ display: "flex", gap: 8, marginBottom: 22, flexWrap: "wrap" }}>
-                {seccionesVisibles.map((s) => (
+                {seccionesVisibles.filter((s) => s.id !== "sublimacion" || esAreaZonaCalor(areaActual?.nombre)).map((s) => (
                   <button
                     key={s.id}
                     onClick={() => setSeccion(s.id)}
@@ -9127,6 +9130,9 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
                   onCancelarProgramacion={cancelarProgramacion}
                   onCambiarProgramacion={cambiarProgramacion}
                 />
+              )}
+              {seccion === "sublimacion" && PERMISO_TAB.sublimacion && esAreaZonaCalor(areaActual?.nombre) && (
+                <SublimacionZonaCalor trabajadores={trabajadoresArea} />
               )}
               {seccion === "cierre" && PERMISO_TAB.cierre && (
                 String(areaActual?.nombre || "").trim().toUpperCase() === "CORTE"

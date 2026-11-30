@@ -1,0 +1,60 @@
+// Sublimación desde Busint (functions/sublimacion-busint.js): metros que regresan sublimados por día y salidas de tela de la planta 1018.
+const s = require("../functions/sublimacion-busint");
+
+const nombres = new Map([["6029", "INTERLOCK EYE SUBLIMADA ROJO"], ["454", "INTERLOCK EYE"], ["1383", "PACHOLIN"], ["2743", "SUBLIMATION PAPER FASTDRY 1.6M*200M"], ["565", "PAPEL SUBLIMACION"], ["77", "BOTON"]]);
+const cabEntradas = [
+  { Entrada: 500, Codplanta: 1018, Fecha: "2026-11-17T00:00:00" },
+  { Entrada: 501, Codplanta: 1018, Fecha: "2026-11-18T00:00:00" },
+  { Entrada: 502, Codplanta: 1002, Fecha: "2026-11-18T00:00:00" }, // otra planta
+];
+const detEntradas = [
+  { Entrada: 500, Codcomp: 6029, Cant: 40 },
+  { Entrada: 501, Codcomp: 6029, Cant: 25.5 },
+  { Entrada: 501, Codcomp: 77, Cant: 9 },    // no es tela sublimada
+  { Entrada: 502, Codcomp: 6029, Cant: 99 }, // planta 1002: no cuenta
+];
+const cabSalidas = [
+  { Salida: 28959, Codplanta: 1018, Fecha: "2026-09-08T00:00:00" },
+  { Salida: 30370, Codplanta: 1018, Fecha: "2026-11-18T00:00:00" },
+  { Salida: 30000, Codplanta: 1002, Fecha: "2026-11-10T00:00:00" },
+];
+const detSalidas = [
+  { Salida: 28959, Codcomp: 1383, Cant: 560 },
+  { Salida: 28959, Codcomp: 565, Cant: 565 },   // papel: no son metros de tela
+  { Salida: 30370, Codcomp: 454, Cant: 10 },
+  { Salida: 30370, Codcomp: 2743, Cant: 15 },   // papel
+  { Salida: 30000, Codcomp: 454, Cant: 70 },    // planta 1002
+];
+
+describe("calcularSublimacion", () => {
+  const r = s.calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas, nombresComp: nombres });
+  test("metros sublimados por día solo de la planta 1018 y solo tela sublimada", () => {
+    expect(r.metrosPorDia).toEqual({ "2026-11-17": 40, "2026-11-18": 25.5 });
+  });
+  test("salidas de tela sin contar el papel", () => {
+    expect(r.salidas.map((x) => [x.salida, x.fecha, x.metros])).toEqual([["28959", "2026-09-08", 560], ["30370", "2026-11-18", 10]]);
+  });
+  test("deja a la vista qué usó", () => {
+    expect(r.mapeo).toMatchObject({ cabecerasEntrada: 3, cabecerasSalida: 3, lineasEntradaSublimada: 2, lineasSalidaTela: 2 });
+    expect(r.avisos).toEqual([]);
+  });
+  test("si faltan las cabeceras avisa en vez de inventar", () => {
+    const v = s.calcularSublimacion({ cabEntradas: [], detEntradas, cabSalidas: [], detSalidas, nombresComp: nombres });
+    expect(v.metrosPorDia).toEqual({});
+    expect(v.avisos.length).toBe(2);
+  });
+  test("acepta la fecha como objeto year/month/day", () => {
+    const v = s.calcularSublimacion({ cabEntradas: [{ Entrada: 1, Codplanta: 1018, Fecha: { year: 2026, month: 11, day: 5 } }], detEntradas: [{ Entrada: 1, Codcomp: 6029, Cant: 12 }], cabSalidas: [], detSalidas: [], nombresComp: nombres });
+    expect(v.metrosPorDia).toEqual({ "2026-11-05": 12 });
+  });
+});
+
+describe("asignarRegresados (por orden de llegada)", () => {
+  test("lo regresado cubre primero la salida más antigua", () => {
+    const out = s.asignarRegresados([{ salida: "B", fecha: "2026-11-18", metros: 10 }, { salida: "A", fecha: "2026-09-08", metros: 560 }], 565.5);
+    expect(out.map((x) => [x.salida, x.regresados])).toEqual([["A", 560], ["B", 5.5]]);
+  });
+  test("sin entradas, nada regresa", () => {
+    expect(s.asignarRegresados([{ salida: "A", fecha: "2026-09-08", metros: 560 }], 0)[0].regresados).toBe(0);
+  });
+});

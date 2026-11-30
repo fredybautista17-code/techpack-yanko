@@ -18,6 +18,7 @@ import { claveArea } from "./centro-costo-historico-parser";
 import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, diasPagadosEnDinero } from "./vacaciones-exceso";
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
+import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
   authDomain: "techpack-yanko-f37b8.firebaseapp.com",
@@ -1979,6 +1980,7 @@ function TrabajadorModal({ trabajador, valoresIniciales, onSave, onClose, areasN
     activo: base?.activo ?? true,
     area: base?.area || "Sin asignar",
     zona: base?.zona || "",
+    procesoZonaCalor: base?.procesoZonaCalor || "",
     areaTNS: base?.areaTNS || "",
     tnsCodigo: base?.tnsCodigo || "",
     empleador: base?.empleador || "",
@@ -2078,6 +2080,7 @@ function TrabajadorModal({ trabajador, valoresIniciales, onSave, onClose, areasN
       activo: !!form.activo,
       area: form.area || "Sin asignar",
       zona: form.zona || "",
+      procesoZonaCalor: esAreaZonaCalor(form.area) ? (form.procesoZonaCalor || "") : "",
       areaTNS: form.areaTNS || "",
       tnsCodigo: form.tnsCodigo.trim(),
       empleador: form.empleador || "",
@@ -2147,6 +2150,16 @@ function TrabajadorModal({ trabajador, valoresIniciales, onSave, onClose, areasN
       <Field label="Cargo (opcional)">
         <FSel value={form.zona} onChange={set("zona")} options={zonasDelArea.map((z) => z.nombre)} placeholder={zonasDelArea.length ? "Sin asignar" : "Esta área no tiene cargos creados"} />
       </Field>
+      {esAreaZonaCalor(form.area) && (
+        <>
+          <Field label="Proceso de Zona Calor">
+            <FSel value={form.procesoZonaCalor} onChange={set("procesoZonaCalor")} options={PROCESOS_ZONA_CALOR} placeholder="Sin asignar" />
+          </Field>
+          <div style={{ fontSize: 11, color: C.slate, marginTop: -8, marginBottom: 8 }}>
+            En qué proceso trabaja esta persona (Bajada de vinilo, Sublimación o DTF). Se asigna una vez y se cambia cuando cambie su trabajo: de aquí sale a qué proceso va su sueldo en Áreas → Zona Calor.
+          </div>
+        </>
+      )}
       <Field label="Centro de Costo">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <input type="checkbox" id="medirComoBaseAdministrativa" checked={!!form.medirComoBaseAdministrativa} onChange={(e) => set("medirComoBaseAdministrativa")(e.target.checked)} />
