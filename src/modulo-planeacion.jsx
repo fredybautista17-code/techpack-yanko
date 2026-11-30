@@ -31,6 +31,7 @@ import { MESES_HIST, COLECCION_HISTORICO_MAQUILA, textoAFilas, parsearHistorial,
 import { PLANTA_PROPIA_VENTAS, rangoDelPeriodo, plantasDeEntradas, clientePorLoteDeCargas, candidatosVentas, ventaDeEntrada, totalLineaVenta, SERVICIOS_VENTA, SIN_SERVICIO, servicioValido, etiquetaServicio, sugerirServicio, resumenPorServicio, bloqueoLinea, servicioDeVenta } from "./ventas-entradas-calculo";
 import ResumenAreasCC from "./centro-costo-resumen-areas";
 import ZonaCalorCentro from "./zona-calor-centro";
+import { quincenaCuentaDePersonaCC } from "./centro-costo-quincena";
 import { esAreaZonaCalor } from "./zona-calor-procesos";
 import SubirNominaQuincenaModal, { COLECCION_NOMINA_QUINCENA, COLECCION_NOMINA_CONFIG, NINGUNA as NINGUNA_NOMINA } from "./centro-costo-subir-nomina";
 import { hojaHistoricoCargado, hojaCoberturaNomina, hojaPantalla, hojaNominaSubida } from "./centro-costo-datos-cargados";
@@ -4686,11 +4687,8 @@ const esPidCC = (x) => /^\d{4}-\d{2}-Q[12]$/.test(String(x || ""));
 // (2026-11-18, a pedido de Fredy) Una quincena «real» solo cuenta para QUIEN tiene su liquidación o su fila del Excel de nómina. Si la quincena es real
 // para otros pero esta persona no tiene fila (ej. su nombre del Excel quedó sin ficha), se saltaba a estimar y le salían ≈ $1 M de «ayuda» por quincena
 // con producción en cero (Yorleny: exactamente $3.000.000 = 3 quincenas). Con `soloEstimado` (el período no tiene ninguna quincena real) cuentan todas.
-function quincenaCuentaDePersonaCC(soloEstimado, liquidaciones, mapaExcel, trabajadorId, pid) {
-  if (soloEstimado) return true;
-  if ((liquidaciones || []).some((l) => l.trabajadorId === trabajadorId && l.periodoId === pid)) return true;
-  return mapaExcel.has(`${trabajadorId}__${pid}`);
-}
+// (2026-11-30) quincenaCuentaDePersonaCC vive en centro-costo-quincena.js (con pruebas): una quincena cuenta para una persona si tiene su liquidación o su fila del
+// Excel, o si nadie de su misma área tiene registro real en esa quincena (entonces se muestra estimada).
 function sueldoEsperadoPeriodoCC(trabajador, inicio, fin, hoy) {
   if (trabajador.pagoPorDia) return 0;
   const diasHabilesTotales = diasHabilesEnRangoCC(inicio, fin);
@@ -6378,6 +6376,23 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     (trabajadores || []).forEach((t) => m.set(t.id, t));
     return m;
   }, [trabajadores]);
+  // (2026-11-30) «área__periodo» con al menos un registro real (liquidación de Nómina o fila del Excel de nómina con ficha, o con el área del Excel si no tiene ficha).
+  const areasRealesPidCC = useMemo(() => {
+    const set = new Set();
+    (liquidacionesDestajo || []).forEach((l) => {
+      const t = trabajadoresPorId.get(l.trabajadorId);
+      if (t && esPidCC(l.periodoId)) set.add(`${t.area || "Sin asignar"}__${l.periodoId}`);
+    });
+    (nominaQuincenaCC || []).forEach((d) => {
+      if (!esPidCC(d.periodoId)) return;
+      const decidida = d.nombreNorm ? aliasNominaCC[d.nombreNorm] : undefined;
+      const idFicha = decidida !== undefined ? (decidida === NINGUNA_NOMINA ? "" : decidida) : d.trabajadorId;
+      const t = idFicha ? trabajadoresPorId.get(idFicha) : null;
+      const area = t ? t.area || "Sin asignar" : d.area;
+      if (area) set.add(`${area}__${d.periodoId}`);
+    });
+    return set;
+  }, [liquidacionesDestajo, nominaQuincenaCC, aliasNominaCC, trabajadoresPorId]);
   const rankingAyudas = useMemo(() => {
     if (!areaSel || areaSel === "__lideres_base_admin__") return [];
     const m = new Map();
@@ -6451,7 +6466,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
         let liquidacionesEnPeriodo = 0;
         let huboCausado = false;
         if (esDestajoReal) {
-          periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid)).forEach((pid) => {
+          periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid, t.area || "Sin asignar", areasRealesPidCC)).forEach((pid) => {
             const [anioPid, mesPid, qLabelPid] = pid.split("-");
             const { inicio: iniPid, fin: finPid } = rangoQuincenaCC(anioPid, mesPid, qLabelPid.replace("Q", ""));
             horasTrabajadasCantidad += sumaCantidadHorasCC(horasCC, t.id, iniPid, finPid);
@@ -6510,7 +6525,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
         };
       })
       .sort((a, b) => b.valorProducido - a.valorProducido);
-  }, [trabajadoresArea, porTrabajador, periodo, fechaDia, mesSel, anioSel, fechaRangoInicio, fechaRangoFin, liquidacionesDestajo, nominaQuincenaMapCC, periodosDestajoSeleccionados, soloEstimadoCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
+  }, [trabajadoresArea, porTrabajador, periodo, fechaDia, mesSel, anioSel, fechaRangoInicio, fechaRangoFin, liquidacionesDestajo, nominaQuincenaMapCC, periodosDestajoSeleccionados, soloEstimadoCC, areasRealesPidCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
   // (2026-10-02, a pedido de Fredy) "Ayuda por quincena" y "Costo
   // indirecto por quincena" -- a diferencia de "filas" de arriba (que
   // suma las quincenas del período elegido en una sola cifra neta por
@@ -6524,7 +6539,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     const porQuincena = new Map();
     trabajadoresArea.forEach((t) => {
       if (t.tipoNomina !== "Destajo") return;
-      periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid)).forEach((pid) => {
+      periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid, t.area || "Sin asignar", areasRealesPidCC)).forEach((pid) => {
         const [anioPid, mesPid, qLabelPid] = pid.split("-");
         const { inicio: iniPid, fin: finPid } = rangoQuincenaCC(anioPid, mesPid, qLabelPid.replace("Q", ""));
         const sueldoEsperadoQ = sueldoEsperadoPeriodoCC(t, iniPid, finPid, hoy);
@@ -6563,7 +6578,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
       });
     });
     return [...porQuincena.values()].sort((a, b) => a.pid.localeCompare(b.pid));
-  }, [trabajadoresArea, periodosDestajoSeleccionados, soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
+  }, [trabajadoresArea, periodosDestajoSeleccionados, soloEstimadoCC, areasRealesPidCC, liquidacionesDestajo, nominaQuincenaMapCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
   const totalAyudaQuincenas = detalleQuincenasDestajoCC.reduce((s, q) => s + q.ayudaTotal, 0);
   // (2026-11-16, a pedido de Fredy) Por persona, para el resumen «Todas las áreas»: horas trabajadas (costo indirecto) y ayuda adicional (lo puesto en Nómina), sin netear.
   const horasPorIdCC = useMemo(() => {
@@ -6589,7 +6604,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     const out = [];
     trabajadoresArea.forEach((t) => {
       if (t.tipoNomina !== "Destajo") return;
-      periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid)).forEach((pid) => {
+      periodosDestajoSeleccionados.filter((pid) => quincenaCuentaDePersonaCC(soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, t.id, pid, t.area || "Sin asignar", areasRealesPidCC)).forEach((pid) => {
         const [anioPid, mesPid, qLabelPid] = pid.split("-");
         const { inicio: iniPid, fin: finPid } = rangoQuincenaCC(anioPid, mesPid, qLabelPid.replace("Q", ""));
         const liq = (liquidacionesDestajo || []).find((l) => l.trabajadorId === t.id && l.periodoId === pid);
@@ -6638,7 +6653,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
       });
     });
     return out;
-  }, [trabajadoresArea, periodosDestajoSeleccionados, soloEstimadoCC, liquidacionesDestajo, nominaQuincenaMapCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
+  }, [trabajadoresArea, periodosDestajoSeleccionados, soloEstimadoCC, areasRealesPidCC, liquidacionesDestajo, nominaQuincenaMapCC, produccion, causacionManualCC, horasCC, horasExtrasCC, bonificacionesCC, ajustesDestajoCC, lotesConCobrosTotalCC, hoy]);
   const detalleCostoNominaCompleto = useMemo(
     () => [
       ...detalleCostoNomina,
@@ -7533,6 +7548,9 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
                         <b>{pidsRealesEnPeriodoCC.length} {pidsRealesEnPeriodoCC.length === 1 ? "quincena real" : "quincenas reales"}</b> en {etiquetaPeriodo} (con liquidación en Nómina o Excel subido): {pidsRealesEnPeriodoCC.length <= 12 ? pidsRealesEnPeriodoCC.map(labelQuincenaCC).join(", ") : `${labelQuincenaCC(pidsRealesEnPeriodoCC[0])} … ${labelQuincenaCC(pidsRealesEnPeriodoCC[pidsRealesEnPeriodoCC.length - 1])}`}. Lo garantizado, la ayuda y las horas suman solo esas, y cada persona cuenta solo en las quincenas donde tiene su liquidación o su fila del Excel con ficha (un nombre del Excel sin ficha no suma hasta que se le asigne una).
                         {pidsEstimadosEnPeriodoCC.length > 0 && (
                           <> <b>No suman</b> ({pidsEstimadosEnPeriodoCC.length} sin liquidar ni Excel: {pidsEstimadosEnPeriodoCC.length <= 8 ? pidsEstimadosEnPeriodoCC.map(labelQuincenaCC).join(", ") : `${labelQuincenaCC(pidsEstimadosEnPeriodoCC[0])} …`}) hasta que se liquiden o subas su Excel.</>
+                        )}
+                        {areaSel && areaSel !== "__lideres_base_admin__" && pidsRealesEnPeriodoCC.some((pid) => !areasRealesPidCC.has(`${areaSel}__${pid}`)) && (
+                          <> <b>En {areaSel}</b>, {pidsRealesEnPeriodoCC.filter((pid) => !areasRealesPidCC.has(`${areaSel}__${pid}`)).map(labelQuincenaCC).join(", ")} todavía no tiene liquidación ni Excel del área: se muestra con cifras estimadas.</>
                         )}
                         {primerPidConDatosCC ? <> Nómina tiene datos desde <b>{labelQuincenaCC(primerPidConDatosCC)}</b>.</> : null}
                       </>
