@@ -51,7 +51,7 @@ export default function FacturasInsumos({ onGuardadas }) {
     try {
       const r = await httpsCallable(fx, "listarFacturasInsumos")({});
       setGuardadas(r.data?.facturas || []);
-      if (onGuardadasRef.current) onGuardadasRef.current(r.data?.facturas || []);
+      if (onGuardadasRef.current) onGuardadasRef.current(r.data?.facturas || [], r.data?.inicios || []);
     } catch (e) {
       setGuardadas([]);
       setError(e?.message || "No se pudieron traer las facturas guardadas.");

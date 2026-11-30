@@ -18274,7 +18274,10 @@ exports.listarFacturasInsumos = onCallAuth(
     await verificarLlamadorPuedeTraerGastosPlanta(request);
     const snap = await db.collection("zona_calor_facturas_insumos").get();
     const facturas = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || ""))).slice(0, 300);
-    return { facturas };
+    // (2026-11-30) también los inventarios iniciales de papel y tinta (cuadre mensual de insumos de Zona Calor)
+    const snapIni = await db.collection("zona_calor_inicios_insumos").get();
+    const inicios = snapIni.docs.map((d) => ({ id: d.id, ...d.data() })).sort((x, y) => String(y.fecha || "").localeCompare(String(x.fecha || ""))).slice(0, 60);
+    return { facturas, inicios };
   }
 );
 
@@ -18415,5 +18418,34 @@ exports.getSublimacionBusint = onCallAuth(
       avisos: [...avisos, ...r.avisos],
       tablas: [resumenTabla(TABLAS.cabE, fCabE), resumenTabla(TABLAS.detE, fDetE), resumenTabla(TABLAS.cabS, fCabS), resumenTabla(TABLAS.detS, fDetS)],
     };
+  }
+);
+
+// (2026-11-30, a pedido de Fredy) INVENTARIO INICIAL de papel y tinta de Zona Calor: el conteo físico con el que arranca el cuadre mensual de insumos
+// (primero: 1 de diciembre de 2026). El conteo se toma al empezar el día: lo comprado y lo gastado de esa fecha en adelante se suma/resta a esa cifra.
+// Se guarda en «zona_calor_inicios_insumos» (id = fecha) solo por esta función; misma gente que puede traer gastos de planta (admin, costosPlanta o Centro de Costo).
+exports.guardarInicioInsumosZonaCalor = onCallAuth(
+  { timeoutSeconds: 60, memory: "256MiB" },
+  async (request) => {
+    const usuarioDoc = await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const d = request.data || {};
+    const fecha = String(d.fecha || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha < "2026-01-01" || fecha > "2100-01-01") throw new HttpsError("invalid-argument", "Falta la fecha del conteo (AAAA-MM-DD).");
+    const papelMetros = Number(d.papelMetros);
+    const tintaLitros = Number(d.tintaLitros);
+    if (!Number.isFinite(papelMetros) || papelMetros < 0 || papelMetros > 1000000) throw new HttpsError("invalid-argument", "Los metros de papel deben ser un número de 0 en adelante.");
+    if (!Number.isFinite(tintaLitros) || tintaLitros < 0 || tintaLitros > 100000) throw new HttpsError("invalid-argument", "Los litros de tinta deben ser un número de 0 en adelante.");
+    const u = usuarioDoc.data();
+    const ref = db.collection("zona_calor_inicios_insumos").doc(fecha);
+    const previo = await ref.get();
+    await ref.set({
+      fecha,
+      papelMetros: Math.round(papelMetros * 100) / 100,
+      tintaLitros: Math.round(tintaLitros * 100) / 100,
+      nota: String(d.nota || "").trim().slice(0, 300),
+      guardadoPor: String(u.name || u.email || ""),
+      guardadoEn: new Date().toISOString(),
+    });
+    return { guardado: true, reemplazo: previo.exists, id: fecha };
   }
 );

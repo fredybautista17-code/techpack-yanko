@@ -23,13 +23,13 @@ export async function traerDatosZonaCalor(fx, { forzar = false } = {}) {
       httpsCallable(fx, "listarFacturasInsumos", { timeout: 60000 })({}),
     ]);
     if (b.status === "rejected") throw b.reason;
-    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null };
+    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null, inicios: f.status === "fulfilled" ? f.value.data?.inicios || [] : [] };
     return cache;
   })();
   try { return await enVuelo; } finally { enVuelo = null; }
 }
 
 // Cuando se guarda o se lee la lista de facturas en «Facturas e insumos», se deja al día lo guardado en memoria para que Sublimación use los precios nuevos.
-export function actualizarFacturasCache(facturas) {
-  if (cache) cache = { ...cache, facturas };
+export function actualizarFacturasCache(facturas, inicios) {
+  if (cache) cache = { ...cache, facturas, ...(inicios ? { inicios } : {}) };
 }

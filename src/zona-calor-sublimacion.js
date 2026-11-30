@@ -139,39 +139,46 @@ export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, pr
   };
 }
 
-// Cuadre mensual de insumos: comprado (facturas guardadas) vs gastado (la regla), con la existencia acumulada. Arranca en el mes de la primera factura
-// (antes de eso no hay compras registradas y el gasto dejaría la existencia en negativo sin ser un error). hastaMes = "AAAA-MM".
-export function cuadreInsumos({ facturas, papelPorDia, hastaMes }) {
-  const fs = (facturas || []).map(insumosDeFactura).filter((f) => f.fecha);
+// Cuadre mensual de insumos: arranca en un INVENTARIO INICIAL (conteo físico de papel y tinta, tomado al empezar el día de su fecha) y suma lo comprado (facturas
+// guardadas con fecha desde el inicio) y resta lo gastado según la regla (desde el inicio). Lo anterior al inicio no cuenta. Se usa el inicio más reciente con fecha
+// hasta el fin del mes elegido; los meses se encadenan desde el mes del inicio. inicios = [{ fecha, papelMetros, tintaLitros }]; hastaMes = "AAAA-MM".
+export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes }) {
+  const lista = (inicios || []).filter((i) => i && /^\d{4}-\d{2}-\d{2}$/.test(String(i.fecha || ""))).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  if (!lista.length) return { filas: [], avisos: [], ultima: null, mesesAlcanza: null, inicio: null, sinInicio: true, empiezaEl: null };
+  const [aH, mH] = String(hastaMes).split("-").map(Number);
+  const finHasta = finDeMesISO(aH, mH);
+  const inicio = lista.find((i) => i.fecha <= finHasta) || null;
+  if (!inicio) return { filas: [], avisos: [], ultima: null, mesesAlcanza: null, inicio: null, sinInicio: false, empiezaEl: lista[lista.length - 1].fecha };
+  const fs = (facturas || []).map(insumosDeFactura).filter((f) => f.fecha && f.fecha >= inicio.fecha);
   const meses = [];
-  const primero = fs.map((f) => f.fecha.slice(0, 7)).sort()[0];
-  if (primero && hastaMes && primero <= hastaMes) {
-    let [a, m] = primero.split("-").map(Number);
-    while (mesISO(a, m) <= hastaMes) { meses.push(mesISO(a, m)); m += 1; if (m > 12) { m = 1; a += 1; } }
-  }
-  let exPapel = 0;
-  let exTinta = 0;
-  const filas = meses.map((mm) => {
+  let [a, m] = inicio.fecha.slice(0, 7).split("-").map(Number);
+  while (mesISO(a, m) <= hastaMes) { meses.push(mesISO(a, m)); m += 1; if (m > 12) { m = 1; a += 1; } }
+  const gastoMes = (mm) => redondear2(Object.entries(papelPorDia || {}).reduce((s, [f, v]) => (String(f).slice(0, 7) === mm && f >= inicio.fecha ? s + NUM(v) : s), 0));
+  let exPapel = NUM(inicio.papelMetros);
+  let exTinta = NUM(inicio.tintaLitros);
+  const filas = meses.map((mm, idx) => {
     const delMes = fs.filter((f) => f.fecha.slice(0, 7) === mm);
     const compPapel = redondear2(delMes.reduce((s, f) => s + f.papel.cantidad, 0));
     const compTinta = redondear2(delMes.reduce((s, f) => s + f.tinta.cantidad, 0));
-    const gastPapel = sumaMes(papelPorDia, mm);
+    const gastPapel = gastoMes(mm);
     const gastTinta = redondear2(gastPapel * LITROS_TINTA_POR_METRO);
+    const iniPapel = exPapel;
+    const iniTinta = exTinta;
     exPapel = redondear2(exPapel + compPapel - gastPapel);
     exTinta = redondear2(exTinta + compTinta - gastTinta);
-    return { mes: mm, facturas: delMes.length, compPapel, gastPapel, difPapel: redondear2(compPapel - gastPapel), exPapel, compTinta, gastTinta, difTinta: redondear2(compTinta - gastTinta), exTinta };
+    return { mes: mm, facturas: delMes.length, inicioMes: idx === 0, iniPapel, iniTinta, compPapel, gastPapel, difPapel: redondear2(compPapel - gastPapel), exPapel, compTinta, gastTinta, difTinta: redondear2(compTinta - gastTinta), exTinta };
   });
   const avisos = [];
   const nombreMes = (mm) => `${MESES_CORTOS[Number(mm.slice(5, 7)) - 1]} ${mm.slice(0, 4)}`;
   filas.forEach((f) => {
-    if (f.exPapel < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exPapel).toLocaleString("es-CO")} m de papel más de lo comprado: falta subir una factura de papel.` });
-    if (f.exTinta < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exTinta).toLocaleString("es-CO")} L de tinta más de lo comprado: falta subir una factura de tinta.` });
+    if (f.exPapel < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exPapel).toLocaleString("es-CO")} m de papel más de lo que había: falta subir una factura de papel o el conteo inicial está bajo.` });
+    if (f.exTinta < 0) avisos.push({ nivel: "falta", texto: `A fin de ${nombreMes(f.mes)} se gastó ${Math.abs(f.exTinta).toLocaleString("es-CO")} L de tinta más de lo que había: falta subir una factura de tinta o el conteo inicial está bajo.` });
   });
   const conGasto = filas.filter((f) => f.gastPapel > 0);
   const ultima = filas[filas.length - 1];
   const promPapel = conGasto.length ? conGasto.reduce((s, f) => s + f.gastPapel, 0) / conGasto.length : 0;
   const mesesAlcanza = ultima && promPapel > 0 && ultima.exPapel > 0 ? redondear2(ultima.exPapel / promPapel) : null;
-  return { filas, avisos, ultima: ultima || null, mesesAlcanza };
+  return { filas, avisos, ultima: ultima || null, mesesAlcanza, inicio, sinInicio: false, empiezaEl: null };
 }
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 export { finDeMesISO, sumaMes };

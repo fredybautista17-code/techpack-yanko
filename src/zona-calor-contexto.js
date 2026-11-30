@@ -18,17 +18,18 @@ export function useZonaCalor(trabajadores) {
   const [error, setError] = useState("");
   const [datos, setDatos] = useState(null); // respuesta de getSublimacionBusint
   const [facturas, setFacturas] = useState(null); // facturas de insumos guardadas (null = no se pudieron leer)
+  const [inicios, setInicios] = useState([]); // inventarios iniciales de papel y tinta (conteos físicos)
 
   useEffect(() => {
     const c = leerCacheZonaCalor();
-    if (c) { setDatos(c.datos); setFacturas(c.facturas); }
+    if (c) { setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); }
   }, []);
 
   const cargar = useCallback(async (forzar = true) => {
     setCargando(true); setError("");
     try {
       const c = await traerDatosZonaCalor(fx, { forzar });
-      setDatos(c.datos); setFacturas(c.facturas);
+      setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []);
     } catch (e) {
       setError(e?.message || "No se pudo consultar Busint.");
     } finally {
@@ -36,7 +37,11 @@ export function useZonaCalor(trabajadores) {
     }
   }, [fx]);
 
-  const actualizarFacturas = useCallback((lista) => { setFacturas(lista); actualizarFacturasCache(lista); }, []);
+  const actualizarFacturas = useCallback((lista, listaInicios) => {
+    setFacturas(lista);
+    if (listaInicios) setInicios(listaInicios);
+    actualizarFacturasCache(lista, listaInicios);
+  }, []);
 
   const cambiarMes = (delta) => {
     let m = mes + delta, a = anio;
@@ -64,10 +69,10 @@ export function useZonaCalor(trabajadores) {
   }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios]);
 
   const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy), [datos, hoy]);
-  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], papelPorDia, hastaMes: mm }), [facturas, papelPorDia, mm]);
+  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm }), [facturas, inicios, papelPorDia, mm]);
 
   return {
-    fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, cargar, actualizarFacturas,
+    fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

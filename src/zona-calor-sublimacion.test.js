@@ -125,22 +125,45 @@ describe("costo real del mes", () => {
     expect(c.papel).toBe(0);
   });
 });
-describe("cuadre mensual de insumos", () => {
-  test("comprado − gastado = existencia acumulada desde el mes de la primera factura", () => {
-    const q = cuadreInsumos({ facturas: [facturaESS], papelPorDia: { "2026-10-30": 50, "2026-11-10": 200.5, "2026-11-11": 200, "2026-09-01": 900 }, hastaMes: "2026-11" });
-    expect(q.filas.map((f) => f.mes)).toEqual(["2026-10", "2026-11"]);
-    expect(q.filas[0]).toMatchObject({ compPapel: 4800, gastPapel: 50, exPapel: 4750, compTinta: 20 });
-    expect(q.filas[1]).toMatchObject({ gastPapel: 400.5, exPapel: 4349.5 });
-    expect(q.filas[1].gastTinta).toBeCloseTo(4, 0);
+describe("cuadre mensual de insumos (con inventario inicial)", () => {
+  const ini = { fecha: "2026-12-01", papelMetros: 1200, tintaLitros: 8 };
+  const facDic = { ...facturaESS, id: "ESS_50000", fecha: "2026-12-10", numeroFactura: "50000" }; // 4.800 m y 20 L
+  test("sin inventario inicial no hay cuadre", () => {
+    const q = cuadreInsumos({ facturas: [facturaESS], inicios: [], papelPorDia: {}, hastaMes: "2026-12" });
+    expect(q.sinInicio).toBe(true);
+    expect(q.filas).toEqual([]);
+  });
+  test("antes del inicio dice cuándo empieza", () => {
+    const q = cuadreInsumos({ facturas: [facturaESS], inicios: [ini], papelPorDia: {}, hastaMes: "2026-11" });
+    expect(q.filas).toEqual([]);
+    expect(q.empiezaEl).toBe("2026-12-01");
+  });
+  test("existencia = inicio + compras desde el inicio − gasto desde el inicio (lo anterior no cuenta)", () => {
+    const papel = { "2026-11-20": 999, "2026-12-01": 100, "2026-12-15": 300, "2027-01-05": 200 };
+    const q = cuadreInsumos({ facturas: [facturaESS, facDic], inicios: [ini], papelPorDia: papel, hastaMes: "2027-01" });
+    expect(q.filas.map((f) => f.mes)).toEqual(["2026-12", "2027-01"]);
+    expect(q.filas[0]).toMatchObject({ iniPapel: 1200, compPapel: 4800, gastPapel: 400, exPapel: 5600, compTinta: 20 });
+    expect(q.filas[0].gastTinta).toBeCloseTo(4, 1);
+    expect(q.filas[0].exTinta).toBeCloseTo(8 + 20 - 4, 1);
+    expect(q.filas[1]).toMatchObject({ iniPapel: 5600, compPapel: 0, gastPapel: 200, exPapel: 5400 });
     expect(q.avisos).toEqual([]);
     expect(q.mesesAlcanza).toBeGreaterThan(10);
   });
-  test("existencia negativa = falta subir una factura", () => {
-    const q = cuadreInsumos({ facturas: [facturaESS], papelPorDia: { "2026-11-10": 6000 }, hastaMes: "2026-11" });
+  test("la compra del día del inicio cuenta (el conteo es al empezar el día)", () => {
+    const f = { ...facturaESS, fecha: "2026-12-01" };
+    const q = cuadreInsumos({ facturas: [f], inicios: [ini], papelPorDia: {}, hastaMes: "2026-12" });
+    expect(q.filas[0].compPapel).toBe(4800);
+  });
+  test("existencia negativa = falta factura o el conteo está bajo", () => {
+    const q = cuadreInsumos({ facturas: [], inicios: [ini], papelPorDia: { "2026-12-10": 1500 }, hastaMes: "2026-12" });
     expect(q.avisos.some((a) => /papel/.test(a.texto) && a.nivel === "falta")).toBe(true);
   });
-  test("sin facturas no hay filas", () => {
-    expect(cuadreInsumos({ facturas: [], papelPorDia: {}, hastaMes: "2026-11" }).filas).toEqual([]);
+  test("usa el inicio más reciente hasta el mes elegido", () => {
+    const nuevo = { fecha: "2027-01-01", papelMetros: 500, tintaLitros: 2 };
+    const q = cuadreInsumos({ facturas: [], inicios: [ini, nuevo], papelPorDia: {}, hastaMes: "2027-01" });
+    expect(q.inicio.fecha).toBe("2027-01-01");
+    expect(q.filas.map((f) => f.mes)).toEqual(["2027-01"]);
+    expect(q.filas[0].exPapel).toBe(500);
   });
 });
 
