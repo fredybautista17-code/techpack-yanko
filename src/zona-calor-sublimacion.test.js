@@ -92,7 +92,7 @@ describe("verificar salidas", () => {
 });
 
 // ─── Costo real y cuadre de insumos ───
-import { preciosDeInsumos, costoRealMes, cuadreInsumos } from "./zona-calor-sublimacion";
+import { preciosDeInsumos, costoRealMes, cuadreInsumos, metaDeProceso } from "./zona-calor-sublimacion";
 const facturaESS = {
   id: "ESS_49049", fecha: "2026-10-29", proveedor: "GRUPO ESS", numeroFactura: "49049",
   lineas: [
@@ -173,5 +173,75 @@ describe("día a día con papel y tinta", () => {
     expect(r.totales.insumos).toBeCloseTo(158 * 2376, 0);
     expect(r.totales.saldo).toBeCloseTo(158 * 3500 - r.totales.sueldo - 158 * 2376, 0);
     expect(r.filas[r.filas.length - 1].saldoAcum).toBeCloseTo(r.totales.saldo, 0);
+  });
+});
+
+describe("costo real con las reglas editables (otros costos y mano de obra estándar)", () => {
+  const precios = { papel: { precio: 1176.5 }, tinta: { precio: 120000 } };
+  test("suma los otros costos por metro y mide la capacidad no usada contra la mano de obra estándar", () => {
+    const c = costoRealMes({ metrosSublimados: 400, papelMetros: 400, precios, manoDeObra: 2000000, precioCobro: 3500, litrosPorMetro: 0.01, otrosPorMetro: 510, manoEstandarMetro: 700 });
+    expect(c.papel).toBe(470600);
+    expect(c.tinta).toBe(480000);
+    expect(c.otros).toBe(204000);
+    expect(c.total).toBe(470600 + 480000 + 204000 + 2000000);
+    expect(c.manoEstandar).toBe(280000);
+    expect(c.capacidadNoUsada).toBe(1720000);
+    expect(c.costoPorMetro).toBeCloseTo(3154600 / 400, 2);
+    expect(c.metrosEquilibrio).toBe(Math.ceil(2000000 / (3500 - 950600 / 400 - 510)));
+  });
+  test("si produce más de lo que paga su sueldo al estándar, la capacidad no usada es negativa", () => {
+    const c = costoRealMes({ metrosSublimados: 4000, papelMetros: 4000, precios, manoDeObra: 2000000, manoEstandarMetro: 700 });
+    expect(c.capacidadNoUsada).toBe(2000000 - 2800000);
+  });
+  test("los litros por metro editables cambian la tinta", () => {
+    const c = costoRealMes({ metrosSublimados: 600, papelMetros: 600, precios, manoDeObra: 0, litrosPorMetro: 4 / 600 });
+    expect(c.litros).toBeCloseTo(4, 3);
+    expect(c.tinta).toBe(480000);
+  });
+  test("sin reglas nuevas se comporta como antes (otros = 0, 0,01 L por metro)", () => {
+    const c = costoRealMes({ metrosSublimados: 400.5, papelMetros: 400.5, precios, manoDeObra: 2000000 });
+    expect(c.otros).toBe(0);
+    expect(c.litros).toBeCloseTo(4.005, 3);
+  });
+  test("el cuadre usa los litros por metro de las reglas", () => {
+    const q = cuadreInsumos({ facturas: [], inicios: [{ fecha: "2026-12-01", papelMetros: 1200, tintaLitros: 8 }], papelPorDia: { "2026-12-10": 600 }, hastaMes: "2026-12", litrosPorMetro: 4 / 600 });
+    expect(q.filas[0].gastTinta).toBeCloseTo(4, 2);
+  });
+});
+
+describe("meta de la persona de Sublimación", () => {
+  const base = { sueldoDia: 100000, diasMes: 20, diasPasados: 10, metrosLlevados: 200, precioCobro: 3500, margenInsumos: 613.5, manoEstandarMetro: 700 };
+  test("tres metas: sueldo, sueldo + insumos y estándar del Excel", () => {
+    const m = metaDeProceso(base);
+    const [sueldo, insumos, estandar] = m.metas;
+    expect(sueldo.porDia).toBeCloseTo(100000 / 3500, 4);
+    expect(sueldo.delMes).toBeCloseTo((100000 / 3500) * 20, 3);
+    expect(insumos.porDia).toBeCloseTo(100000 / 613.5, 3);
+    expect(estandar.porDia).toBeCloseTo(100000 / 700, 3);
+    expect(estandar.delMes).toBeCloseTo(2857.14, 1);
+    expect(m.ritmoActual).toBe(20);
+  });
+  test("ritmo: lo que debería llevar a hoy, lo que falta y si va bien", () => {
+    const [sueldo, , estandar] = metaDeProceso(base).metas;
+    expect(sueldo.deberiaLlevar).toBeCloseTo((100000 / 3500) * 10, 3);
+    expect(sueldo.cumpleRitmo).toBe(false);
+    expect(sueldo.diferencia).toBeCloseTo(200 - (100000 / 3500) * 10, 3);
+    expect(sueldo.faltan).toBeCloseTo((100000 / 3500) * 20 - 200, 3);
+    expect(sueldo.porDiaRestante).toBeCloseTo(((100000 / 3500) * 20 - 200) / 10, 3);
+    expect(estandar.cumpleRitmo).toBe(false);
+    expect(metaDeProceso({ ...base, metrosLlevados: 400 }).metas[0].cumpleRitmo).toBe(true);
+  });
+  test("si el cobro no cubre los costos por metro, esa meta no se puede calcular", () => {
+    expect(metaDeProceso({ ...base, margenInsumos: -50 }).metas[1].disponible).toBe(false);
+    expect(metaDeProceso({ ...base, manoEstandarMetro: 0 }).metas[2].disponible).toBe(false);
+  });
+  test("sin sueldo ninguna meta está disponible", () => {
+    expect(metaDeProceso({ ...base, sueldoDia: 0 }).metas.every((x) => !x.disponible)).toBe(true);
+  });
+  test("mes terminado: no quedan días y el avance no pasa de 100 %", () => {
+    const m = metaDeProceso({ ...base, diasPasados: 20, metrosLlevados: 900 }).metas[0];
+    expect(m.porDiaRestante).toBeNull();
+    expect(m.avance).toBe(1);
+    expect(m.faltan).toBe(0);
   });
 });

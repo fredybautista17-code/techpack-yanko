@@ -8851,7 +8851,7 @@ const AREAS_SECCIONES = [
   { id: "reclamos", icon: "🔍", label: "Reclamos" },
   { id: "programador", icon: "📋", label: "Programador" },
 ];
-export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCosto, puedeEstadisticas, puedeReclamos, puedeProgramador }) {
+export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCosto, puedeEstadisticas, puedeReclamos, puedeProgramador, puedeEditarReglasZonaCalor }) {
   // Si es un líder de área (mismo criterio que ya usa Nómina: no-admin con
   // Área Interna asignada), el módulo Áreas entra DIRECTO a su propia área,
   // sin mostrarle la lista de las demás (2026-09-01, a pedido de Fredy).
@@ -9150,7 +9150,7 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
                 />
               )}
               {seccion === "sublimacion" && PERMISO_TAB.sublimacion && esAreaZonaCalor(areaActual?.nombre) && (
-                <ZonaCalorCentro trabajadores={trabajadoresArea} />
+                <ZonaCalorCentro trabajadores={trabajadoresArea} puedeEditarReglas={!!puedeEditarReglasZonaCalor} />
               )}
               {seccion === "cierre" && PERMISO_TAB.cierre && (
                 String(areaActual?.nombre || "").trim().toUpperCase() === "CORTE"

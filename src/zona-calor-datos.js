@@ -23,7 +23,7 @@ export async function traerDatosZonaCalor(fx, { forzar = false } = {}) {
       httpsCallable(fx, "listarFacturasInsumos", { timeout: 60000 })({}),
     ]);
     if (b.status === "rejected") throw b.reason;
-    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null, inicios: f.status === "fulfilled" ? f.value.data?.inicios || [] : [] };
+    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null, inicios: f.status === "fulfilled" ? f.value.data?.inicios || [] : [], reglas: f.status === "fulfilled" ? f.value.data?.reglas || [] : [] };
     return cache;
   })();
   try { return await enVuelo; } finally { enVuelo = null; }
@@ -32,4 +32,17 @@ export async function traerDatosZonaCalor(fx, { forzar = false } = {}) {
 // Cuando se guarda o se lee la lista de facturas en «Facturas e insumos», se deja al día lo guardado en memoria para que Sublimación use los precios nuevos.
 export function actualizarFacturasCache(facturas, inicios) {
   if (cache) cache = { ...cache, facturas, ...(inicios ? { inicios } : {}) };
+}
+
+// (2026-11-30) Reglas y precios editables: al guardar un cambio se deja al día lo guardado en memoria.
+export function actualizarReglasCache(reglas) {
+  if (cache) cache = { ...cache, reglas };
+}
+
+// Solo lo guardado en Firestore (facturas, inventarios iniciales y reglas), sin consultar Busint: para ver y editar «Reglas y precios» sin esperar la lectura lenta.
+export async function traerGuardadosZonaCalor(fx) {
+  const r = await httpsCallable(fx, "listarFacturasInsumos", { timeout: 60000 })({});
+  const g = { facturas: r.data?.facturas || [], inicios: r.data?.inicios || [], reglas: r.data?.reglas || [] };
+  if (cache) cache = { ...cache, ...g };
+  return g;
 }

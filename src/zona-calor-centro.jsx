@@ -2,12 +2,12 @@
 // (2026-11-30, a pedido de Fredy) La ventana de Zona Calor se divide en dos grupos para no saturarla: arriba los CENTROS DE COSTO (lo que cuesta y lo que produce
 // cada proceso: Sublimación rollo a rollo hoy; pieza a pieza, DTF y Bajada de vinilo después) y abajo ADMINISTRACIÓN Y CÁLCULOS (verificación con Busint, facturas
 // e insumos con el cuadre por mes, reglas y precios, personas). El mes elegido y lo leído de Busint se comparten entre todas las pantallas (useZonaCalor).
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { httpsCallable } from "firebase/functions";
 import FacturasInsumos from "./facturas-insumos";
 import { useZonaCalor } from "./zona-calor-contexto";
 import { PanelSublimacion, PanelVerificacion, AvisosZona, BotonBusint } from "./zona-calor-sublimacion-pantalla";
-import { PRECIO_REFERENCIA_METRO, LITROS_TINTA_POR_METRO, COSTO_ESTANDAR_METRO, DIAS_ALERTA_SIN_REGRESAR } from "./zona-calor-sublimacion";
+import { CAMPOS_REGLAS, GRUPOS_REGLAS, validarFormulario, historialConCambios, cambiosEntre, formatoRegla } from "./zona-calor-reglas";
 import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaMes, MESES, caja, fmtFecha } from "./zona-calor-ui";
 
 const GRUPOS = [
@@ -120,7 +120,7 @@ function CuadreInsumos({ ctx }) {
   return (
     <div style={{ ...caja, marginBottom: 18 }}>
       <div style={{ fontWeight: 700, fontSize: 14, color: C.ink, marginBottom: 2 }}>Cuadre de insumos · {etiquetaMes(ctx.mm)}</div>
-      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>Arranca en el inventario inicial contado; suma lo comprado (facturas guardadas) y resta lo gastado según la regla ({String(LITROS_TINTA_POR_METRO).replace(".", ",")} L de tinta por metro de papel).{q.inicio ? <> Inventario inicial: <b>{fmtFecha(q.inicio.fecha)}</b>.</> : null}</div>
+      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>Arranca en el inventario inicial contado; suma lo comprado (facturas guardadas) y resta lo gastado según la regla ({String(ctx.reglas.litrosTintaPorMetro).replace(".", ",")} L de tinta por metro de papel).{q.inicio ? <> Inventario inicial: <b>{fmtFecha(q.inicio.fecha)}</b>.</> : null}</div>
       {!ctx.datos && (
         <div style={{ padding: "10px 12px", background: C.canvas, borderRadius: 10, fontSize: 13, color: C.slate, marginBottom: 10 }}>
           Para saber lo gastado hay que traer el papel que salió a la planta 1018 en Busint. <span style={{ marginLeft: 6 }}><BotonBusint ctx={ctx} /></span>
@@ -186,26 +186,115 @@ function CuadreInsumos({ ctx }) {
   );
 }
 
-function PanelReglas() {
-  const reglas = [
-    ["Precio que se cobra por metro", "Valor P que Busint usa en la salida a planta", fmt(PRECIO_REFERENCIA_METRO)],
-    ["Tinta por metro de papel (rollo a rollo)", "2 rollos de 200 m gastan 4 L, uno de cada color", `${String(LITROS_TINTA_POR_METRO).replace(".", ",")} L/m`],
-    ["Largo del rollo de papel", "Para pasar el precio del rollo a precio por metro", "200 m"],
-    ["Papel protector", "Solo se usa en pieza a pieza; en rollo a rollo no cuesta", "pieza a pieza"],
-    ["Alerta «sin regresar»", "Días que puede estar la tela en planta antes de avisar", `${DIAS_ALERTA_SIN_REGRESAR} días`],
-    ["Estándar de la encargada", "Costo por metro de su hoja, para comparar", fmt(COSTO_ESTANDAR_METRO)],
-    ["Costos de insumos", "Siempre sin IVA y netos de descuento, de la factura del proveedor", "sin IVA"],
-  ];
+// Reglas y precios: los números con los que se calcula Sublimación. Se leen de Firestore (con su mes de vigencia) y los cambia quien tenga el permiso en su rol.
+function PanelReglas({ ctx, puedeEditar }) {
+  const [editando, setEditando] = useState(false);
+  const [valores, setValores] = useState({});
+  const [mesDesde, setMesDesde] = useState(ctx.mm);
+  const [nota, setNota] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [msg, setMsg] = useState({ tipo: "", texto: "" });
+  const [errores, setErrores] = useState({});
+  const { guardadosCargados, cargarGuardados } = ctx;
+  useEffect(() => { if (!guardadosCargados) cargarGuardados(); }, [guardadosCargados, cargarGuardados]);
+  const R = ctx.reglas;
+  const info = ctx.reglasInfo;
+  const hist = useMemo(() => historialConCambios(ctx.reglasHist), [ctx.reglasHist]);
+
+  const aTexto = (v) => String(v).replace(".", ",");
+  function abrir() {
+    const v = {};
+    CAMPOS_REGLAS.forEach((c) => { v[c.k] = aTexto(R[c.k]); });
+    setValores(v); setMesDesde(ctx.mm); setNota(""); setErrores({}); setMsg({ tipo: "", texto: "" }); setEditando(true);
+  }
+  const { reglas: nuevas, errores: erroresVivos } = validarFormulario(valores);
+  const cambios = Object.keys(erroresVivos).length ? [] : cambiosEntre(R, nuevas);
+  const mesValido = /^\d{4}-(0[1-9]|1[0-2])$/.test(mesDesde) && mesDesde >= "2026-01";
+
+  async function guardar() {
+    if (Object.keys(erroresVivos).length) { setErrores(erroresVivos); return; }
+    setGuardando(true); setMsg({ tipo: "", texto: "" });
+    try {
+      const r = await httpsCallable(ctx.fx, "guardarReglasZonaCalor")({ mes: mesDesde, reglas: nuevas, nota });
+      ctx.actualizarReglas(r.data?.reglas || []);
+      setMsg({ tipo: "ok", texto: `Guardado: estas reglas rigen desde ${etiquetaMes(mesDesde)}. Los meses anteriores conservan las reglas que tenían.` });
+      setEditando(false);
+    } catch (e) {
+      setMsg({ tipo: "error", texto: e?.message || "No se pudieron guardar las reglas." });
+    } finally {
+      setGuardando(false);
+    }
+  }
+  const campo = { padding: "6px 9px", borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontFamily: "inherit", width: 110, textAlign: "right" };
   return (
-    <div style={caja}>
-      {reglas.map(([n, d, v], i) => (
-        <div key={n} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 14px", alignItems: "center", padding: "9px 0", borderTop: i ? `1px solid ${C.border}` : "none" }}>
-          <b style={{ fontSize: 13 }}>{n}</b>
-          <span style={{ fontWeight: 800, background: C.canvas, padding: "4px 10px", borderRadius: 8, gridRow: "1 / 3", gridColumn: 2 }}>{v}</span>
-          <small style={{ color: C.slate, fontSize: 11.5 }}>{d}</small>
+    <div>
+      <div style={{ ...caja, marginBottom: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 14, color: C.ink }}>Reglas que rigen {etiquetaMes(ctx.mm)}</div>
+            <div style={{ fontSize: 12, color: C.slate }}>
+              {info.desde ? <>Último cambio con vigencia desde <b>{etiquetaMes(info.desde.slice(0, 7))}</b>{info.guardadoPor ? ` · ${info.guardadoPor}` : ""}.</> : "Todavía no se ha guardado ningún cambio: rigen los valores iniciales (tomados del Excel de costos)."}
+            </div>
+          </div>
+          {!editando && (puedeEditar
+            ? <button type="button" style={btn(!ctx.guardadosCargados)} disabled={!ctx.guardadosCargados} onClick={abrir}>✏️ Cambiar reglas</button>
+            : <span style={pill(C.canvas, C.slate)}>Solo consulta</span>)}
         </div>
-      ))}
-      <div style={{ fontSize: 11.5, color: C.slate, marginTop: 8 }}>Por ahora estos valores son fijos y solo se pueden cambiar pidiéndoselo a Claude; no se editan desde esta pantalla.</div>
+        {!puedeEditar && <div style={{ fontSize: 12, color: C.slate, margin: "6px 0 2px" }}>Tu rol solo puede ver estos valores. Para cambiarlos, el administrador debe activar «Editar reglas y precios de Zona Calor» en Roles → Áreas.</div>}
+        {!ctx.guardadosCargados && <div style={{ fontSize: 12, color: C.slate, margin: "6px 0 2px" }}>Leyendo las reglas guardadas…</div>}
+        {msg.texto && <div style={{ margin: "8px 0 2px", padding: "8px 12px", borderRadius: 8, fontSize: 12.5, fontWeight: 600, background: msg.tipo === "ok" ? C.greenBg : C.redBg, color: msg.tipo === "ok" ? C.green : C.red }}>{msg.texto}</div>}
+
+        {GRUPOS_REGLAS.map((g) => (
+          <div key={g.id} style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, color: C.slate, marginBottom: 2 }}>{g.titulo}</div>
+            {CAMPOS_REGLAS.filter((c) => c.grupo === g.id).map((c, i) => {
+              const cambio = editando && !erroresVivos[c.k] && Number(nuevas[c.k]) !== Number(R[c.k]);
+              return (
+                <div key={c.k} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 14px", alignItems: "center", padding: "8px 0", borderTop: `1px solid ${C.border}` }}>
+                  <b style={{ fontSize: 13 }}>{c.nombre}</b>
+                  {editando ? (
+                    <span style={{ gridRow: "1 / 3", gridColumn: 2, display: "flex", alignItems: "center", gap: 6 }}>
+                      <input aria-label={c.nombre} inputMode="decimal" value={valores[c.k] ?? ""} onChange={(e) => { setValores({ ...valores, [c.k]: e.target.value }); setErrores({}); }} style={{ ...campo, borderColor: errores[c.k] || (valores[c.k] !== undefined && erroresVivos[c.k]) ? C.red : cambio ? C.amber : C.border, background: cambio ? C.amberBg : C.white }} />
+                      <small style={{ color: C.slate, width: 28 }}>{c.unidad}</small>
+                    </span>
+                  ) : <span style={{ fontWeight: 800, background: C.canvas, padding: "4px 10px", borderRadius: 8, gridRow: "1 / 3", gridColumn: 2 }}>{formatoRegla(c, R[c.k])}</span>}
+                  <small style={{ color: errores[c.k] ? C.red : C.slate, fontSize: 11.5 }}>{errores[c.k] || c.desc}</small>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+
+        {editando && (
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: `2px solid ${C.border}` }}>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
+              <label style={{ fontSize: 12, color: C.slate }}>Rige desde el mes<br /><input type="month" min="2026-01" value={mesDesde} onChange={(e) => setMesDesde(e.target.value)} style={{ ...campo, width: 150, textAlign: "left" }} /></label>
+              <label style={{ fontSize: 12, color: C.slate, flex: "1 1 220px" }}>Por qué cambia (opcional)<br /><input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej: subió la mano de obra por el aumento" style={{ ...campo, width: "100%", boxSizing: "border-box", textAlign: "left" }} /></label>
+            </div>
+            <div style={{ fontSize: 12, color: C.slate, margin: "8px 0" }}>
+              {cambios.length
+                ? <>Vas a cambiar: {cambios.map((c) => <span key={c.k} style={{ display: "inline-block", marginRight: 10 }}><b style={{ color: C.ink }}>{c.nombre}</b> {formatoRegla({ unidad: c.unidad }, c.antes)} → {formatoRegla({ unidad: c.unidad }, c.despues)}</span>)}. Se aplica desde {mesValido ? etiquetaMes(mesDesde) : "el mes elegido"}; los meses anteriores no se recalculan.</>
+                : Object.keys(erroresVivos).length ? "Revisa los números marcados en rojo." : "Todavía no cambiaste ningún valor."}
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" style={btn(guardando || !cambios.length || !mesValido)} disabled={guardando || !cambios.length || !mesValido} onClick={guardar}>{guardando ? "Guardando…" : "Guardar cambios"}</button>
+              <button type="button" style={btnClaro(guardando)} disabled={guardando} onClick={() => { setEditando(false); setErrores({}); }}>Cancelar</button>
+            </div>
+          </div>
+        )}
+        <div style={{ fontSize: 11.5, color: C.slate, marginTop: 12 }}>Fijas por ahora: el papel protector solo se usa en pieza a pieza y no cuesta en rollo a rollo; los costos de papel y tinta salen siempre de la factura guardada, sin IVA y netos de descuento.</div>
+      </div>
+
+      <div style={caja}>
+        <div style={{ fontWeight: 700, fontSize: 14, color: C.ink, marginBottom: 6 }}>Historial de cambios</div>
+        {!hist.length ? <div style={{ fontSize: 12.5, color: C.slate }}>Todavía no hay cambios guardados.</div> : hist.map((h) => (
+          <div key={h.id || h.desde} style={{ padding: "8px 0", borderTop: `1px solid ${C.border}`, fontSize: 12.5 }}>
+            <div><b>Desde {etiquetaMes(h.desde.slice(0, 7))}</b> <span style={{ color: C.slate }}>· {h.guardadoPor || "—"}{h.guardadoEn ? ` · ${fmtFecha(String(h.guardadoEn).slice(0, 10))}` : ""}</span></div>
+            {h.nota && <div style={{ color: C.slate }}>«{h.nota}»</div>}
+            <div style={{ color: C.slate }}>{h.cambios.length ? h.cambios.map((c) => `${c.nombre}: ${formatoRegla({ unidad: c.unidad }, c.antes)} → ${formatoRegla({ unidad: c.unidad }, c.despues)}`).join(" · ") : "Mismos valores que antes."}</div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -237,7 +326,7 @@ function PanelPersonas({ ctx }) {
   );
 }
 
-export default function ZonaCalorCentro({ trabajadores }) {
+export default function ZonaCalorCentro({ trabajadores, puedeEditarReglas = false }) {
   const ctx = useZonaCalor(trabajadores);
   const [vista, setVista] = useState("sub");
   const actual = TODOS.find((x) => x.id === vista) || TODOS[1];
@@ -297,7 +386,7 @@ export default function ZonaCalorCentro({ trabajadores }) {
             <FacturasInsumos onGuardadas={ctx.actualizarFacturas} />
           </>
         )}
-        {vista === "reglas" && <PanelReglas />}
+        {vista === "reglas" && <PanelReglas ctx={ctx} puedeEditar={!!puedeEditarReglas} />}
         {vista === "pers" && <PanelPersonas ctx={ctx} />}
       </div>
     </div>

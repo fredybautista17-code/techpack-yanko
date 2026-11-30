@@ -18277,7 +18277,10 @@ exports.listarFacturasInsumos = onCallAuth(
     // (2026-11-30) también los inventarios iniciales de papel y tinta (cuadre mensual de insumos de Zona Calor)
     const snapIni = await db.collection("zona_calor_inicios_insumos").get();
     const inicios = snapIni.docs.map((d) => ({ id: d.id, ...d.data() })).sort((x, y) => String(y.fecha || "").localeCompare(String(x.fecha || ""))).slice(0, 60);
-    return { facturas, inicios };
+    // (2026-11-30) y las reglas y precios editables de Zona Calor (cada cambio con su mes de vigencia)
+    const snapReg = await db.collection("zona_calor_reglas").get();
+    const reglas = snapReg.docs.map((d) => ({ id: d.id, ...d.data() })).sort((x, y) => String(y.desde || "").localeCompare(String(x.desde || ""))).slice(0, 120);
+    return { facturas, inicios, reglas };
   }
 );
 
@@ -18447,5 +18450,52 @@ exports.guardarInicioInsumosZonaCalor = onCallAuth(
       guardadoEn: new Date().toISOString(),
     });
     return { guardado: true, reemplazo: previo.exists, id: fecha };
+  }
+);
+
+// (2026-11-30, a pedido de Fredy) REGLAS Y PRECIOS EDITABLES de Zona Calor (precio de cobro, mano de obra por metro, luz, papel marrón, diseño, tinta por metro...).
+// Se guardan en «zona_calor_reglas» (id = AAAA-MM-01, el mes desde el que rigen) solo por esta función. Puede editar: el administrador o quien tenga en su ROL (o en su lista
+// propia de áreas) el permiso «zona_calor_editar_reglas» (Roles → Áreas → «Editar reglas y precios de Zona Calor»). Ver functions/zona-calor-reglas.js.
+async function verificarLlamadorPuedeEditarReglasZonaCalor(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+  const snap = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+  if (snap.empty) throw new HttpsError("permission-denied", "No tienes permiso para hacer esto.");
+  const u = snap.docs[0].data();
+  if (u.isAdmin) return snap.docs[0];
+  let modulos = [];
+  if (Array.isArray(u.modulosPropios)) modulos = u.modulosPropios;
+  else {
+    const configSnap = await db.collection("config").doc("main").get();
+    const roles = configSnap.exists ? configSnap.data().roles || [] : [];
+    const roleData = roles.find((r) => r.name === u.role);
+    modulos = Array.isArray(roleData?.modulos) ? roleData.modulos : [];
+  }
+  if (!modulos.includes("zona_calor_editar_reglas")) throw new HttpsError("permission-denied", "Tu rol no puede editar las reglas y precios de Zona Calor. Pídele al administrador que active «Editar reglas y precios de Zona Calor» en Roles.");
+  return snap.docs[0];
+}
+exports.guardarReglasZonaCalor = onCallAuth(
+  { timeoutSeconds: 60, memory: "256MiB" },
+  async (request) => {
+    const usuarioDoc = await verificarLlamadorPuedeEditarReglasZonaCalor(request);
+    const rz = require("./zona-calor-reglas");
+    const d = request.data || {};
+    const desde = rz.desdeDeMes(d.mes);
+    if (!desde) throw new HttpsError("invalid-argument", "Falta el mes desde el que rigen las reglas (AAAA-MM, de 2026 en adelante).");
+    const v = rz.validarReglas(d.reglas);
+    if (v.error) throw new HttpsError("invalid-argument", v.error);
+    const u = usuarioDoc.data();
+    const ref = db.collection("zona_calor_reglas").doc(desde);
+    const previo = await ref.get();
+    await ref.set({
+      desde,
+      reglas: v.reglas,
+      nota: String(d.nota || "").trim().slice(0, 300),
+      guardadoPor: String(u.name || u.email || ""),
+      guardadoEn: new Date().toISOString(),
+      ...(previo.exists ? { anterior: { reglas: previo.data().reglas || null, guardadoPor: previo.data().guardadoPor || "", guardadoEn: previo.data().guardadoEn || "" } } : {}),
+    });
+    const snapReg = await db.collection("zona_calor_reglas").get();
+    const reglas = snapReg.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => String(b.desde || "").localeCompare(String(a.desde || ""))).slice(0, 120);
+    return { guardado: true, reemplazo: previo.exists, id: desde, reglas };
   }
 );

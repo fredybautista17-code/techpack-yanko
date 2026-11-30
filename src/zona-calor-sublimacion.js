@@ -116,21 +116,25 @@ export function preciosDeInsumos(facturas, hastaISO) {
 }
 
 // Costo real de un mes de Sublimación rollo a rollo: papel + tinta + mano de obra, por metro sublimado, contra lo que se cobra.
-export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, precios, manoDeObra, precioCobro = PRECIO_REFERENCIA_METRO }) {
+// (2026-11-30) litrosPorMetro, otrosPorMetro (luz, papel marrón, diseño por metro sublimado) y manoEstandarMetro (mano de obra del operador por metro en el Excel de costos)
+// vienen de «Reglas y precios» (editables). capacidadNoUsada = sueldo real − metros × mano de obra estándar: lo que se pagó y no se aprovechó (negativo = produjo de más).
+export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, precios, manoDeObra, precioCobro = PRECIO_REFERENCIA_METRO, litrosPorMetro = LITROS_TINTA_POR_METRO, otrosPorMetro = 0, manoEstandarMetro = 0 }) {
   const metros = NUM(metrosSublimados);
   const papelM = NUM(papelMetros);
-  const litros = Math.round(papelM * LITROS_TINTA_POR_METRO * 1000) / 1000;
+  const litros = Math.round(papelM * NUM(litrosPorMetro) * 1000) / 1000;
   const pPapel = precios?.papel?.precio || 0;
   const pTinta = precios?.tinta?.precio || 0;
   const papel = Math.round(papelM * pPapel);
   const tinta = Math.round(litros * pTinta);
   const mano = NUM(manoDeObra);
-  const total = papel + tinta + mano;
+  const otros = Math.round(metros * NUM(otrosPorMetro));
+  const total = papel + tinta + otros + mano;
   const producido = metros * precioCobro;
   const insumosPorMetro = metros > 0 ? (papel + tinta) / metros : 0;
-  const margen = precioCobro - insumosPorMetro;
+  const margen = precioCobro - insumosPorMetro - NUM(otrosPorMetro);
+  const manoEstandar = Math.round(metros * NUM(manoEstandarMetro));
   return {
-    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, manoDeObra: mano, total, producido, saldo: producido - total,
+    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, otros, otrosPorMetro: NUM(otrosPorMetro), manoDeObra: mano, manoEstandar, capacidadNoUsada: mano - manoEstandar, total, producido, saldo: producido - total,
     faltaFactura: !precios?.papel || !precios?.tinta,
     costoPorMetro: metros > 0 ? total / metros : 0,
     insumosPorMetro,
@@ -142,7 +146,7 @@ export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, pr
 // Cuadre mensual de insumos: arranca en un INVENTARIO INICIAL (conteo físico de papel y tinta, tomado al empezar el día de su fecha) y suma lo comprado (facturas
 // guardadas con fecha desde el inicio) y resta lo gastado según la regla (desde el inicio). Lo anterior al inicio no cuenta. Se usa el inicio más reciente con fecha
 // hasta el fin del mes elegido; los meses se encadenan desde el mes del inicio. inicios = [{ fecha, papelMetros, tintaLitros }]; hastaMes = "AAAA-MM".
-export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes }) {
+export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes, litrosPorMetro = LITROS_TINTA_POR_METRO }) {
   const lista = (inicios || []).filter((i) => i && /^\d{4}-\d{2}-\d{2}$/.test(String(i.fecha || ""))).sort((a, b) => b.fecha.localeCompare(a.fecha));
   if (!lista.length) return { filas: [], avisos: [], ultima: null, mesesAlcanza: null, inicio: null, sinInicio: true, empiezaEl: null };
   const [aH, mH] = String(hastaMes).split("-").map(Number);
@@ -161,7 +165,7 @@ export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes }) {
     const compPapel = redondear2(delMes.reduce((s, f) => s + f.papel.cantidad, 0));
     const compTinta = redondear2(delMes.reduce((s, f) => s + f.tinta.cantidad, 0));
     const gastPapel = gastoMes(mm);
-    const gastTinta = redondear2(gastPapel * LITROS_TINTA_POR_METRO);
+    const gastTinta = redondear2(gastPapel * NUM(litrosPorMetro));
     const iniPapel = exPapel;
     const iniTinta = exTinta;
     exPapel = redondear2(exPapel + compPapel - gastPapel);
@@ -182,3 +186,41 @@ export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes }) {
 }
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 export { finDeMesISO, sumaMes };
+
+// ─── META DE LA PERSONA DE SUBLIMACIÓN (2026-11-30, a pedido de Fredy) ────────────────────────────────────────────────────────────────────
+// ¿Cuántos metros por día de trabajo necesita sublimar para que su sueldo se pague? Tres metas, de la más fácil a la más exigente:
+//  1. «Su sueldo»: lo producido (metros × precio de cobro) alcanza para su sueldo.
+//  2. «Sueldo + insumos»: además cubre papel, tinta y los otros costos por metro (luz, papel marrón, diseño).
+//  3. «Estándar del Excel»: al estándar de mano de obra por metro (reglas), sus metros «valen» su sueldo (así se fijó el precio).
+// sueldoDia: suma del sueldo del día de las personas del proceso. diasMes: días de trabajo del mes completo; diasPasados: días de trabajo ya transcurridos;
+// metrosLlevados: metros sublimados en el mes hasta hoy. margenInsumos = precio − papel y tinta por metro − otros por metro.
+export function metaDeProceso({ sueldoDia, diasMes, diasPasados, metrosLlevados, precioCobro, margenInsumos, manoEstandarMetro }) {
+  const sd = NUM(sueldoDia);
+  const llevados = NUM(metrosLlevados);
+  const dm = NUM(diasMes);
+  const dp = NUM(diasPasados);
+  const crear = (id, nombre, desc, divisor) => {
+    if (!(sd > 0) || !(divisor > 0)) return { id, nombre, desc, disponible: false };
+    const porDia = sd / divisor;
+    const delMes = porDia * dm;
+    const deberiaLlevar = porDia * dp;
+    return {
+      id, nombre, desc, disponible: true,
+      porDia, delMes, deberiaLlevar, llevados,
+      faltan: Math.max(0, delMes - llevados),
+      diferencia: llevados - deberiaLlevar,
+      cumpleRitmo: llevados >= deberiaLlevar,
+      avance: delMes > 0 ? Math.min(1, llevados / delMes) : 0,
+      porDiaRestante: dm - dp > 0 ? Math.max(0, delMes - llevados) / (dm - dp) : null,
+    };
+  };
+  const ritmo = dp > 0 ? llevados / dp : 0;
+  return {
+    sueldoDia: sd, diasMes: dm, diasPasados: dp, ritmoActual: ritmo,
+    metas: [
+      crear("sueldo", "Cubrir su sueldo", "Lo producido a precio de cobro paga su sueldo, sin contar insumos.", NUM(precioCobro)),
+      crear("insumos", "Cubrir sueldo + insumos", "Además del sueldo, el cobro paga papel, tinta, luz, papel marrón y diseño.", NUM(margenInsumos)),
+      crear("estandar", "Al estándar del Excel", "Sus metros, a la mano de obra por metro del Excel de costos, valen su sueldo.", NUM(manoEstandarMetro)),
+    ],
+  };
+}

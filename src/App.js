@@ -14800,7 +14800,7 @@ function AdminView({ config, onUpdateConfig, users, onUpdateUsers, protos, capsu
     { area: "🧭 Talento Humano", items: [["talento_humano", "Completo (todos los trabajadores; incluye salud, antecedentes y hoja de vida)"], ["talento_humano_area", "Líder de área: solo SU gente (según su Área Interna), sin datos sensibles"]] },
     { area: "🎯 KPIs", items: [["kpis", "KPIs"]] },
     { area: "📋 Informes", items: [["informes", "Informes"]] },
-    { area: "🗂️ Áreas", items: [["areas_centro_costo", "Centro de Costo"], ["areas_estadisticas", "Estadísticas"], ["areas_reclamos", "Reclamos"], ["areas_programador", "Programador"]] },
+    { area: "🗂️ Áreas", items: [["areas_centro_costo", "Centro de Costo"], ["areas_estadisticas", "Estadísticas"], ["areas_reclamos", "Reclamos"], ["areas_programador", "Programador"], ["zona_calor_editar_reglas", "🔥 Editar reglas y precios de Zona Calor", "Puede cambiar, en Áreas → Zona Calor → Reglas y precios, el precio que se cobra por metro, la mano de obra, la luz, el papel marrón, el diseño y la tinta por metro. Cada cambio queda con su mes de vigencia y quién lo hizo. Necesita además Áreas → Centro de Costo. Sin este permiso el rol solo ve los valores. El administrador siempre puede."]] },
     { area: "💰 Financiera", items: [["financiera", "Financiera"]] },
   ];
   const adminTabs = [["centro_parametros", "🧭 Centro de parámetros"], ["etapas", "⏱ Etapas"], ["categorias", "🏷 Categorías"], ["siluetas", "🔷 Siluetas"], ["lineas", "📐 Línea"], ["rangos", "📏 Rangos"], ["codigos_referencia", "🔢 Códigos de Referencia"], ["disenadores", "🎨 Diseñadores"], ["kpi_areas", "🏢 Áreas (KPI)"], ["talleres", "🧵 Talleres de Muestra"], ["prioridades", "🚩 Prioridades de Muestra"], ["revision_diseno", "🔍 Revisión de diseño"], ["roles", "👥 Roles"], ["usuarios", "👤 Usuarios"], ["clientes", "🏢 Clientes"], ["contenido", "📁 Contenido"], ["notificaciones", "🔔 Notificaciones"], ["papelera", "🗑 Papelera"], ["respaldos", "💾 Respaldos"], ["busint_test", "🔌 Busint (prueba)"]];
@@ -21477,6 +21477,7 @@ function AppInner() {
   const canAccessAreasEstadisticas = moduloVisible(userRoleData, "areas_estadisticas", currentUser?.isAdmin);
   const canAccessAreasReclamos = moduloVisible(userRoleData, "areas_reclamos", currentUser?.isAdmin);
   const canAccessAreasProgramador = moduloVisible(userRoleData, "areas_programador", currentUser?.isAdmin);
+  const canEditZonaCalorReglas = moduloVisible(userRoleData, "zona_calor_editar_reglas", currentUser?.isAdmin); // (2026-11-30) editar Reglas y precios de Zona Calor
   const canAccessAreas = canAccessAreasCentroCosto || canAccessAreasEstadisticas || canAccessAreasReclamos || canAccessAreasProgramador;
   // "Financiera" -- módulo nuevo de nivel superior (2026-09-19, pedido
   // explícito de Fredy): cuánto hay que pagar y cuánta provisión (seguridad
@@ -21811,7 +21812,7 @@ function AppInner() {
     return <ModuloInformes currentUser={currentUser} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
   }
   if (moduloActivo === "areas_internas") {
-    return <AreasStandalone currentUser={currentUser} puedeCentroCosto={canAccessAreasCentroCosto} puedeEstadisticas={canAccessAreasEstadisticas} puedeReclamos={canAccessAreasReclamos} puedeProgramador={canAccessAreasProgramador} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
+    return <AreasStandalone currentUser={currentUser} puedeCentroCosto={canAccessAreasCentroCosto} puedeEstadisticas={canAccessAreasEstadisticas} puedeReclamos={canAccessAreasReclamos} puedeProgramador={canAccessAreasProgramador} puedeEditarReglasZonaCalor={canEditZonaCalorReglas} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
   }
   if (moduloActivo === "financiera") {
     return <FinancieraStandalone currentUser={currentUser} soloCorreos={!canAccessFinancieraCompleta} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;

@@ -3,9 +3,11 @@
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions } from "firebase/functions";
-import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO } from "./zona-calor-sublimacion";
+import { diasDeTrabajoDelMes } from "./dias-habiles";
+import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, metaDeProceso } from "./zona-calor-sublimacion";
+import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
-import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache } from "./zona-calor-datos";
+import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
 
 export const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
 
@@ -19,17 +21,19 @@ export function useZonaCalor(trabajadores) {
   const [datos, setDatos] = useState(null); // respuesta de getSublimacionBusint
   const [facturas, setFacturas] = useState(null); // facturas de insumos guardadas (null = no se pudieron leer)
   const [inicios, setInicios] = useState([]); // inventarios iniciales de papel y tinta (conteos físicos)
+  const [reglasHist, setReglasHist] = useState([]); // reglas y precios guardados, cada cambio con su mes de vigencia (vacío = valores iniciales)
+  const [guardadosCargados, setGuardadosCargados] = useState(false); // ya se leyó lo guardado en Firestore (por Busint o por separado)
 
   useEffect(() => {
     const c = leerCacheZonaCalor();
-    if (c) { setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); }
+    if (c) { setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setGuardadosCargados(true); }
   }, []);
 
   const cargar = useCallback(async (forzar = true) => {
     setCargando(true); setError("");
     try {
       const c = await traerDatosZonaCalor(fx, { forzar });
-      setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []);
+      setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setGuardadosCargados(true);
     } catch (e) {
       setError(e?.message || "No se pudo consultar Busint.");
     } finally {
@@ -42,6 +46,23 @@ export function useZonaCalor(trabajadores) {
     if (listaInicios) setInicios(listaInicios);
     actualizarFacturasCache(lista, listaInicios);
   }, []);
+
+  const actualizarReglas = useCallback((lista) => {
+    setReglasHist(lista || []);
+    actualizarReglasCache(lista || []);
+  }, []);
+
+  // Lee solo lo guardado (facturas, inventarios iniciales, reglas) sin esperar a Busint.
+  const cargarGuardados = useCallback(async () => {
+    try {
+      const g = await traerGuardadosZonaCalor(fx);
+      setFacturas(g.facturas); setInicios(g.inicios); setReglasHist(g.reglas); setGuardadosCargados(true);
+      return true;
+    } catch (e) {
+      setError(e?.message || "No se pudo leer lo guardado.");
+      return false;
+    }
+  }, [fx]);
 
   const cambiarMes = (delta) => {
     let m = mes + delta, a = anio;
@@ -59,20 +80,33 @@ export function useZonaCalor(trabajadores) {
   const papelPorDia = hayPapelBusint ? datos.papelPorDia : datos?.metrosPorDia || {};
   const precios = useMemo(() => preciosDeInsumos(facturas || [], finDeMesISO(anio, mes)), [facturas, anio, mes]);
 
+  // Reglas y precios que rigen el mes elegido (el último cambio guardado con vigencia hasta ese mes; sin cambios, los valores iniciales).
+  const reglasInfo = useMemo(() => reglasDeMes(reglasHist, mm), [reglasHist, mm]);
+  const reglas = reglasInfo.reglas;
   const calculo = useMemo(() => {
     const metrosPorDia = datos?.metrosPorDia || {};
-    const base = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia });
+    const base = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro });
     const papelMetros = Object.entries(papelPorDia).reduce((s, [f, m]) => (f.slice(0, 7) === mm && (!hastaISO || f <= hastaISO) ? s + (Number(m) || 0) : s), 0);
-    const costo = costoRealMes({ metrosSublimados: base.totales.metros, papelMetros, papelDeSalidas: hayPapelBusint, precios, manoDeObra: base.totales.sueldo });
-    const dd = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, insumoMetro: costo.insumosPorMetro });
+    const costo = costoRealMes({
+      metrosSublimados: base.totales.metros, papelMetros, papelDeSalidas: hayPapelBusint, precios, manoDeObra: base.totales.sueldo,
+      precioCobro: reglas.precioCobro, litrosPorMetro: reglas.litrosTintaPorMetro, otrosPorMetro: otrosPorMetro(reglas), manoEstandarMetro: reglas.manoObraMetro,
+    });
+    // En el día a día, «insumos» = papel y tinta + los otros costos por metro (luz, papel marrón, diseño), para que el saldo acumulado cierre igual que el del mes.
+    const dd = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro, insumoMetro: costo.insumosPorMetro + costo.otrosPorMetro });
     return { dd, costo };
-  }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios]);
+  }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios, reglas]);
 
-  const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy), [datos, hoy]);
-  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm }), [facturas, inicios, papelPorDia, mm]);
+  const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy, reglas.diasAlertaSinRegresar), [datos, hoy, reglas]);
+  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDia, mm, reglas]);
+  const estandar = useMemo(() => costoEstandarMetro(reglas, precios), [reglas, precios]);
+  const meta = useMemo(() => metaDeProceso({
+    sueldoDia, diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo, metrosLlevados: calculo.dd.totales.metros,
+    precioCobro: reglas.precioCobro, margenInsumos: reglas.precioCobro - calculo.costo.insumosPorMetro - calculo.costo.otrosPorMetro, manoEstandarMetro: reglas.manoObraMetro,
+  }), [sueldoDia, anio, mes, calculo, reglas]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, meta,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,
