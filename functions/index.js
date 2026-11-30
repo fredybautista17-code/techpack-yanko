@@ -18395,8 +18395,14 @@ exports.getSublimacionBusint = onCallAuth(
     const esSalida = (t) => /salida/i.test(t);
     const cabE = [], detE = [], cabS = [], detS = [];
     const tablas = [];
-    for (const tabla of candidatas) {
-      const filas = await seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla));
+    // (2026-11-30) Leer en paralelo (de 6 en 6): una a una pasaba de los 70 s que espera la pantalla («deadline-exceeded»).
+    const leidas = [];
+    for (let i = 0; i < candidatas.length; i += 6) {
+      const lote = candidatas.slice(i, i + 6);
+      const res = await Promise.all(lote.map((tabla) => seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla))));
+      lote.forEach((tabla, j) => leidas.push([tabla, res[j]]));
+    }
+    for (const [tabla, filas] of leidas) {
       if (!filas) continue;
       const columnas = filas.length ? Object.keys(filas[0]) : [];
       const colPlanta = columnas.filter((c) => /planta/i.test(c));

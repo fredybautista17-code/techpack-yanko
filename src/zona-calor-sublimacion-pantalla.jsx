@@ -39,7 +39,7 @@ export default function SublimacionZonaCalor({ trabajadores }) {
   const cargar = useCallback(async () => {
     setCargando(true); setError("");
     try {
-      const r = await httpsCallable(fx, "getSublimacionBusint")({});
+      const r = await httpsCallable(fx, "getSublimacionBusint", { timeout: 300000 })({});
       setDatos(r.data);
     } catch (e) {
       setError(e?.message || "No se pudo consultar Busint.");
