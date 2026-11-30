@@ -1630,7 +1630,7 @@ async function sincronizarDadoPorCumplidoPendientes() {
       // aplica, se le quita -- salvo que Contabilidad ya haya marcado la
       // factura a mano (tieneFacturaManual), eso manda siempre.
       const actualizacion = {
-        enBpt: loteBptLote,
+        enBpt: loteBptLote || snap.data().creadoManual === true, // (2026-11-30) lote agregado a mano por Contabilidad (faltante): nunca se oculta
         actualizadoEn: admin.firestore.FieldValue.serverTimestamp(),
       };
       if (!snap.data().tieneFacturaManual && String(snap.data().observacionesFactura || "").startsWith("Traslado")) {

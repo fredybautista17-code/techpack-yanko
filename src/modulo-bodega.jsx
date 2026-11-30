@@ -4987,6 +4987,11 @@ function DespachosGeneralesView({ onVolver, onLogout }) {
                       Cliente: <strong>{loteEncontrado.cliente || "—"}</strong> · Cant. Cortada: <strong>{cantCortada || "—"}</strong>
                       <span style={{ marginLeft: 8 }}><EtapaContabilidadBadge lote={loteEncontrado} /></span>
                     </div>
+                    {Number(loteEncontrado.faltante?.unidades) > 0 && (
+                      <div style={{ marginTop: 6, fontSize: 12, fontWeight: 700, color: C.red }}>
+                        ⚠ Faltante registrado por Contabilidad: {loteEncontrado.faltante.unidades} und · {loteEncontrado.faltante.motivo}{loteEncontrado.faltante.nota ? ` — ${loteEncontrado.faltante.nota}` : ""}
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 4 }}>

@@ -3377,6 +3377,62 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
   // mano" -- ver guardarFacturaManual mas abajo.
   const [confirmFacturaManual, setConfirmFacturaManual] = useState(null);
 
+  // (2026-11-30, a pedido de Fredy: lote 7568 con 288 cortadas y solo 250 en BPT) Lotes con faltante.
+  //  · «Agregar lote a mano»: la sincronización solo crea el lote cuando ya llegó el 90 % a BPT o hay factura/traslado; un lote con
+  //    un faltante grande (ej. 38 de 288 = 86,8 %) quedaba invisible y Bodega no podía registrar su despacho. Se marca creadoManual
+  //    para que la sincronización no lo oculte (enBpt) ni lo pise (cantCortadaManual).
+  //  · «Faltante»: unidades que no llegaron a BPT, con su motivo, visibles en Contabilidad y en Despachos de Bodega.
+  const MOTIVOS_FALTANTE = ["Daño en proceso", "Defecto de sublimación / bajada", "Extravío", "Aún por llegar a BPT", "Otro"];
+  const [loteManual, setLoteManual] = useState(null);
+  const [faltanteModal, setFaltanteModal] = useState(null);
+  const [guardandoManual, setGuardandoManual] = useState(false);
+  async function guardarLoteManual() {
+    const f = loteManual || {};
+    const num = String(f.numLote || "").trim();
+    const cortada = parseFloat(f.cantCortada) || 0;
+    const bpt = parseFloat(f.cantBpt) || 0;
+    if (!/^\d+$/.test(num)) { alert("Escribe el número del lote (solo números)."); return; }
+    if (!(cortada > 0)) { alert("Escribe la cantidad cortada del lote."); return; }
+    if (bpt < 0 || bpt > cortada) { alert("Lo que llegó a BPT no puede ser mayor que lo cortado."); return; }
+    if (lotes.some((l) => String(l.numLote || "").trim() === num)) { alert(`El lote ${num} ya existe en Dado por Cumplido (revisa también la Papelera).`); return; }
+    const falta = Math.max(0, cortada - bpt);
+    if (falta > 0 && !f.motivo) { alert("Elige el motivo del faltante."); return; }
+    setGuardandoManual(true);
+    try {
+      const datos = {
+        numLote: Number(num), numPedido: null, referencia: String(f.referencia || "").trim(), cliente: String(f.cliente || "").trim(), fecha: null,
+        cantCortada: cortada, cantCortadaManual: true, cantBpt: bpt, cantDespachada: 0, precioVentaUnitario: 0,
+        tieneFactura: false, enBpt: true, costoRealTotal: null, categoriaBaseId: "", estado: "pendiente",
+        creadoManual: true, creadoPor: currentUser?.name || "", creadoEn: new Date().toISOString(),
+      };
+      if (falta > 0) datos.faltante = { unidades: falta, motivo: f.motivo, nota: String(f.nota || "").trim(), por: currentUser?.name || "", fecha: today() };
+      await fsSave("dado_por_cumplido_lotes", `lote_${num}`, datos);
+      setLoteManual(null);
+      alert(`Listo — el lote ${num} ya aparece en Dado por Cumplido y Bodega puede registrar su despacho.`);
+    } catch (err) {
+      alert("No se pudo agregar el lote: " + (err?.message || err));
+    } finally {
+      setGuardandoManual(false);
+    }
+  }
+  async function guardarFaltante() {
+    const f = faltanteModal;
+    if (!f) return;
+    const unidades = parseFloat(f.unidades) || 0;
+    setGuardandoManual(true);
+    try {
+      if (unidades > 0 && !f.motivo) { alert("Elige el motivo del faltante."); setGuardandoManual(false); return; }
+      await fsSave("dado_por_cumplido_lotes", f.lote.id, {
+        faltante: unidades > 0 ? { unidades, motivo: f.motivo, nota: String(f.nota || "").trim(), por: currentUser?.name || "", fecha: today() } : null,
+      });
+      setFaltanteModal(null);
+    } catch (err) {
+      alert("No se pudo guardar el faltante: " + (err?.message || err));
+    } finally {
+      setGuardandoManual(false);
+    }
+  }
+
   useEffect(() => {
     const unsubLotes = onSnapshot(collection(db, "dado_por_cumplido_lotes"), (snap) => {
       setLotes(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
@@ -3835,6 +3891,11 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
                 {sincronizando ? "Buscando..." : "🔄 Buscar lotes nuevos"}
               </Btn>
             )}
+            {puedeUsarSincronizar && (
+              <Btn variant="secondary" small onClick={() => setLoteManual({ numLote: "", referencia: "", cliente: "", cantCortada: "", cantBpt: "", motivo: "", nota: "" })}>
+                ➕ Agregar lote a mano
+              </Btn>
+            )}
             {isAdmin && (
               <Btn variant="ghost" small onClick={exportarDadoPorCumplidoExcel} disabled={descargandoExcel}>{descargandoExcel ? "Preparando Excel…" : "📥 Descargar Excel"}</Btn>
             )}
@@ -4098,6 +4159,20 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
                         </div>
                       );
                     })()}
+                    {(Number(l.faltante?.unidades) > 0 || puedeUsarSincronizar) && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10, fontSize: 12 }}>
+                        {Number(l.faltante?.unidades) > 0 ? (
+                          <span style={{ fontWeight: 700, color: C.red }}>
+                            ⚠ Faltante: {fmtNum(l.faltante.unidades)} und · {l.faltante.motivo}{l.faltante.nota ? ` — ${l.faltante.nota}` : ""}
+                          </span>
+                        ) : null}
+                        {puedeUsarSincronizar && (
+                          <Btn small variant="ghost" onClick={() => setFaltanteModal({ lote: l, unidades: l.faltante?.unidades ?? "", motivo: l.faltante?.motivo || "", nota: l.faltante?.nota || "" })}>
+                            {Number(l.faltante?.unidades) > 0 ? "✏️ Editar faltante" : "➕ Registrar faltante"}
+                          </Btn>
+                        )}
+                      </div>
+                    )}
                     {despachadaSospechosa && (
                       <div style={{ fontSize: 11, color: C.red, fontWeight: 700, marginBottom: 10 }}>
                         ⚠ Cant. Despachada ({fmtNum(despachadaMostrada)}) es mayor que Cant. Cortada ({fmtNum(l.cantCortada)}) — puede que Busint haya juntado varios lotes en una sola factura. Corrígela arriba, o espera a que Bodega la registre en Despachos Generales.
@@ -4241,6 +4316,51 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmAprobarTraslado(null)}>Cancelar</Btn>
             <Btn onClick={() => { aprobar(confirmAprobarTraslado.id); setConfirmAprobarTraslado(null); }}>Sí, aprobar de todas formas</Btn>
+          </div>
+        </Modal>
+      )}
+      {loteManual && (
+        <Modal title="Agregar lote a mano" onClose={() => setLoteManual(null)} width={520}>
+          <div style={{ fontSize: 13, color: C.slate, marginBottom: 14 }}>
+            Para un lote que no llegó al 90 % a BPT (faltan unidades) y por eso no aparece solo. Al guardarlo, Bodega ya puede registrar su despacho en Despachos.
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+            <div style={{ width: 130 }}><Field label="N.º de lote"><FInput value={loteManual.numLote} onChange={(v) => setLoteManual((x) => ({ ...x, numLote: v }))} placeholder="7568" /></Field></div>
+            <div style={{ flex: 1, minWidth: 180 }}><Field label="Referencia"><FInput value={loteManual.referencia} onChange={(v) => setLoteManual((x) => ({ ...x, referencia: v }))} placeholder="975102 · CAMISETA" /></Field></div>
+          </div>
+          <div style={{ marginBottom: 12 }}><Field label="Cliente"><FInput value={loteManual.cliente} onChange={(v) => setLoteManual((x) => ({ ...x, cliente: v }))} placeholder="KAMILA GROUP SAS-KAMILA COLOMBIA" /></Field></div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+            <div style={{ width: 150 }}><Field label="Cant. cortada"><FInput type="number" value={loteManual.cantCortada} onChange={(v) => setLoteManual((x) => ({ ...x, cantCortada: v }))} placeholder="288" /></Field></div>
+            <div style={{ width: 150 }}><Field label="Llegó a BPT"><FInput type="number" value={loteManual.cantBpt} onChange={(v) => setLoteManual((x) => ({ ...x, cantBpt: v }))} placeholder="250" /></Field></div>
+            <div style={{ alignSelf: "flex-end", fontSize: 13, fontWeight: 700, color: C.red, paddingBottom: 10 }}>
+              {(parseFloat(loteManual.cantCortada) || 0) - (parseFloat(loteManual.cantBpt) || 0) > 0 ? `Faltante: ${(parseFloat(loteManual.cantCortada) || 0) - (parseFloat(loteManual.cantBpt) || 0)} und` : ""}
+            </div>
+          </div>
+          {(parseFloat(loteManual.cantCortada) || 0) - (parseFloat(loteManual.cantBpt) || 0) > 0 && (
+            <>
+              <div style={{ marginBottom: 12 }}><Field label="Motivo del faltante"><FSel value={loteManual.motivo} onChange={(v) => setLoteManual((x) => ({ ...x, motivo: v }))} options={MOTIVOS_FALTANTE} /></Field></div>
+              <div style={{ marginBottom: 12 }}><Field label="Nota (opcional)"><FInput value={loteManual.nota} onChange={(v) => setLoteManual((x) => ({ ...x, nota: v }))} placeholder="Ej.: se perdieron en Bajada de vinilo" /></Field></div>
+            </>
+          )}
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 16 }}>
+            <Btn variant="secondary" onClick={() => setLoteManual(null)}>Cancelar</Btn>
+            <Btn onClick={guardarLoteManual} disabled={guardandoManual}>{guardandoManual ? "Guardando…" : "Agregar lote"}</Btn>
+          </div>
+        </Modal>
+      )}
+      {faltanteModal && (
+        <Modal title={`Faltante del lote ${faltanteModal.lote.numLote}`} onClose={() => setFaltanteModal(null)} width={480}>
+          <div style={{ fontSize: 13, color: C.slate, marginBottom: 14 }}>
+            Unidades que se cortaron y no llegaron a BPT (Cant. cortada: <strong>{fmtNum(faltanteModal.lote.cantCortada)}</strong>). Déjalo en 0 para quitar el faltante.
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+            <div style={{ width: 150 }}><Field label="Unidades faltantes"><FInput type="number" value={faltanteModal.unidades} onChange={(v) => setFaltanteModal((x) => ({ ...x, unidades: v }))} placeholder="0" /></Field></div>
+            <div style={{ flex: 1, minWidth: 200 }}><Field label="Motivo"><FSel value={faltanteModal.motivo} onChange={(v) => setFaltanteModal((x) => ({ ...x, motivo: v }))} options={MOTIVOS_FALTANTE} /></Field></div>
+          </div>
+          <div style={{ marginBottom: 12 }}><Field label="Nota (opcional)"><FInput value={faltanteModal.nota} onChange={(v) => setFaltanteModal((x) => ({ ...x, nota: v }))} placeholder="Ej.: se perdieron en Bajada de vinilo" /></Field></div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 16 }}>
+            <Btn variant="secondary" onClick={() => setFaltanteModal(null)}>Cancelar</Btn>
+            <Btn onClick={guardarFaltante} disabled={guardandoManual}>{guardandoManual ? "Guardando…" : "Guardar faltante"}</Btn>
           </div>
         </Modal>
       )}
