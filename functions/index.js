@@ -18381,69 +18381,36 @@ exports.getSublimacionBusint = onCallAuth(
     const seguro = async (nombre, fn) => {
       try { return await fn(); } catch (err) { avisos.push(`${nombre}: ${String(err?.message || err).slice(0, 160)}`); return null; }
     };
-    const tablasBusint = (await seguro("lista de tablas", async () => {
-      const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
-      const swagger = await resp.json();
-      return swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum || [];
-    })) || [];
-    // (2026-11-30) Antes se cortaba en 12 y quedaban SOLO entradas (salidas nunca se leían). Ahora: sin «evacuar» ni «servpub» (vacías), las de
-    // «plantaproc» primero (ahí está la planta 1018) y tope de 24.
-    const candidatasTodas = tablasBusint.filter((t) => (/(entrada|salida)/i.test(t) && /plant/i.test(t) && !/evacuar|servpub/i.test(t)) || /comp.*x.*salida|inv.*plant/i.test(t));
-    const candidatas = [...candidatasTodas].sort((a, b) => (/plantaproc/i.test(b) ? 1 : 0) - (/plantaproc/i.test(a) ? 1 : 0)).slice(0, 24);
-    if (!candidatas.length) avisos.push("No encontré tablas de entradas/salidas de planta en el catálogo de Busint.");
-    const esEntrada = (t) => /entrada/i.test(t) && !/salida/i.test(t);
-    const esSalida = (t) => /salida/i.test(t);
-    const cabE = [], detE = [], cabS = [], detS = [];
-    const tablas = [];
-    // (2026-11-30) Leer en paralelo (de 6 en 6): una a una pasaba de los 70 s que espera la pantalla («deadline-exceeded»).
-    const leidas = [];
-    for (let i = 0; i < candidatas.length; i += 6) {
-      const lote = candidatas.slice(i, i + 6);
-      const res = await Promise.all(lote.map((tabla) => seguro(`leer "${tabla}"`, () => consultarTablaBusintBDCompleta(tabla))));
-      lote.forEach((tabla, j) => leidas.push([tabla, res[j]]));
-    }
-    for (const [tabla, filas] of leidas) {
-      if (!filas) continue;
-      const columnas = filas.length ? Object.keys(filas[0]) : [];
-      const colPlanta = columnas.filter((c) => /planta/i.test(c));
-      const de1018 = colPlanta.length ? filas.filter((f) => colPlanta.some((c) => String(f[c] ?? "").trim().replace(/\.0+$/, "") === sub.PLANTA_SUBLIMACION)) : [];
-      tablas.push({ tabla, totalFilas: filas.length, columnas, filasDePlanta1018: de1018.length, ultimasDePlanta1018: de1018.slice(-5), _filas: filas });
-      if (esEntrada(tabla)) { cabE.push(...filas); detE.push(...filas); }
-      if (esSalida(tabla)) { cabS.push(...filas); detS.push(...filas); }
-    }
-    const comps = await seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod"));
+    // (2026-11-30) Con el diagnóstico real de Busint (Fredy pegó las tablas) se sabe dónde está la planta 1018:
+    //  · «bmp - entrada plantaproc» (cabecera: Entrada, Fecha, Codplanta, NumOC = N.º de la SALIDA a la que responde) + «… comp» (Codcomp = tela blanca,
+    //    Codcomp1 = componente sublimado, Cant = metros).
+    //  · «bmp - salida plantaproc» (cabecera: salida, Fecha, Codplanta) + «… comp» (Codcomp, Cant = metros de tela y papel).
+    // Solo se leen esas 4 (más rápido y sin mezclar números de otras tablas, que se pisaban entre sí) + los nombres de componentes.
+    const TABLAS = { cabE: "bmp - entrada plantaproc", detE: "bmp - entrada plantaproc comp", cabS: "bmp - salida plantaproc", detS: "bmp - salida plantaproc comp" };
+    const [fCabE, fDetE, fCabS, fDetS, comps] = await Promise.all([
+      seguro(`leer "${TABLAS.cabE}"`, () => consultarTablaBusintBDCompleta(TABLAS.cabE)),
+      seguro(`leer "${TABLAS.detE}"`, () => consultarTablaBusintBDCompleta(TABLAS.detE)),
+      seguro(`leer "${TABLAS.cabS}"`, () => consultarTablaBusintBDCompleta(TABLAS.cabS)),
+      seguro(`leer "${TABLAS.detS}"`, () => consultarTablaBusintBDCompleta(TABLAS.detS)),
+      seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod")),
+    ]);
     const nombresComp = new Map();
     (comps || []).forEach((c) => {
       const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
       if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
     });
-    // Para las tablas de detalle (sin columna de planta): cuántas líneas pertenecen a entradas/salidas de la planta 1018 y las últimas 5.
-    const cabEntMapa = sub.cabecerasPorNumero(cabE, /^entrada$/i);
-    const cabSalMapa = sub.cabecerasPorNumero(cabS, /^salida$/i);
-    tablas.forEach((t) => {
-      if (t.filasDePlanta1018 || !t.columnas.length) return;
-      const cNum = t.columnas.find((c) => /^(entrada|salida)$/i.test(c));
-      if (!cNum) return;
-      const mapa = /^salida$/i.test(cNum) ? cabSalMapa : cabEntMapa;
-      const f1018 = (t._filas || []).filter((f) => mapa.get(String(f[cNum] ?? "").trim().replace(/\.0+$/, ""))?.planta === sub.PLANTA_SUBLIMACION);
-      t.lineasDe1018PorNumero = f1018.length;
-      t.ultimasLineasDe1018 = f1018.slice(-5).map((f) => ({ ...f, _componente: nombresComp.get(String(f.Codcomp ?? "").trim().replace(/\.0+$/, "")) || null }));
-    });
-    tablas.forEach((t) => { delete t._filas; });
-    const r = sub.calcularSublimacion({ cabEntradas: cabE, detEntradas: detE, cabSalidas: cabS, detSalidas: detS, nombresComp });
-    const totalRegresado = Object.values(r.metrosPorDia).reduce((s, m) => s + m, 0);
-    const salidas = sub.asignarRegresados(r.salidas.filter((s) => s.fecha >= "2026-01-01"), totalRegresado);
+    const r = sub.calcularSublimacion({ cabEntradas: fCabE || [], detEntradas: fDetE || [], cabSalidas: fCabS || [], detSalidas: fDetS || [], nombresComp });
     const metrosPorDia = {};
     Object.entries(r.metrosPorDia).forEach(([f, m]) => { if (f >= "2026-01-01") metrosPorDia[f] = Math.round(m * 100) / 100; });
+    const resumenTabla = (tabla, filas) => ({ tabla, totalFilas: (filas || []).length, columnas: (filas || []).length ? Object.keys(filas[0]) : [] });
     return {
       generado: new Date().toISOString(),
       planta: sub.PLANTA_SUBLIMACION,
       metrosPorDia,
-      salidas,
+      salidas: r.salidas.filter((x) => x.fecha >= "2026-01-01"),
       mapeo: r.mapeo,
       avisos: [...avisos, ...r.avisos],
-      catalogoPlanta: candidatasTodas, // nombres de TODAS las tablas de entrada/salida de planta que hay en Busint
-      tablas, // columnas y últimas filas de la planta 1018 de cada tabla candidata (para ajustar si algo no cuadra)
+      tablas: [resumenTabla(TABLAS.cabE, fCabE), resumenTabla(TABLAS.detE, fDetE), resumenTabla(TABLAS.cabS, fCabS), resumenTabla(TABLAS.detS, fDetS)],
     };
   }
 );

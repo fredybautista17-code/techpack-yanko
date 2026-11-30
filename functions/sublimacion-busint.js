@@ -31,7 +31,8 @@ function cabecerasPorNumero(filas, reNumero) {
     const cPlanta = col(f, /^codplanta$/i);
     if (!cNum || !cPlanta) return;
     const cFecha = col(f, /^fecha$/i) || col(f, /^fecha/i);
-    m.set(clave(f[cNum]), { planta: clave(f[cPlanta]), fecha: fechaISO(f[cFecha]) });
+    const cOC = col(f, /^numoc$/i);
+    m.set(clave(f[cNum]), { planta: clave(f[cPlanta]), fecha: fechaISO(f[cFecha]), numOC: cOC ? clave(f[cOC]) : "" });
   });
   return m;
 }
@@ -63,39 +64,73 @@ function sumarDetalle({ detalle, cabeceras, reNumero, nombresComp, planta, acept
   return { porDia, lineas, sinFecha };
 }
 
-// Entradas que regresan sublimadas y salidas de tela, de la planta 1018.
+// Entradas que regresan de la planta 1018 y salidas de tela, de la planta 1018.
+// Vínculo REAL (visto en Busint el 2026-11-30): la cabecera de la ENTRADA trae en NumOC el N.º de la SALIDA a la que responde (ej. entrada 29981 → salida 30565).
+//  · Línea de entrada: Codcomp = tela blanca, Codcomp1 = componente sublimado (ej. 183 AMORELA → 6033 «AMORELA SUBLIMADA …»), Cant = metros.
+//  · «Regresó sublimada» = el componente de resultado (Codcomp1, o Codcomp si no hay) tiene «sublimad» en su nombre. El papel (2743) nunca cuenta.
+//  · Toda tela que vuelve (sublimada o no) cuenta como REGRESADA de su salida; solo la sublimada suma a los metros del día.
 function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas, nombresComp, planta = PLANTA_SUBLIMACION }) {
   const avisos = [];
   const cabE = cabecerasPorNumero(cabEntradas, /^entrada$/i);
   const cabS = cabecerasPorNumero(cabSalidas, /^salida$/i);
   if (!cabE.size) avisos.push("No encontré la cabecera de entradas de planta (columnas Entrada, Codplanta, Fecha).");
   if (!cabS.size) avisos.push("No encontré la cabecera de salidas a planta (columnas Salida, Codplanta, Fecha).");
-  const ent = sumarDetalle({ detalle: detEntradas, cabeceras: cabE, reNumero: /^entrada$/i, nombresComp, planta, acepta: (nom) => RE_SUBLIMADA.test(nom) });
+
+  // Entradas de la planta: una línea por componente.
+  const entradas = [];
+  const porDia = {};
+  let sinFecha = 0;
+  (detEntradas || []).forEach((f) => {
+    const cNum = col(f, /^entrada$/i);
+    const cCod = col(f, /^codcomp$/i);
+    const cCod1 = col(f, /^codcomp1$/i);
+    const cCant = col(f, /^cant$/i) || col(f, /^cantidad$/i);
+    if (!cNum || !cCod || !cCant) return;
+    const cab = cabE.get(clave(f[cNum]));
+    if (!cab || cab.planta !== planta) return;
+    const nomBlanca = nombreComponente(nombresComp, f[cCod]);
+    const nomResultado = cCod1 && clave(f[cCod1]) && clave(f[cCod1]) !== "0" ? nombreComponente(nombresComp, f[cCod1]) : nomBlanca;
+    if (RE_PAPEL.test(nomBlanca) || RE_PAPEL.test(nomResultado)) return;
+    const cant = NUM(f[cCant]);
+    if (!(cant > 0)) return;
+    const sublimada = RE_SUBLIMADA.test(nomResultado) || RE_SUBLIMADA.test(nomBlanca);
+    entradas.push({ numero: clave(f[cNum]), fecha: cab.fecha, salida: cab.numOC, codcomp: clave(f[cCod]), metros: cant, sublimada });
+    if (sublimada) {
+      if (!cab.fecha) sinFecha += cant;
+      else porDia[cab.fecha] = (porDia[cab.fecha] || 0) + cant;
+    }
+  });
+
+  // Salidas: tela (no papel ni insumos) de la planta, agrupadas por N.º de salida.
   const sal = sumarDetalle({ detalle: detSalidas, cabeceras: cabS, reNumero: /^salida$/i, nombresComp, planta, acepta: (nom) => !!nom && !RE_PAPEL.test(nom) });
-  if (ent.sinFecha) avisos.push(`${ent.sinFecha} m de entradas sin fecha en la cabecera (no se pudieron poner en un día).`);
-  // Diagnóstico: qué componentes (sin filtrar) tienen las entradas y salidas de la planta, para ver si el filtro «sublimad» acierta.
-  const todoE = sumarDetalle({ detalle: detEntradas, cabeceras: cabE, reNumero: /^entrada$/i, nombresComp, planta, acepta: () => true });
-  const todoS = sumarDetalle({ detalle: detSalidas, cabeceras: cabS, reNumero: /^salida$/i, nombresComp, planta, acepta: () => true });
-  const top = (lineas) => {
-    const m = new Map();
-    lineas.forEach((l) => { const k = `${l.codcomp} ${l.componente}`; m.set(k, (m.get(k) || 0) + l.metros); });
-    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([componente, metros]) => ({ componente, metros: Math.round(metros) }));
-  };
-  const componentesEntrada = top(todoE.lineas);
-  const componentesSalida = top(todoS.lineas);
+  const regresadosPorSalida = new Map();
+  entradas.forEach((e) => { if (e.salida) regresadosPorSalida.set(e.salida, (regresadosPorSalida.get(e.salida) || 0) + e.metros); });
   const porSalida = new Map();
   sal.lineas.forEach((l) => {
-    const s = porSalida.get(l.numero) || { salida: l.numero, fecha: l.fecha, metros: 0, componentes: new Set() };
-    s.metros += l.metros;
-    s.componentes.add(l.componente);
-    porSalida.set(l.numero, s);
+    const x = porSalida.get(l.numero) || { salida: l.numero, fecha: l.fecha, metros: 0, componentes: new Set() };
+    x.metros += l.metros;
+    x.componentes.add(l.componente);
+    porSalida.set(l.numero, x);
   });
-  const salidas = [...porSalida.values()].map((s) => ({ salida: s.salida, fecha: s.fecha, metros: s.metros, detalle: [...s.componentes].slice(0, 3).join(", ") }));
+  const salidas = [...porSalida.values()].map((x) => ({
+    salida: x.salida, fecha: x.fecha, metros: x.metros, detalle: [...x.componentes].slice(0, 3).join(", "),
+    regresados: Math.round((regresadosPorSalida.get(x.salida) || 0) * 100) / 100,
+  }));
+  const entradasSinSalida = entradas.filter((e) => e.salida && e.salida !== "0" && !porSalida.has(e.salida));
+  if (sinFecha) avisos.push(`${sinFecha} m de entradas sin fecha en la cabecera (no se pudieron poner en un día).`);
   return {
-    metrosPorDia: ent.porDia,
-    entradas: ent.lineas,
+    metrosPorDia: porDia,
+    entradas,
     salidas,
-    mapeo: { cabecerasEntrada: cabE.size, cabecerasSalida: cabS.size, lineasEntradaSublimada: ent.lineas.length, lineasSalidaTela: sal.lineas.length, lineasEntrada1018SinFiltro: todoE.lineas.length, lineasSalida1018SinFiltro: todoS.lineas.length, componentesEntrada, componentesSalida },
+    mapeo: {
+      cabecerasEntrada: cabE.size,
+      cabecerasSalida: cabS.size,
+      lineasEntradaSublimada: entradas.filter((e) => e.sublimada).length,
+      lineasEntradaTelaNoSublimada: entradas.filter((e) => !e.sublimada).length,
+      lineasSalidaTela: sal.lineas.length,
+      entradasEnlazadasASalida: entradas.filter((e) => e.salida && porSalida.has(e.salida)).length,
+      entradasSinSalidaEncontrada: entradasSinSalida.length,
+    },
     avisos,
   };
 }

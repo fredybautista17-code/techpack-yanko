@@ -162,7 +162,7 @@ export default function SublimacionZonaCalor({ trabajadores }) {
           </div>
 
           <div style={{ fontWeight: 700, fontSize: 13, color: C.ink, marginBottom: 2 }}>Verificación contra Busint · salidas de tela a la planta 1018</div>
-          <div style={{ fontSize: 12, color: C.slate, marginBottom: 6 }}>Busint no enlaza cada entrada con su salida: lo que regresó se cruza con lo que salió por orden de llegada (la salida más antigua se da por regresada primero). El papel no cuenta como metros.</div>
+          <div style={{ fontSize: 12, color: C.slate, marginBottom: 6 }}>Cada entrada de la planta indica en Busint la salida a la que responde (campo NumOC); lo regresado es la tela que volvió por esa entrada, sublimada o no. El papel no cuenta como metros.</div>
           <div style={{ overflowX: "auto", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 680 }}>
               <thead><tr style={{ background: C.canvas, color: C.slate }}>
@@ -201,7 +201,7 @@ export default function SublimacionZonaCalor({ trabajadores }) {
           <button style={{ ...btn(false), background: C.white, color: C.ink, border: `1px solid ${C.border}`, fontSize: 12 }} onClick={() => setVerTablas((v) => !v)}>{verTablas ? "Ocultar" : "Ver"} lo que encontré en Busint</button>
           {verTablas && (
             <pre style={{ background: C.white, borderRadius: 10, padding: 12, fontSize: 11.5, overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, marginTop: 8 }}>
-              {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, catalogoPlanta: datos.catalogoPlanta, tablas: datos.tablas }, null, 2)}
+              {JSON.stringify({ mapeo: datos.mapeo, avisos: datos.avisos, tablas: datos.tablas }, null, 2)}
             </pre>
           )}
         </div>

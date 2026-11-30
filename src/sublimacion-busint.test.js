@@ -58,3 +58,31 @@ describe("asignarRegresados (por orden de llegada)", () => {
     expect(s.asignarRegresados([{ salida: "A", fecha: "2026-09-08", metros: 560 }], 0)[0].regresados).toBe(0);
   });
 });
+
+describe("vínculo entrada → salida por NumOC (lo que se vio en Busint)", () => {
+  const nom = new Map([["183", "AMORELA 001"], ["6033", "AMORELA SUBLIMADA 441"], ["2743", "SUBLIMATION PAPER 001"], ["1383", "PACHOLIN"]]);
+  const cabE = [
+    { Entrada: 29977, Codplanta: 1018, Fecha: { year: 2026, month: 11, day: 27 }, NumOC: 30318 },
+    { Entrada: 29987, Codplanta: 1018, Fecha: { year: 2026, month: 11, day: 27 }, NumOC: 30318 },
+    { Entrada: 100, Codplanta: 1002, Fecha: { year: 2026, month: 11, day: 27 }, NumOC: 30318 }, // otra planta
+  ];
+  const detE = [
+    { Entrada: 29977, Codcomp: 183, Codcomp1: 6033, Cant: 36 },   // regresó sublimada
+    { Entrada: 29977, Codcomp: 2743, Codcomp1: 2743, Cant: 150 }, // papel: no cuenta
+    { Entrada: 29987, Codcomp: 183, Codcomp1: 183, Cant: 76 },    // tela que vuelve sin sublimar: cuenta como regresada, no como sublimada
+    { Entrada: 100, Codcomp: 183, Codcomp1: 6033, Cant: 500 },
+  ];
+  const cabS = [{ salida: 30318, Codplanta: 1018, Fecha: { year: 2026, month: 11, day: 20 } }, { salida: 28959, Codplanta: 1018, Fecha: { year: 2026, month: 9, day: 8 } }];
+  const detS = [{ Salida: 30318, Codcomp: 183, Cant: 150 }, { Salida: 30318, Codcomp: 2743, Cant: 150 }, { Salida: 28959, Codcomp: 1383, Cant: 560 }];
+  const r = s.calcularSublimacion({ cabEntradas: cabE, detEntradas: detE, cabSalidas: cabS, detSalidas: detS, nombresComp: nom });
+  test("solo la tela sublimada suma a los metros del día", () => {
+    expect(r.metrosPorDia).toEqual({ "2026-11-27": 36 });
+  });
+  test("lo regresado de cada salida sale de las entradas que la citan en NumOC", () => {
+    expect(r.salidas.map((x) => [x.salida, x.metros, x.regresados])).toEqual([["30318", 150, 112], ["28959", 560, 0]]);
+  });
+  test("cuenta las entradas enlazadas", () => {
+    expect(r.mapeo).toMatchObject({ entradasEnlazadasASalida: 2, entradasSinSalidaEncontrada: 0, lineasEntradaSublimada: 1, lineasEntradaTelaNoSublimada: 1 });
+  });
+});
+
