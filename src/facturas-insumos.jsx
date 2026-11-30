@@ -42,6 +42,8 @@ export default function FacturasInsumos() {
   const [guardando, setGuardando] = useState(false);
   const [yaExiste, setYaExiste] = useState(false);
   const [guardadas, setGuardadas] = useState(null);
+  // (2026-11-30) Comparación de una factura contra TNS y Busint: origen = "actual" (la que se está revisando) o el id de una guardada.
+  const [comparacion, setComparacion] = useState(null); // { origen, cargando, datos, error }
 
   const cargarGuardadas = useCallback(async () => {
     try {
@@ -110,6 +112,22 @@ export default function FacturasInsumos() {
       setGuardando(false);
     }
   }
+
+  async function comparar(origen, facturaObj) {
+    setComparacion({ origen, cargando: true, datos: null, error: "" });
+    try {
+      const r = await httpsCallable(fx, "compararFacturaInsumos")({
+        factura: {
+          proveedor: facturaObj.proveedor, nit: facturaObj.nit, numeroFactura: facturaObj.numeroFactura, fecha: facturaObj.fecha, totales: facturaObj.totales,
+          lineas: (facturaObj.lineas || []).map((l) => ({ referencia: l.referencia, tipo: l.tipo, cantidad: l.cantidad, medida: l.medida || null })),
+        },
+      });
+      setComparacion({ origen, cargando: false, datos: r.data, error: "" });
+    } catch (err) {
+      setComparacion({ origen, cargando: false, datos: null, error: err?.message || "No se pudo comparar la factura." });
+    }
+  }
+  const panelComparacion = (origen) => (comparacion && comparacion.origen === origen ? <PanelComparacion c={comparacion} /> : null);
 
   const puedeGuardar = factura && lineas.length > 0 && factura.numeroFactura && factura.fecha && !guardando;
   const sinClasificar = lineas.filter((l) => l.tipo === "otro").length;
@@ -219,8 +237,10 @@ export default function FacturasInsumos() {
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             {!yaExiste && <button style={btn("primary", !puedeGuardar)} disabled={!puedeGuardar} onClick={() => guardar(false)}>{guardando ? "Guardando…" : "✔ Confirmar y guardar"}</button>}
             {yaExiste && <button style={btn("primary", guardando)} disabled={guardando} onClick={() => guardar(true)}>Reemplazar la guardada</button>}
+            <button style={btn("secondary", comparacion?.cargando)} disabled={!!comparacion?.cargando} onClick={() => comparar("actual", { ...factura, lineas })}>{comparacion?.cargando && comparacion.origen === "actual" ? "Comparando…" : "🔍 Comparar con TNS y Busint"}</button>
             <button style={btn("secondary", false)} onClick={() => { setFactura(null); setAjustes({}); setYaExiste(false); setAviso(""); }}>Descartar</button>
           </div>
+          {panelComparacion("actual")}
         </div>
       )}
 
@@ -231,7 +251,7 @@ export default function FacturasInsumos() {
         <div style={{ overflowX: "auto", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 700 }}>
             <thead><tr style={{ background: C.canvas, color: C.slate }}>
-              {["Fecha", "Proveedor", "Factura", "Sublimación", "DTF", "Subtotal", "Cuadre", "Guardó"].map((h, i) => <th key={h} style={{ padding: "8px 10px", textAlign: i >= 3 && i <= 5 ? "right" : "left", fontSize: 11.5 }}>{h}</th>)}
+              {["Fecha", "Proveedor", "Factura", "Sublimación", "DTF", "Subtotal", "Cuadre", "Guardó", ""].map((h, i) => <th key={h} style={{ padding: "8px 10px", textAlign: i >= 3 && i <= 5 ? "right" : "left", fontSize: 11.5 }}>{h}</th>)}
             </tr></thead>
             <tbody>
               {guardadas.map((f) => {
@@ -246,6 +266,7 @@ export default function FacturasInsumos() {
                     <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>${fmt(f.totales?.subtotal)}</td>
                     <td style={{ padding: "8px 10px" }}><span style={f.cuadra ? pill(C.greenBg, C.green) : pill(C.redBg, C.red)}>{f.cuadra ? "Cuadra" : "No cuadra"}</span></td>
                     <td style={{ padding: "8px 10px", color: C.slate }}>{f.guardadoPor}</td>
+                    <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}><button style={{ ...btn("secondary", !!comparacion?.cargando), padding: "5px 10px", fontSize: 12 }} disabled={!!comparacion?.cargando} onClick={() => comparar(f.id, f)}>{comparacion?.cargando && comparacion.origen === f.id ? "Comparando…" : "🔍 Comparar"}</button></td>
                   </tr>
                 );
               })}
@@ -253,6 +274,84 @@ export default function FacturasInsumos() {
           </table>
         </div>
       )}
+      {comparacion && comparacion.origen !== "actual" && <PanelComparacion c={comparacion} />}
+    </div>
+  );
+}
+
+// Semáforo de la comparación: cada cruce (TNS, metros en Busint, valor en Busint) con su estado y las cifras que lo explican.
+const ESTADO_COMP = {
+  ok: ["✔ Cuadra", C.greenBg, C.green],
+  diferencia: ["✖ No cuadra", C.redBg, C.red],
+  parcial: ["⚠ Cuadra lo que se encontró", C.amberBg, C.amber],
+  noEncontrada: ["⚠ No encontrada", C.amberBg, C.amber],
+  sinDatos: ["— Sin datos", C.canvas, C.slate],
+  error: ["✖ Error al consultar", C.redBg, C.red],
+};
+function Fila({ it, dec }) {
+  const f = (n) => (dec ? fmt1(n) : fmt(n));
+  return (
+    <tr style={{ borderTop: `1px solid ${C.border}` }}>
+      <td style={{ padding: "6px 10px" }}>{it.campo}{it.nota ? <div style={{ fontSize: 11, color: C.slate }}>{it.nota}</div> : null}</td>
+      <td style={{ padding: "6px 10px", textAlign: "right" }}>{f(it.pdf)}</td>
+      <td style={{ padding: "6px 10px", textAlign: "right" }}>{f(it.otro)}</td>
+      <td style={{ padding: "6px 10px", textAlign: "right", color: it.ok ? C.green : C.red, fontWeight: 700 }}>{it.ok ? "✔" : `${it.diferencia > 0 ? "+" : "−"}${f(Math.abs(it.diferencia))}`}</td>
+    </tr>
+  );
+}
+function Bloque({ titulo, parte, children }) {
+  const [txt, bg, col] = ESTADO_COMP[parte?.estado] || ESTADO_COMP.sinDatos;
+  return (
+    <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 10, padding: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", marginBottom: 8 }}>
+        <b style={{ fontSize: 13, color: C.ink }}>{titulo}</b>
+        <span style={pill(bg, col)}>{txt}</span>
+      </div>
+      {parte?.mensaje && <div style={{ fontSize: 12.5, color: C.slate }}>{parte.mensaje}</div>}
+      {children}
+    </div>
+  );
+}
+const TablaItems = ({ items, dec, cabecera }) => (!items || !items.length ? null : (
+  <div style={{ overflowX: "auto" }}>
+    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+      <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>
+        <th style={{ textAlign: "left", padding: "4px 10px" }}>Concepto</th><th style={{ textAlign: "right", padding: "4px 10px" }}>PDF</th><th style={{ textAlign: "right", padding: "4px 10px" }}>{cabecera}</th><th style={{ textAlign: "right", padding: "4px 10px" }}>Diferencia</th>
+      </tr></thead>
+      <tbody>{items.map((it) => <Fila key={it.campo} it={it} dec={dec} />)}</tbody>
+    </table>
+  </div>
+));
+function PanelComparacion({ c }) {
+  if (c.cargando) return <div style={{ marginTop: 12, fontSize: 13, color: C.slate }}>Comparando con TNS y Busint… (puede tardar hasta un minuto)</div>;
+  if (c.error) return <div style={{ marginTop: 12, padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600 }}>{c.error}</div>;
+  const d = c.datos;
+  if (!d) return null;
+  const [txt, bg, col] = ESTADO_COMP[d.general] || ESTADO_COMP.sinDatos;
+  const v = d.busintValor || {};
+  return (
+    <div style={{ marginTop: 14, background: C.canvas, borderRadius: 12, padding: 14 }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+        <b style={{ fontSize: 14, color: C.ink }}>Comparación de la factura {d.factura?.numeroFactura}</b>
+        <span style={pill(bg, col)}>{txt}</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 10 }}>
+        <Bloque titulo="TNS · valor de la factura" parte={d.tns}>
+          <TablaItems items={d.tns?.items} cabecera="TNS" />
+          {d.tns?.centroCostos ? <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Centro de costos en TNS: <b>{d.tns.centroCostos}</b></div> : null}
+          {d.tns?.soloUnaLineaGenerica ? <div style={{ fontSize: 12, color: C.slate, marginTop: 4 }}>TNS la tiene en una sola línea («{(d.tns.articulosEnTns || [])[0]}»), sin el detalle de ítems.</div> : null}
+        </Bloque>
+        <Bloque titulo="Busint · metros recibidos" parte={d.busintMetros}>
+          <TablaItems items={d.busintMetros?.items} dec cabecera="Busint" />
+          {d.busintMetros?.entradas?.length ? <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Entrada(s) de proveedor: {d.busintMetros.entradas.join(", ")}</div> : null}
+          {d.busintMetros?.nota ? <div style={{ fontSize: 12, color: C.slate, marginTop: 4 }}>{d.busintMetros.nota}</div> : null}
+        </Bloque>
+        <Bloque titulo="Busint · valor cargado" parte={v}>
+          {v.cxp && <div style={{ fontSize: 12.5, color: C.ink }}>Cuentas por pagar, concepto <b>{v.cxp.concepto || "—"}</b>: ${fmt(v.cxp.valor)} {v.cxp.ok ? <span style={{ color: C.green, fontWeight: 700 }}>✔ ({v.cxp.cuadraCon})</span> : <span style={{ color: C.red, fontWeight: 700 }}>✖ no iguala ningún valor de la factura</span>}</div>}
+          {v.entradaEspecial && <div style={{ fontSize: 12.5, color: C.ink, marginTop: 4 }}>Entrada de proveedor especial: {v.entradaEspecial.ok ? <span>${fmt(v.entradaEspecial.valor)} <span style={{ color: C.green, fontWeight: 700 }}>✔ ({v.entradaEspecial.cuadraCon})</span></span> : <span style={{ color: C.red, fontWeight: 700 }}>✖ {v.entradaEspecial.mensaje}</span>}</div>}
+        </Bloque>
+      </div>
+      {(d.advertencias || []).length > 0 && <div style={{ marginTop: 10, fontSize: 12, color: C.amber }}>⚠ {(d.advertencias || []).join(" · ")}</div>}
     </div>
   );
 }

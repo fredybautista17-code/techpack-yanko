@@ -18273,3 +18273,93 @@ exports.listarFacturasInsumos = onCallAuth(
     return { facturas };
   }
 );
+
+// (2026-11-30, a pedido de Fredy) COMPARAR la factura de insumos (leída del PDF) con TNS y Busint. Solo lectura, no guarda nada.
+// 1) TNS: reporte «Compras detalladas» por fechas (el filtro proveedor da 404) → la factura viene como una línea; se compara subtotal, IVA y
+//    retención. 2) Busint, metros: entrada de proveedor (bmp - entrada planta comp / cabecera) → papel 2743 y PET film 2708 en metros.
+//    3) Busint, valor: CxP (cartera cxp-fact, concepto CISUB/CIDTF/CINSD) y entrada de proveedor especial. La lógica está en
+//    functions/comparar-factura-insumos.js (pura, con pruebas en src/comparar-factura-insumos.test.js). Cada cruce falla por separado.
+exports.compararFacturaInsumos = onCallAuth(
+  { secrets: [...TNS_SECRETS_TODAS, BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async (request) => {
+    await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const cmp = require("./comparar-factura-insumos");
+    const f = request.data?.factura;
+    if (!f || !String(f.numeroFactura || "").trim()) throw new HttpsError("invalid-argument", "Falta la factura (número y totales) para comparar.");
+    const factura = {
+      proveedor: String(f.proveedor || "").slice(0, 120),
+      nit: String(f.nit || "").slice(0, 30),
+      numeroFactura: String(f.numeroFactura || "").slice(0, 40),
+      fecha: /^\d{4}-\d{2}-\d{2}$/.test(String(f.fecha || "")) ? String(f.fecha) : "",
+      totales: {
+        subtotal: numeroSeguroFactura(f.totales?.subtotal), iva: numeroSeguroFactura(f.totales?.iva),
+        retefuente: numeroSeguroFactura(f.totales?.retefuente), total: numeroSeguroFactura(f.totales?.total),
+      },
+      lineas: (Array.isArray(f.lineas) ? f.lineas : []).slice(0, 200).map((l) => ({
+        referencia: String(l?.referencia || "").slice(0, 80),
+        tipo: ["papel", "tinta", "protector", "film", "otro"].includes(l?.tipo) ? l.tipo : "otro",
+        cantidad: numeroSeguroFactura(l?.cantidad),
+        medida: l?.medida && ["m", "L"].includes(l.medida.unidad) ? { unidad: l.medida.unidad, porUnidad: numeroSeguroFactura(l.medida.porUnidad) } : null,
+      })),
+    };
+    const empresa = request.data?.empresa === "indutex" ? "indutex" : "yanko";
+    const sumarDiasISO = (iso, d) => new Date(Date.parse(`${iso}T00:00:00Z`) + d * 86400000).toISOString().slice(0, 10);
+    const fecha = factura.fecha || new Date().toISOString().slice(0, 10);
+    const resultado = { generado: new Date().toISOString(), factura: { numeroFactura: factura.numeroFactura, proveedor: factura.proveedor, fecha: factura.fecha }, tns: null, busintMetros: null, busintValor: null, advertencias: [] };
+
+    // 1) TNS: primero fecha ±1 día; si no aparece, ±10 días.
+    try {
+      let filas = [];
+      let comparacion = null;
+      for (const dias of [1, 10]) {
+        try {
+          const q = `fechaInicial=${sumarDiasISO(fecha, -dias)}&fechaFinal=${sumarDiasISO(fecha, dias)}`;
+          const data = await llamarTNS(`/v2/inventario/Reportes/ComprasDetalladas?${q}`, { empresa });
+          filas = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+        } catch (err) {
+          if (!/404|No se encontraron registros/i.test(String(err?.message || err))) throw err;
+          filas = [];
+        }
+        comparacion = cmp.compararConTns(factura, filas);
+        if (comparacion.estado !== "noEncontrada") break;
+      }
+      resultado.tns = comparacion;
+    } catch (err) {
+      resultado.tns = { estado: "error", mensaje: String(err?.message || err).slice(0, 300) };
+    }
+
+    // 2) y 3) Busint (solo lectura).
+    const leer = async (tabla) => {
+      try { return await consultarTablaBusintBDCompleta(tabla); } catch (err) { resultado.advertencias.push(`No pude leer «${tabla}»: ${String(err?.message || err).slice(0, 160)}`); return null; }
+    };
+    try {
+      const [entCab, entComp] = await Promise.all([leer("bmp - entrada planta"), leer("bmp - entrada planta comp")]);
+      resultado.busintMetros = entCab && entComp ? cmp.compararMetrosBusint(factura, entCab, entComp) : { estado: "error", mensaje: "No pude leer las entradas de proveedor de Busint." };
+    } catch (err) {
+      resultado.busintMetros = { estado: "error", mensaje: String(err?.message || err).slice(0, 300) };
+    }
+    try {
+      const cxp = await leer("cartera cxp-fact");
+      let tablasEsp = [];
+      try {
+        const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
+        const swagger = await resp.json();
+        const tablas = swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum || [];
+        tablasEsp = tablas.filter((t) => /entrada/i.test(t) && /(prov|especial|\besp)/i.test(t)).slice(0, 6);
+      } catch (err) {
+        resultado.advertencias.push(`No pude listar las tablas de entradas especiales: ${String(err?.message || err).slice(0, 120)}`);
+      }
+      const especiales = [];
+      for (const tabla of tablasEsp) {
+        const filas = await leer(tabla);
+        if (filas) especiales.push({ tabla, filas });
+      }
+      resultado.busintValor = cxp || especiales.length ? cmp.compararValorBusint(factura, cxp || [], especiales) : { estado: "error", mensaje: "No pude leer CxP ni las entradas especiales de Busint." };
+    } catch (err) {
+      resultado.busintValor = { estado: "error", mensaje: String(err?.message || err).slice(0, 300) };
+    }
+
+    resultado.general = cmp.resumenGeneral({ tns: resultado.tns, metros: resultado.busintMetros, valor: resultado.busintValor });
+    return resultado;
+  }
+);
