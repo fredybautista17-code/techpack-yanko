@@ -67,7 +67,7 @@ function sumarDetalle({ detalle, cabeceras, reNumero, nombresComp, planta, acept
 // Entradas que regresan de la planta 1018 y salidas de tela, de la planta 1018.
 // Vínculo REAL (visto en Busint el 2026-11-30): la cabecera de la ENTRADA trae en NumOC el N.º de la SALIDA a la que responde (ej. entrada 29981 → salida 30565).
 //  · Línea de entrada: Codcomp = tela blanca, Codcomp1 = componente sublimado (ej. 183 AMORELA → 6033 «AMORELA SUBLIMADA …»), Cant = metros.
-//  · «Regresó sublimada» = el componente de resultado (Codcomp1, o Codcomp si no hay) tiene «sublimad» en su nombre. El papel (2743) nunca cuenta.
+//  · «Regresó sublimada» = el componente de resultado (Codcomp1, o Codcomp si no hay) tiene «sublimad» en su nombre, o la línea trae el cobro de sublimación (Costos > 0). El papel (2743) nunca cuenta.
 //  · Toda tela que vuelve (sublimada o no) cuenta como REGRESADA de su salida; solo la sublimada suma a los metros del día.
 function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas, nombresComp, planta = PLANTA_SUBLIMACION }) {
   const avisos = [];
@@ -93,7 +93,10 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
     if (RE_PAPEL.test(nomBlanca) || RE_PAPEL.test(nomResultado)) return;
     const cant = NUM(f[cCant]);
     if (!(cant > 0)) return;
-    const sublimada = RE_SUBLIMADA.test(nomResultado) || RE_SUBLIMADA.test(nomBlanca);
+    // También cuenta como sublimada la línea con el cobro de sublimación (columna Costos, ej. 3500 por metro) aunque quedara con el código de la tela
+    // blanca: caso entrada 29987 (76 m de AMORELA, Costos 3500) que completa los 148 m de la salida 30318 con la 29977 (72 m).
+    const cCostos = col(f, /^costos$/i);
+    const sublimada = RE_SUBLIMADA.test(nomResultado) || RE_SUBLIMADA.test(nomBlanca) || (cCostos ? NUM(f[cCostos]) > 0 : false);
     entradas.push({ numero: clave(f[cNum]), fecha: cab.fecha, salida: cab.numOC, codcomp: clave(f[cCod]), metros: cant, sublimada });
     if (sublimada) {
       if (!cab.fecha) sinFecha += cant;

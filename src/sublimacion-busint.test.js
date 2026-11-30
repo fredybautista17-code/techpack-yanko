@@ -81,6 +81,12 @@ describe("vínculo entrada → salida por NumOC (lo que se vio en Busint)", () =
   test("lo regresado de cada salida sale de las entradas que la citan en NumOC", () => {
     expect(r.salidas.map((x) => [x.salida, x.metros, x.regresados])).toEqual([["30318", 150, 112], ["28959", 560, 0]]);
   });
+  test("la línea con cobro de sublimación (Costos > 0) cuenta como sublimada aunque conserve el código de la tela blanca", () => {
+    const d2 = detE.map((x) => (x.Entrada === 29987 ? { ...x, Costos: 3500 } : x));
+    const v = s.calcularSublimacion({ cabEntradas: cabE, detEntradas: d2, cabSalidas: cabS, detSalidas: detS, nombresComp: nom });
+    expect(v.metrosPorDia).toEqual({ "2026-11-27": 112 });
+    expect(v.salidas[0].regresados).toBe(112);
+  });
   test("cuenta las entradas enlazadas", () => {
     expect(r.mapeo).toMatchObject({ entradasEnlazadasASalida: 2, entradasSinSalidaEncontrada: 0, lineasEntradaSublimada: 1, lineasEntradaTelaNoSublimada: 1 });
   });
