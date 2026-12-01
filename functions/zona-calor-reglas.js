@@ -13,6 +13,7 @@ const CAMPOS = {
   litrosTintaPorMetro: { min: 0, max: 1, decimales: 4, nombre: "Litros de tinta por metro" },
   estandarEncargadaMetro: { min: 0, max: 100000, decimales: 0, nombre: "Estándar de la encargada por metro" },
   diasAlertaSinRegresar: { min: 1, max: 365, decimales: 0, nombre: "Días para la alerta «sin regresar»" },
+  ivaRepuestosPct: { min: 0, max: 100, decimales: 2, nombre: "IVA incluido en los repuestos" },
 };
 
 const REGLAS_BASE = {
@@ -25,6 +26,7 @@ const REGLAS_BASE = {
   litrosTintaPorMetro: 0.01,
   estandarEncargadaMetro: 3140,
   diasAlertaSinRegresar: 30,
+  ivaRepuestosPct: 19,
 };
 
 // Valida y limpia las reglas que llegan. Devuelve { reglas } o { error }.

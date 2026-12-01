@@ -43,6 +43,26 @@ function BarraCosto({ etiqueta, valor, color, escala, cobro }) {
   );
 }
 
+// Repuestos de Zona Calor (concepto REPCA de Busint) del mes: de dónde sale el valor y avisos si no se pudo leer o si el IVA es estimado.
+export function RepuestosDetalle({ rep, iva }) {
+  const nota = { fontSize: 11.5, marginTop: 8 };
+  if (!rep.leido) return <div style={{ ...nota, color: C.amber, fontWeight: 600 }}>No se pudieron leer los repuestos de Busint (concepto REPCA){rep.error ? `: ${rep.error}` : ""}. Quedan en $0 hasta que se lean.</div>;
+  if (!rep.encontrado) return <div style={{ ...nota, color: C.amber, fontWeight: 600 }}>Busint no tiene facturas con el concepto REPCA: los repuestos quedan en $0.</div>;
+  if (!rep.facturas.length) return <div style={{ ...nota, color: C.slate }}>No hay facturas REPCA (repuestos de Zona Calor) en este mes.</div>;
+  return (
+    <div style={{ ...nota, color: C.slate }}>
+      <b style={{ color: C.ink }}>Repuestos REPCA del mes</b>
+      {rep.facturas.map((f) => (
+        <div key={`${f.codigo}-${f.numeroFactura}`} style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: `1px solid ${C.border}`, padding: "3px 0" }}>
+          <span>{fmtFecha(f.fecha)} · {f.proveedor} · fact. {f.numeroFactura}</span>
+          <span style={{ whiteSpace: "nowrap" }}>{fmt(f.valor)}{f.estimado ? " *" : ""}</span>
+        </div>
+      ))}
+      {rep.hayEstimados && <div style={{ color: C.amber, fontWeight: 600, marginTop: 4 }}>* Busint no trae la base sin IVA de estas facturas: se le quitó el {String(iva).replace(".", ",")} % de IVA al total (valor estimado; el IVA se cambia en Reglas y precios).</div>}
+    </div>
+  );
+}
+
 // Meta de la persona de Sublimación: cuántos metros por día necesita para que su sueldo se pague, y cómo va el mes (metas en zona-calor-sublimacion.js → metaDeProceso).
 function TarjetaMeta({ ctx }) {
   const m = ctx.meta;
@@ -150,7 +170,7 @@ export function PanelSublimacion({ ctx }) {
           <div style={{ background: ctx.calculo.cubre ? C.greenBg : C.redBg, borderRadius: 12, padding: "12px 14px", marginBottom: 14, fontSize: 13.5, color: C.ink }}>
             {k.faltaFactura
               ? <>Sublimación lleva <b>{fmt1(t.metros)} m</b> sublimados: producido <b>{fmt(t.producido)}</b> contra nómina <b>{fmt(t.sueldo)}</b>. Falta la factura del papel y la tinta para saber el costo real: súbela en <b>Facturas e insumos</b>.</>
-              : <>Cada metro sublimado costó <b>{fmt(k.costoPorMetro)}</b> (papel y tinta {fmt(k.insumosPorMetro)} + otros {fmt(k.otrosPorMetro)} + mano de obra {fmt(k.manoPorMetro)}) y se cobra a <b>{fmt(R.precioCobro)}</b>. El mes queda en <b>{fmt(t.saldo)}</b>.</>}
+              : <>Cada metro sublimado costó <b>{fmt(k.costoPorMetro)}</b> (papel y tinta {fmt(k.insumosPorMetro)} + otros {fmt(k.otrosPorMetro)}{k.repuestos > 0 ? <> + repuestos {fmt(k.repuestosPorMetro)}</> : null} + mano de obra {fmt(k.manoPorMetro)}) y se cobra a <b>{fmt(R.precioCobro)}</b>. El mes queda en <b>{fmt(t.saldo)}</b>.</>}
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, marginBottom: 16 }}>
@@ -173,6 +193,7 @@ export function PanelSublimacion({ ctx }) {
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel{ctx.hayPapelBusint ? "" : " (metros sublimados)"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.papelMetros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.papel ? `${fmt(ctx.precios.papel.precio)}/m` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.papel)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Tinta ({String(R.litrosTintaPorMetro).replace(".", ",")} L por metro)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.litros)} L</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.tinta ? `${fmt(ctx.precios.tinta.precio)}/L` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.tinta)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Otros (luz, papel marrón, diseño)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(t.metros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.otrosPorMetro)}/m</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.otros)}</td></tr>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Repuestos de Zona Calor (REPCA)</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.repuestos.facturas.length ? `${ctx.repuestos.facturas.length} factura${ctx.repuestos.facturas.length === 1 ? "" : "s"}` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.repuestos)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Mano de obra (nómina asignada)</td><td style={{ padding: "6px", textAlign: "right" }}>{t.diasDeTrabajo} días</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.sueldoDia ? `${fmt(ctx.sueldoDia)}/día` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(t.sueldo)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel protector</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>$0</td></tr>
                   </tbody>
@@ -185,6 +206,7 @@ export function PanelSublimacion({ ctx }) {
                   : <>No hay factura guardada con fecha hasta este mes{ctx.facturas === null ? " (no se pudieron leer las facturas)" : ""}: los costos de papel y tinta quedan en $0.</>}
                 {!ctx.hayPapelBusint && " Busint no trajo líneas de papel en las salidas; se usaron los metros sublimados como papel gastado."}
               </div>
+              <RepuestosDetalle rep={ctx.repuestos} iva={R.ivaRepuestosPct} />
             </div>
 
             <div style={caja}>

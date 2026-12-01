@@ -18,12 +18,15 @@ export async function traerDatosZonaCalor(fx, { forzar = false } = {}) {
     if (enVuelo) return enVuelo;
   }
   enVuelo = (async () => {
-    const [b, f] = await Promise.allSettled([
+    // (2026-12-01) también los repuestos de Zona Calor (concepto REPCA de Busint); si fallan, siguen los demás datos con repuestos = null.
+    const [b, f, rp] = await Promise.allSettled([
       httpsCallable(fx, "getSublimacionBusint", { timeout: 300000 })({}),
       httpsCallable(fx, "listarFacturasInsumos", { timeout: 60000 })({}),
+      httpsCallable(fx, "getRepuestosZonaCalor", { timeout: 300000 })({ desde: "2026-01-01" }),
     ]);
     if (b.status === "rejected") throw b.reason;
-    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null, inicios: f.status === "fulfilled" ? f.value.data?.inicios || [] : [], reglas: f.status === "fulfilled" ? f.value.data?.reglas || [] : [] };
+    cache = { ts: Date.now(), datos: b.value.data, facturas: f.status === "fulfilled" ? f.value.data?.facturas || [] : null, inicios: f.status === "fulfilled" ? f.value.data?.inicios || [] : [], reglas: f.status === "fulfilled" ? f.value.data?.reglas || [] : [],
+      repuestos: rp.status === "fulfilled" ? rp.value.data : null, repuestosError: rp.status === "rejected" ? String(rp.reason?.message || rp.reason || "").slice(0, 200) : "" };
     return cache;
   })();
   try { return await enVuelo; } finally { enVuelo = null; }

@@ -186,6 +186,61 @@ function CuadreInsumos({ ctx }) {
   );
 }
 
+// (2026-12-01, a pedido de Fredy) Los 4 rubros de insumos de Sublimación y lo que cuesta cada uno por metro: papel de sublimación y tintas (precio de la factura guardada más
+// reciente hasta el fin del mes, sin IVA y neto de descuento), papel de reciclaje (marrón, regla fija) y repuestos de Zona Calor (facturas REPCA de Busint del mes).
+// Solo se muestra: los precios cambian al guardar una factura; el papel marrón y el IVA de repuestos se cambian arriba, en las reglas.
+function PreciosInsumos({ ctx }) {
+  const R = ctx.reglas;
+  const e = ctx.estandar;
+  const k = ctx.costo;
+  const rep = ctx.repuestos;
+  const { papel, tinta } = ctx.precios;
+  const litros = String(R.litrosTintaPorMetro).replace(".", ",");
+  const colores = tinta?.detalle?.length ? tinta.detalle : null;
+  const fuente = (x) => `${x.factura} · ${fmtFecha(x.fecha)}`;
+  const td = { padding: "7px 6px" };
+  const falta = (txt) => <td colSpan={2} style={td}><span style={pill(C.amberBg, C.amber)}>Falta factura</span> <span style={{ color: C.slate }}>{txt}</span></td>;
+  const totalPorMetro = e.insumos + NUMERO(R.papelMarron) + k.repuestosPorMetro;
+  return (
+    <div style={{ ...caja, marginBottom: 14 }}>
+      <div style={{ fontWeight: 700, fontSize: 14, color: C.ink, marginBottom: 2 }}>Insumos de Sublimación para {etiquetaMes(ctx.mm)}</div>
+      <div style={{ fontSize: 12, color: C.slate, marginBottom: 8 }}>Los 4 rubros y lo que cuesta cada uno por metro sublimado. Papel y tintas salen de la factura guardada más reciente hasta ese mes (sin IVA y netos de descuento); cambian al guardar una factura en «Facturas e insumos».</div>
+      {!ctx.guardadosCargados ? <div style={{ fontSize: 12.5, color: C.slate }}>Leyendo las facturas guardadas…</div> : (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 480 }}>
+            <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Insumo", "De dónde sale el precio", "Cuesta por metro"].map((h, i) => <th key={h} style={{ textAlign: i < 2 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              <tr style={{ borderTop: `1px solid ${C.border}` }}>
+                <td style={{ ...td, fontWeight: 700 }}>Papel de sublimación</td>
+                {papel ? <><td style={td}>{fmt(papel.precio)} por metro<div style={{ fontSize: 11, color: C.slate }}>{fuente(papel)}</div></td><td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmt(e.papel)}</td></> : falta("cuesta $0 hasta que se guarde.")}
+              </tr>
+              <tr style={{ borderTop: `1px solid ${C.border}` }}>
+                <td style={{ ...td, fontWeight: 700 }}>Tintas<div style={{ fontSize: 11, color: C.slate, fontWeight: 400 }}>{litros} L por metro entre todos los colores</div></td>
+                {tinta ? <><td style={td}>{colores ? colores.map((c) => <div key={c.nombre}>{c.nombre}: {fmt(c.precio)} por litro</div>) : <>{fmt(tinta.precio)} por litro</>}<div style={{ fontSize: 11, color: C.slate }}>{fuente(tinta)}</div></td><td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmt(e.tinta)}</td></> : falta("cuesta $0 hasta que se guarde.")}
+              </tr>
+              <tr style={{ borderTop: `1px solid ${C.border}` }}>
+                <td style={{ ...td, fontWeight: 700 }}>Papel de reciclaje (marrón)</td>
+                <td style={td}>Regla fija de arriba<div style={{ fontSize: 11, color: C.slate }}>no viene en la factura de ESS</div></td>
+                <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmt(R.papelMarron)}</td>
+              </tr>
+              <tr style={{ borderTop: `1px solid ${C.border}` }}>
+                <td style={{ ...td, fontWeight: 700 }}>Repuestos de Zona Calor</td>
+                {!rep.leido ? <td colSpan={2} style={td}><span style={pill(C.amberBg, C.amber)}>Sin leer</span> <span style={{ color: C.slate }}>trae los datos de Busint en Sublimación para ver los repuestos (concepto REPCA).</span></td>
+                  : !rep.encontrado ? <td colSpan={2} style={td}><span style={pill(C.amberBg, C.amber)}>Sin facturas</span> <span style={{ color: C.slate }}>Busint no tiene facturas con el concepto REPCA.</span></td>
+                    : <><td style={td}>{rep.facturas.length ? `${rep.facturas.length} factura${rep.facturas.length === 1 ? "" : "s"} REPCA: ${fmt(rep.total)} en el mes` : "Sin facturas REPCA este mes"}<div style={{ fontSize: 11, color: C.slate }}>repartido entre {fmt1(ctx.calculo.totales.metros)} m sublimados{rep.hayEstimados ? " · IVA estimado" : ""}</div></td><td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmt(k.repuestosPorMetro)}</td></>}
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr style={{ borderTop: `2px solid ${C.border}`, fontWeight: 800 }}><td style={{ ...td }}>Los 4 rubros</td><td /><td style={{ ...td, textAlign: "right" }}>{fmt(totalPorMetro)}</td></tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+const NUMERO = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
 // Reglas y precios: los números con los que se calcula Sublimación. Se leen de Firestore (con su mes de vigencia) y los cambia quien tenga el permiso en su rol.
 function PanelReglas({ ctx, puedeEditar }) {
   const [editando, setEditando] = useState(false);
@@ -284,6 +339,8 @@ function PanelReglas({ ctx, puedeEditar }) {
         )}
         <div style={{ fontSize: 11.5, color: C.slate, marginTop: 12 }}>Fijas por ahora: el papel protector solo se usa en pieza a pieza y no cuesta en rollo a rollo; los costos de papel y tinta salen siempre de la factura guardada, sin IVA y netos de descuento.</div>
       </div>
+
+      <PreciosInsumos ctx={ctx} />
 
       <div style={caja}>
         <div style={{ fontWeight: 700, fontSize: 14, color: C.ink, marginBottom: 6 }}>Historial de cambios</div>

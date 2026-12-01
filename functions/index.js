@@ -18499,3 +18499,92 @@ exports.guardarReglasZonaCalor = onCallAuth(
     return { guardado: true, reemplazo: previo.exists, id: desde, reglas };
   }
 );
+
+// (2026-12-01, a pedido de Fredy) REPUESTOS DE ZONA CALOR (concepto REPCA «Repuestos área calor CIF» de Busint) para sumarlos al costo real de Sublimación.
+// Solo lectura. Lee «cartera cxp-fact» completa (pagadas o no: el gasto cuenta al facturar), toma las facturas cuyo concepto es REPCA (la columna se detecta sola,
+// igual que en getFacturasCompraBusint) y las agrupa por proveedor + factura. Devuelve el total de la factura (FACTOTAL: con IVA y neto de retención) y, si la
+// tabla trae una columna de base/valor bruto, la base SIN IVA; la pantalla usa la base y, si no hay, descuenta el IVA de las reglas y lo avisa.
+// Mismo permiso que «Traer gastos» de Planta (admin, costosPlanta o Áreas → Centro de Costo).
+exports.getRepuestosZonaCalor = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async (request) => {
+    await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const d = request.data || {};
+    const desde = /^\d{4}-\d{2}-\d{2}$/.test(String(d.desde || "")) ? String(d.desde) : "2026-01-01";
+    let facturas, proveedores;
+    try {
+      [facturas, proveedores] = await Promise.all([consultarTablaBusintBDCompleta("cartera cxp-fact"), consultarTablaBusintBDCompleta("maestro de proveedores")]);
+    } catch (err) {
+      logger.error("Error consultando Busint BD (getRepuestosZonaCalor)", { error: String(err) });
+      throw new HttpsError("unavailable", `No se pudo consultar Busint BD: ${err?.message || String(err)}`);
+    }
+    const nombrePorCodigo = new Map();
+    proveedores.forEach((p) => {
+      const codigo = normalizarCodigoCxp(p?.Codigo);
+      const nombre = String(p?.Nombre || "").trim();
+      if (codigo && nombre) nombrePorCodigo.set(codigo, nombre);
+    });
+    const CONCEPTO = "REPCA";
+    const patron = prepararPatronGasto(CONCEPTO);
+    const enFact = buscarPatronesEnFilas(facturas, [patron])[0];
+    let mejor = null;
+    enFact.forEach((idxs, col) => { if (!mejor || idxs.length > mejor.idxs.length) mejor = { col, idxs }; });
+    const claves = Object.keys(facturas[0] || {});
+    const colDe = (...res) => {
+      for (const re of res) {
+        const k = claves.find((c) => re.test(String(c).toLowerCase().replace(/[^a-z0-9]/g, "")));
+        if (k) return k;
+      }
+      return null;
+    };
+    const colBase = colDe(/^vbruto$/, /^valorbruto$/, /^vlrbruto$/, /^baseiva$/, /^base$/, /^subtotal$/);
+    const colIva = colDe(/^iva$/, /^valoriva$/, /^vriva$/, /^vlriva$/);
+    const diagnostico = { tabla: "cartera cxp-fact", filas: facturas.length, columnas: claves, columnaConcepto: mejor ? mejor.col : null, columnaBase: colBase, columnaIva: colIva };
+    if (!mejor) return { consultadoEn: new Date().toISOString(), encontrado: false, concepto: CONCEPTO, facturas: [], diagnostico };
+    const llaveDeFila = (f) => {
+      const codigo = normalizarCodigoCxp(f?.CODIGO);
+      const nfact = String(f?.NFACT ?? "").trim();
+      return codigo && nfact ? `${codigo}|${normalizarCodigoCxp(nfact)}` : null;
+    };
+    const llaves = new Set();
+    mejor.idxs.forEach((i) => { const k = llaveDeFila(facturas[i]); if (k) llaves.add(k); });
+    const clavesFecha = new Set();
+    facturas.slice(0, 500).forEach((f) => Object.keys(f || {}).forEach((k) => { if (/^fecha/i.test(k) && !/fin$|vcto|venc/i.test(k)) clavesFecha.add(k); }));
+    const listaFechas = [...clavesFecha];
+    const campoEmision = listaFechas.find((k) => k.toLowerCase() === "fechaini") || listaFechas.find((k) => /emis/i.test(k)) || listaFechas.find((k) => k.toLowerCase() === "fecha")
+      || listaFechas.find((k) => /fechafac/i.test(k)) || listaFechas[0] || null;
+    const grupos = new Map();
+    facturas.forEach((f) => {
+      const llave = llaveDeFila(f);
+      if (!llave || !llaves.has(llave)) return;
+      const totalFila = Number(f?.FACTOTAL) || 0;
+      if (!grupos.has(llave)) grupos.set(llave, { codigo: normalizarCodigoCxp(f?.CODIGO), nfact: String(f?.NFACT ?? "").trim(), total: 0, totalMax: -Infinity, base: 0, iva: 0, fecha: null });
+      const g = grupos.get(llave);
+      g.total += totalFila;
+      if (colBase) g.base += Number(f?.[colBase]) || 0;
+      if (colIva) g.iva += Number(f?.[colIva]) || 0;
+      if (totalFila > g.totalMax) { g.totalMax = totalFila; g.fecha = campoEmision ? fechaBusintBDaISO(f?.[campoEmision]) : null; }
+    });
+    let sinFecha = 0;
+    let sinValor = 0;
+    const lista = [];
+    grupos.forEach((g) => {
+      if (!(g.total > 0)) { sinValor++; return; }
+      if (!g.fecha) { sinFecha++; return; }
+      if (g.fecha < desde) return;
+      // La base solo se acepta si es creíble (positiva y no mayor que el total más una retención); si no, se ignora para no contar doble.
+      const baseOk = colBase && g.base > 0 && g.base <= g.total * 1.3;
+      lista.push({
+        codigo: g.codigo,
+        proveedor: nombrePorCodigo.get(g.codigo) || `Proveedor ${g.codigo}`,
+        numeroFactura: g.nfact,
+        fecha: g.fecha,
+        total: Math.round(g.total),
+        base: baseOk ? Math.round(g.base) : null,
+        iva: colIva && g.iva > 0 ? Math.round(g.iva) : null,
+      });
+    });
+    lista.sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.numeroFactura).localeCompare(String(a.numeroFactura), "es", { numeric: true }));
+    return { consultadoEn: new Date().toISOString(), encontrado: true, concepto: CONCEPTO, campoEmision, facturas: lista, sinFecha, sinValor, diagnostico };
+  }
+);

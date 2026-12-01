@@ -7,11 +7,12 @@ export const CAMPOS_REGLAS = [
   { k: "precioCobro", grupo: "cobro", nombre: "Precio que se cobra por metro", desc: "Valor P que Busint usa en la salida a planta. Es lo que «produce» cada metro sublimado.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "manoObraMetro", grupo: "estandar", nombre: "Mano de obra del operador por metro", desc: "Parte del precio que corresponde al operador (Excel de costos). Con ella se mide cuánto «vale» su trabajo frente a su sueldo.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "luzImpresion", grupo: "estandar", nombre: "Luz de impresión", desc: "Energía de la impresora por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
-  { k: "papelMarron", grupo: "estandar", nombre: "Papel marrón", desc: "Papel marrón que protege la tela en la calandra, por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
+  { k: "papelMarron", grupo: "estandar", nombre: "Papel de reciclaje (marrón)", desc: "Papel de reciclaje (marrón) que protege la tela en la calandra, por metro. No viene en la factura de ESS.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "diseno", grupo: "estandar", nombre: "Diseño", desc: "Costo de diseño por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "luzSublimacion", grupo: "estandar", nombre: "Luz de sublimación", desc: "Energía de la calandra por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "litrosTintaPorMetro", grupo: "insumos", nombre: "Tinta por metro de papel", desc: "Litros de tinta (suma de los 4 colores) por cada metro de papel. 0,01 = 2 rollos de 200 m gastan 4 L; 0,0067 = 600 m con 4 L.", unidad: "L/m", min: 0, max: 1, decimales: 4 },
   { k: "estandarEncargadaMetro", grupo: "estandar", nombre: "Estándar de la encargada", desc: "Costo por metro de su hoja de Excel, solo para comparar con el costo real.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
+  { k: "ivaRepuestosPct", grupo: "insumos", nombre: "IVA incluido en los repuestos", desc: "Solo se usa si Busint no trae la base sin IVA de la factura REPCA: al total de Busint se le quita este porcentaje de IVA.", unidad: "%", min: 0, max: 100, decimales: 2 },
   { k: "diasAlertaSinRegresar", grupo: "alertas", nombre: "Alerta «sin regresar»", desc: "Días que puede estar la tela en la planta antes de avisar que no ha regresado.", unidad: "días", min: 1, max: 365, decimales: 0 },
 ];
 
@@ -32,6 +33,7 @@ export const REGLAS_BASE = {
   litrosTintaPorMetro: 0.01,
   estandarEncargadaMetro: 3140,
   diasAlertaSinRegresar: 30,
+  ivaRepuestosPct: 19,
 };
 
 export const PERMISO_EDITAR_REGLAS = "zona_calor_editar_reglas";
@@ -109,6 +111,7 @@ export function historialConCambios(historial) {
 export function formatoRegla(c, v) {
   const n = NUM(v);
   if (c.unidad === "$/m") return `$${Math.round(n).toLocaleString("es-CO")}`;
+  if (c.unidad === "%") return `${String(Math.round(n * 100) / 100).replace(".", ",")} %`;
   if (c.unidad === "L/m") return `${String(Math.round(n * 10000) / 10000).replace(".", ",")} L/m`;
   return `${n.toLocaleString("es-CO")} ${c.unidad}`;
 }

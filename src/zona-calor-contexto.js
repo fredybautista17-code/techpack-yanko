@@ -4,7 +4,7 @@ import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
-import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, metaDeProceso } from "./zona-calor-sublimacion";
+import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, metaDeProceso, repuestosDelMes } from "./zona-calor-sublimacion";
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
 import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
@@ -22,18 +22,20 @@ export function useZonaCalor(trabajadores) {
   const [facturas, setFacturas] = useState(null); // facturas de insumos guardadas (null = no se pudieron leer)
   const [inicios, setInicios] = useState([]); // inventarios iniciales de papel y tinta (conteos físicos)
   const [reglasHist, setReglasHist] = useState([]); // reglas y precios guardados, cada cambio con su mes de vigencia (vacío = valores iniciales)
+  const [repuestosBusint, setRepuestosBusint] = useState(null); // respuesta de getRepuestosZonaCalor (concepto REPCA); null = no se pudo leer
+  const [repuestosError, setRepuestosError] = useState("");
   const [guardadosCargados, setGuardadosCargados] = useState(false); // ya se leyó lo guardado en Firestore (por Busint o por separado)
 
   useEffect(() => {
     const c = leerCacheZonaCalor();
-    if (c) { setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setGuardadosCargados(true); }
+    if (c) { setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setRepuestosBusint(c.repuestos || null); setRepuestosError(c.repuestosError || ""); setGuardadosCargados(true); }
   }, []);
 
   const cargar = useCallback(async (forzar = true) => {
     setCargando(true); setError("");
     try {
       const c = await traerDatosZonaCalor(fx, { forzar });
-      setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setGuardadosCargados(true);
+      setDatos(c.datos); setFacturas(c.facturas); setInicios(c.inicios || []); setReglasHist(c.reglas || []); setRepuestosBusint(c.repuestos || null); setRepuestosError(c.repuestosError || ""); setGuardadosCargados(true);
     } catch (e) {
       setError(e?.message || "No se pudo consultar Busint.");
     } finally {
@@ -83,30 +85,35 @@ export function useZonaCalor(trabajadores) {
   // Reglas y precios que rigen el mes elegido (el último cambio guardado con vigencia hasta ese mes; sin cambios, los valores iniciales).
   const reglasInfo = useMemo(() => reglasDeMes(reglasHist, mm), [reglasHist, mm]);
   const reglas = reglasInfo.reglas;
+  // Repuestos de Zona Calor (REPCA) del mes elegido (hasta hoy si es el mes actual), sin IVA.
+  const repuestos = useMemo(() => ({
+    ...repuestosDelMes(repuestosBusint?.facturas, mm, reglas.ivaRepuestosPct, hastaISO),
+    leido: !!repuestosBusint, encontrado: repuestosBusint ? repuestosBusint.encontrado !== false : false, error: repuestosError,
+  }), [repuestosBusint, repuestosError, mm, reglas, hastaISO]);
   const calculo = useMemo(() => {
     const metrosPorDia = datos?.metrosPorDia || {};
     const base = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro });
     const papelMetros = Object.entries(papelPorDia).reduce((s, [f, m]) => (f.slice(0, 7) === mm && (!hastaISO || f <= hastaISO) ? s + (Number(m) || 0) : s), 0);
     const costo = costoRealMes({
       metrosSublimados: base.totales.metros, papelMetros, papelDeSalidas: hayPapelBusint, precios, manoDeObra: base.totales.sueldo,
-      precioCobro: reglas.precioCobro, litrosPorMetro: reglas.litrosTintaPorMetro, otrosPorMetro: otrosPorMetro(reglas), manoEstandarMetro: reglas.manoObraMetro,
+      precioCobro: reglas.precioCobro, litrosPorMetro: reglas.litrosTintaPorMetro, otrosPorMetro: otrosPorMetro(reglas), manoEstandarMetro: reglas.manoObraMetro, repuestos: repuestos.total,
     });
     // En el día a día, «insumos» = papel y tinta + los otros costos por metro (luz, papel marrón, diseño), para que el saldo acumulado cierre igual que el del mes.
-    const dd = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro, insumoMetro: costo.insumosPorMetro + costo.otrosPorMetro });
+    const dd = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro, insumoMetro: costo.insumosPorMetro + costo.otrosPorMetro + costo.repuestosPorMetro });
     return { dd, costo };
-  }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios, reglas]);
+  }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios, reglas, repuestos]);
 
   const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy, reglas.diasAlertaSinRegresar), [datos, hoy, reglas]);
   const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDia, mm, reglas]);
   const estandar = useMemo(() => costoEstandarMetro(reglas, precios), [reglas, precios]);
   const meta = useMemo(() => metaDeProceso({
     sueldoDia, diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo, metrosLlevados: calculo.dd.totales.metros,
-    precioCobro: reglas.precioCobro, margenInsumos: reglas.precioCobro - calculo.costo.insumosPorMetro - calculo.costo.otrosPorMetro, manoEstandarMetro: reglas.manoObraMetro,
+    precioCobro: reglas.precioCobro, margenInsumos: reglas.precioCobro - calculo.costo.insumosPorMetro - calculo.costo.otrosPorMetro - calculo.costo.repuestosPorMetro, manoEstandarMetro: reglas.manoObraMetro,
   }), [sueldoDia, anio, mes, calculo, reglas]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, meta,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, meta, repuestos,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

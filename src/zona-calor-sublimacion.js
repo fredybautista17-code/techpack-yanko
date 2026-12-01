@@ -102,7 +102,9 @@ const sumaMes = (porDia, mm) => redondear2(Object.entries(porDia || {}).reduce((
 function insumosDeFactura(f) {
   const t = resumenPorTipo(prepararLineas(f?.lineas || [])).porTipo;
   const g = (tipo) => ({ cantidad: NUM(t[tipo]?.totalMedida), costo: t[tipo]?.costoPorMedida || null, neto: NUM(t[tipo]?.neto) });
-  return { id: f?.id, fecha: String(f?.fecha || ""), proveedor: f?.proveedor || "", numeroFactura: f?.numeroFactura || "", papel: g("papel"), tinta: g("tinta") };
+  // Detalle por línea (cada color de tinta, el papel): nombre y precio por metro / litro, sin IVA y neto de descuento.
+  const detalle = (tipo) => prepararLineas(f?.lineas || []).filter((l) => l.tipo === tipo && l.totalMedida > 0).map((l) => ({ nombre: l.descripcion || l.referencia, precio: l.costoPorMedida, cantidad: l.totalMedida }));
+  return { id: f?.id, fecha: String(f?.fecha || ""), proveedor: f?.proveedor || "", numeroFactura: f?.numeroFactura || "", papel: { ...g("papel"), detalle: detalle("papel") }, tinta: { ...g("tinta"), detalle: detalle("tinta") } };
 }
 
 // Precio vigente de papel (por metro) y de tinta (por litro) a una fecha: el de la factura MÁS RECIENTE hasta esa fecha que trae ese insumo.
@@ -110,7 +112,7 @@ export function preciosDeInsumos(facturas, hastaISO) {
   const lista = (facturas || []).map(insumosDeFactura).filter((f) => f.fecha && (!hastaISO || f.fecha <= hastaISO)).sort((a, b) => b.fecha.localeCompare(a.fecha));
   const buscar = (tipo) => {
     const f = lista.find((x) => x[tipo].costo);
-    return f ? { precio: f[tipo].costo, factura: `${f.proveedor} · ${f.numeroFactura}`.replace(/^ · /, ""), fecha: f.fecha } : null;
+    return f ? { precio: f[tipo].costo, factura: `${f.proveedor} · ${f.numeroFactura}`.replace(/^ · /, ""), fecha: f.fecha, detalle: f[tipo].detalle } : null;
   };
   return { papel: buscar("papel"), tinta: buscar("tinta") };
 }
@@ -118,7 +120,7 @@ export function preciosDeInsumos(facturas, hastaISO) {
 // Costo real de un mes de Sublimación rollo a rollo: papel + tinta + mano de obra, por metro sublimado, contra lo que se cobra.
 // (2026-11-30) litrosPorMetro, otrosPorMetro (luz, papel marrón, diseño por metro sublimado) y manoEstandarMetro (mano de obra del operador por metro en el Excel de costos)
 // vienen de «Reglas y precios» (editables). capacidadNoUsada = sueldo real − metros × mano de obra estándar: lo que se pagó y no se aprovechó (negativo = produjo de más).
-export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, precios, manoDeObra, precioCobro = PRECIO_REFERENCIA_METRO, litrosPorMetro = LITROS_TINTA_POR_METRO, otrosPorMetro = 0, manoEstandarMetro = 0 }) {
+export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, precios, manoDeObra, precioCobro = PRECIO_REFERENCIA_METRO, litrosPorMetro = LITROS_TINTA_POR_METRO, otrosPorMetro = 0, manoEstandarMetro = 0, repuestos = 0 }) {
   const metros = NUM(metrosSublimados);
   const papelM = NUM(papelMetros);
   const litros = Math.round(papelM * NUM(litrosPorMetro) * 1000) / 1000;
@@ -128,19 +130,39 @@ export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, pr
   const tinta = Math.round(litros * pTinta);
   const mano = NUM(manoDeObra);
   const otros = Math.round(metros * NUM(otrosPorMetro));
-  const total = papel + tinta + otros + mano;
+  const rep = Math.round(NUM(repuestos));
+  const total = papel + tinta + otros + rep + mano;
   const producido = metros * precioCobro;
   const insumosPorMetro = metros > 0 ? (papel + tinta) / metros : 0;
-  const margen = precioCobro - insumosPorMetro - NUM(otrosPorMetro);
+  const repuestosPorMetro = metros > 0 ? rep / metros : 0;
+  const margen = precioCobro - insumosPorMetro - NUM(otrosPorMetro) - repuestosPorMetro;
   const manoEstandar = Math.round(metros * NUM(manoEstandarMetro));
   return {
-    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, otros, otrosPorMetro: NUM(otrosPorMetro), manoDeObra: mano, manoEstandar, capacidadNoUsada: mano - manoEstandar, total, producido, saldo: producido - total,
+    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, otros, otrosPorMetro: NUM(otrosPorMetro), repuestos: rep, repuestosPorMetro, manoDeObra: mano, manoEstandar, capacidadNoUsada: mano - manoEstandar, total, producido, saldo: producido - total,
     faltaFactura: !precios?.papel || !precios?.tinta,
     costoPorMetro: metros > 0 ? total / metros : 0,
     insumosPorMetro,
     manoPorMetro: metros > 0 ? mano / metros : 0,
     metrosEquilibrio: margen > 0 && mano > 0 ? Math.ceil(mano / margen) : null,
   };
+}
+
+// (2026-12-01, a pedido de Fredy) Repuestos de Zona Calor: facturas de Busint con concepto REPCA («Repuestos área calor CIF»), traídas por getRepuestosZonaCalor
+// ({ total, base, ... } por factura). Cuentan en el mes de la factura (hasta `hastaISO` si se da) SIN IVA: se usa la base que trae Busint y, si no la trae,
+// el total menos el IVA de las reglas (`ivaPct`), marcado como estimado. encontrado = false: Busint no tiene facturas con ese concepto.
+export function repuestosDelMes(facturas, mm, ivaPct = 19, hastaISO = null) {
+  if (!Array.isArray(facturas)) return { facturas: [], total: 0, hayEstimados: false, sinDatos: true };
+  const iva = NUM(ivaPct);
+  const lista = facturas
+    .filter((f) => f && String(f.fecha || "").slice(0, 7) === mm && (!hastaISO || String(f.fecha) <= hastaISO))
+    .map((f) => {
+      const base = NUM(f.base);
+      const estimado = !(base > 0);
+      const valor = estimado ? NUM(f.total) / (1 + iva / 100) : base;
+      return { ...f, valor: Math.round(valor), estimado };
+    })
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+  return { facturas: lista, total: lista.reduce((s, f) => s + f.valor, 0), hayEstimados: lista.some((f) => f.estimado), sinDatos: false };
 }
 
 // Cuadre mensual de insumos: arranca en un INVENTARIO INICIAL (conteo físico de papel y tinta, tomado al empezar el día de su fecha) y suma lo comprado (facturas

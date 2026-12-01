@@ -96,6 +96,7 @@ describe("historial", () => {
     expect(formatoRegla(c("manoObraMetro"), 700)).toBe("$700");
     expect(formatoRegla(c("litrosTintaPorMetro"), 0.0067)).toBe("0,0067 L/m");
     expect(formatoRegla(c("diasAlertaSinRegresar"), 30)).toBe("30 días");
+    expect(formatoRegla(c("ivaRepuestosPct"), 19)).toBe("19 %");
   });
   test("la llave del permiso del rol", () => { expect(PERMISO_EDITAR_REGLAS).toBe("zona_calor_editar_reglas"); });
 });

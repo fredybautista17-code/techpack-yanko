@@ -92,7 +92,7 @@ describe("verificar salidas", () => {
 });
 
 // ─── Costo real y cuadre de insumos ───
-import { preciosDeInsumos, costoRealMes, cuadreInsumos, metaDeProceso } from "./zona-calor-sublimacion";
+import { preciosDeInsumos, costoRealMes, cuadreInsumos, metaDeProceso, repuestosDelMes } from "./zona-calor-sublimacion";
 const facturaESS = {
   id: "ESS_49049", fecha: "2026-10-29", proveedor: "GRUPO ESS", numeroFactura: "49049",
   lineas: [
@@ -243,5 +243,70 @@ describe("meta de la persona de Sublimación", () => {
     expect(m.porDiaRestante).toBeNull();
     expect(m.avance).toBe(1);
     expect(m.faltan).toBe(0);
+  });
+});
+
+describe("repuestos de Zona Calor (concepto REPCA de Busint)", () => {
+  const facs = [
+    { codigo: "800", proveedor: "REPUESTOS CALOR SAS", numeroFactura: "A-12", fecha: "2026-11-10", total: 595000, base: 500000 },
+    { codigo: "801", proveedor: "MECANICOS DEL NORTE", numeroFactura: "77", fecha: "2026-11-25", total: 119000, base: null },
+    { codigo: "800", proveedor: "REPUESTOS CALOR SAS", numeroFactura: "A-13", fecha: "2026-12-02", total: 238000, base: 200000 },
+  ];
+  test("solo cuenta el mes elegido y usa la base sin IVA que trae Busint", () => {
+    const r = repuestosDelMes(facs, "2026-11", 19);
+    expect(r.facturas.map((f) => f.numeroFactura)).toEqual(["77", "A-12"]);
+    expect(r.facturas.find((f) => f.numeroFactura === "A-12")).toMatchObject({ valor: 500000, estimado: false });
+  });
+  test("si Busint no trae la base, al total se le quita el IVA de las reglas y se marca estimado", () => {
+    const r = repuestosDelMes(facs, "2026-11", 19);
+    expect(r.facturas.find((f) => f.numeroFactura === "77")).toMatchObject({ valor: 100000, estimado: true });
+    expect(r.total).toBe(600000);
+    expect(r.hayEstimados).toBe(true);
+    expect(repuestosDelMes(facs, "2026-11", 0).facturas.find((f) => f.numeroFactura === "77").valor).toBe(119000);
+  });
+  test("en el mes en curso no cuenta lo facturado después de hoy", () => {
+    expect(repuestosDelMes(facs, "2026-11", 19, "2026-11-15").total).toBe(500000);
+  });
+  test("sin lectura de Busint (null) no hay datos; sin facturas en el mes da 0", () => {
+    expect(repuestosDelMes(null, "2026-11")).toMatchObject({ sinDatos: true, total: 0 });
+    expect(repuestosDelMes(facs, "2026-10")).toMatchObject({ sinDatos: false, total: 0, hayEstimados: false });
+  });
+  test("el costo real suma los repuestos y los reparte entre los metros del mes", () => {
+    const precios = { papel: { precio: 1176.5 }, tinta: { precio: 120000 } };
+    const c = costoRealMes({ metrosSublimados: 400, papelMetros: 400, precios, manoDeObra: 2000000, precioCobro: 3500, litrosPorMetro: 0.01, otrosPorMetro: 510, manoEstandarMetro: 700, repuestos: 600000 });
+    expect(c.repuestos).toBe(600000);
+    expect(c.repuestosPorMetro).toBe(1500);
+    expect(c.total).toBe(470600 + 480000 + 204000 + 600000 + 2000000);
+    expect(c.metrosEquilibrio).toBeNull(); // con $1.500 de repuestos por metro el cobro ya no cubre los costos por metro
+    const c2 = costoRealMes({ metrosSublimados: 400, papelMetros: 400, precios, manoDeObra: 2000000, precioCobro: 3500, litrosPorMetro: 0.01, otrosPorMetro: 510, manoEstandarMetro: 700, repuestos: 100000 });
+    expect(c2.repuestosPorMetro).toBe(250);
+    expect(c2.metrosEquilibrio).toBe(Math.ceil(2000000 / (3500 - 950600 / 400 - 510 - 250)));
+  });
+  test("sin repuestos el costo real queda como antes", () => {
+    const precios = { papel: { precio: 1176.5 }, tinta: { precio: 120000 } };
+    const a = costoRealMes({ metrosSublimados: 400, papelMetros: 400, precios, manoDeObra: 0 });
+    expect(a.repuestos).toBe(0);
+    expect(a.repuestosPorMetro).toBe(0);
+  });
+});
+
+describe("detalle de precios por línea de factura (las 4 tintas y el papel)", () => {
+  const factura = {
+    id: "ESS", fecha: "2026-10-29", proveedor: "GRUPO ESS", numeroFactura: "49049",
+    lineas: [
+      { referencia: "FASTDRY-200", descripcion: "Sublimation paper", cantidad: 24, valorUnitario: 235300, descuentoPct: 0, tipo: "papel", medida: { unidad: "m", porUnidad: 200 } },
+      { referencia: "INK-C", descripcion: "Tinta cyan", cantidad: 5, valorUnitario: 120000, descuentoPct: 0, tipo: "tinta", medida: { unidad: "L", porUnidad: 1 } },
+      { referencia: "INK-K", descripcion: "Tinta negra", cantidad: 5, valorUnitario: 120000, descuentoPct: 0, tipo: "tinta", medida: { unidad: "L", porUnidad: 1 } },
+      { referencia: "INK-Y", descripcion: "Tinta amarilla", cantidad: 5, valorUnitario: 120000, descuentoPct: 0, tipo: "tinta", medida: { unidad: "L", porUnidad: 1 } },
+      { referencia: "INK-M", descripcion: "Tinta magenta", cantidad: 5, valorUnitario: 120000, descuentoPct: 0, tipo: "tinta", medida: { unidad: "L", porUnidad: 1 } },
+    ],
+  };
+  test("cada color de tinta y el papel traen su precio por litro / metro", () => {
+    const p = preciosDeInsumos([factura], "2026-11-30");
+    expect(p.tinta.detalle.map((d) => d.nombre)).toEqual(["Tinta cyan", "Tinta negra", "Tinta amarilla", "Tinta magenta"]);
+    p.tinta.detalle.forEach((d) => { expect(d.precio).toBe(120000); expect(d.cantidad).toBe(5); });
+    expect(p.papel.detalle).toHaveLength(1);
+    expect(p.papel.detalle[0].precio).toBeCloseTo(1176.5, 1);
+    expect(p.tinta.precio).toBe(120000);
   });
 });
