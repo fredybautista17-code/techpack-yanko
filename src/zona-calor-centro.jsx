@@ -383,8 +383,8 @@ function PanelPersonas({ ctx }) {
   );
 }
 
-export default function ZonaCalorCentro({ trabajadores, puedeEditarReglas = false }) {
-  const ctx = useZonaCalor(trabajadores);
+export default function ZonaCalorCentro({ trabajadores, produccion = [], puedeEditarReglas = false }) {
+  const ctx = useZonaCalor(trabajadores, produccion);
   const [vista, setVista] = useState("sub");
   const actual = TODOS.find((x) => x.id === vista) || TODOS[1];
   const usaMes = ["resumen", "sub", "fact"].includes(vista);

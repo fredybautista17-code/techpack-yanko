@@ -9150,7 +9150,7 @@ export function AreasStandalone({ currentUser, onVolver, onLogout, puedeCentroCo
                 />
               )}
               {seccion === "sublimacion" && PERMISO_TAB.sublimacion && esAreaZonaCalor(areaActual?.nombre) && (
-                <ZonaCalorCentro trabajadores={trabajadoresArea} puedeEditarReglas={!!puedeEditarReglasZonaCalor} />
+                <ZonaCalorCentro trabajadores={trabajadoresArea} produccion={produccion} puedeEditarReglas={!!puedeEditarReglasZonaCalor} />
               )}
               {seccion === "cierre" && PERMISO_TAB.cierre && (
                 String(areaActual?.nombre || "").trim().toUpperCase() === "CORTE"

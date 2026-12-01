@@ -138,7 +138,7 @@ export function costoRealMes({ metrosSublimados, papelMetros, papelDeSalidas, pr
   const margen = precioCobro - insumosPorMetro - NUM(otrosPorMetro) - repuestosPorMetro;
   const manoEstandar = Math.round(metros * NUM(manoEstandarMetro));
   return {
-    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, otros, otrosPorMetro: NUM(otrosPorMetro), repuestos: rep, repuestosPorMetro, manoDeObra: mano, manoEstandar, capacidadNoUsada: mano - manoEstandar, total, producido, saldo: producido - total,
+    papelMetros: redondear2(papelM), papelDeSalidas: !!papelDeSalidas, litros, papel, tinta, otros, otrosPorMetro: NUM(otrosPorMetro), repuestos: rep, repuestosPorMetro, manoDeObra: mano, manoEstandar, capacidadNoUsada: mano - manoEstandar, costoEstandar: total - mano + manoEstandar, costoEstandarPorMetro: metros > 0 ? (total - mano + manoEstandar) / metros : 0, total, producido, saldo: producido - total,
     faltaFactura: !precios?.papel || !precios?.tinta,
     costoPorMetro: metros > 0 ? total / metros : 0,
     insumosPorMetro,
@@ -209,40 +209,63 @@ export function cuadreInsumos({ facturas, inicios, papelPorDia, hastaMes, litros
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 export { finDeMesISO, sumaMes };
 
-// ─── META DE LA PERSONA DE SUBLIMACIÓN (2026-11-30, a pedido de Fredy) ────────────────────────────────────────────────────────────────────
-// ¿Cuántos metros por día de trabajo necesita sublimar para que su sueldo se pague? Tres metas, de la más fácil a la más exigente:
-//  1. «Su sueldo»: lo producido (metros × precio de cobro) alcanza para su sueldo.
-//  2. «Sueldo + insumos»: además cubre papel, tinta y los otros costos por metro (luz, papel marrón, diseño).
-//  3. «Estándar del Excel»: al estándar de mano de obra por metro (reglas), sus metros «valen» su sueldo (así se fijó el precio).
-// sueldoDia: suma del sueldo del día de las personas del proceso. diasMes: días de trabajo del mes completo; diasPasados: días de trabajo ya transcurridos;
-// metrosLlevados: metros sublimados en el mes hasta hoy. margenInsumos = precio − papel y tinta por metro − otros por metro.
-export function metaDeProceso({ sueldoDia, diasMes, diasPasados, metrosLlevados, precioCobro, margenInsumos, manoEstandarMetro }) {
-  const sd = NUM(sueldoDia);
-  const llevados = NUM(metrosLlevados);
-  const dm = NUM(diasMes);
-  const dp = NUM(diasPasados);
-  const crear = (id, nombre, desc, divisor) => {
-    if (!(sd > 0) || !(divisor > 0)) return { id, nombre, desc, disponible: false };
-    const porDia = sd / divisor;
-    const delMes = porDia * dm;
-    const deberiaLlevar = porDia * dp;
+// ─── PRODUCCIÓN DE CADA PERSONA DE SUBLIMACIÓN (2026-12-01, a pedido de Fredy) ──────────────────────────────────────────────────────────
+// Lo que produjo la persona en el mes, sumando TODO lo que hizo: la Sublimación a la mano de obra estándar por metro (Nómina la valora a $700/m, no al precio de
+// cobro) y los otros procesos que la encargada le registró en Registrar Producción (bajada de vinilo, etc., ya valorados en `total`). Contra su sueldo sale lo que
+// quedó sin aprovechar (la ayuda) y cuántos metros de sublimación le faltan para cubrirlo, descontando lo que ya produjo en otros procesos.
+// Fuente de los metros de Sublimación: si hay registros de «sublimación» en Nómina de esa persona en el mes, esos (cantidad = metros, valor = total registrado);
+// si no, los metros que regresaron en Busint (repartidos entre las personas del proceso según su sueldo del día).
+// personas: de personasDeProceso (id, nombre, sueldoDia). produccion: filas de nomina_produccion (trabajadorId, fecha, proceso, cantidad, precioReal, total).
+const sinTildes = (t) => String(t ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const esSublimacion = (p) => /sublim/.test(sinTildes(p?.proceso));
+const valorRegistro = (p) => (NUM(p?.total) > 0 ? NUM(p.total) : NUM(p?.cantidad) * NUM(p?.precioReal));
+
+export function produccionDePersonas({ personas, produccion, mm, hastaISO = null, metrosBusint = 0, manoEstandarMetro = 0, diasMes = 0, diasPasados = 0 }) {
+  const lista = personas || [];
+  const reg = (produccion || []).filter((p) => p && String(p.fecha || "").slice(0, 7) === mm && (!hastaISO || String(p.fecha) <= hastaISO));
+  const ids = new Set(lista.map((x) => x.id));
+  const usaRegistros = reg.some((p) => ids.has(p.trabajadorId) && esSublimacion(p));
+  const estandar = NUM(manoEstandarMetro);
+  const sumaSueldoDia = lista.reduce((s, x) => s + NUM(x.sueldoDia), 0);
+  const restantes = Math.max(0, NUM(diasMes) - NUM(diasPasados));
+  return lista.map((per) => {
+    const mios = reg.filter((p) => p.trabajadorId === per.id);
+    const sub = mios.filter(esSublimacion);
+    const metrosBusintPersona = sumaSueldoDia > 0 ? (NUM(metrosBusint) * NUM(per.sueldoDia)) / sumaSueldoDia : NUM(metrosBusint) / (lista.length || 1);
+    const metros = usaRegistros
+      ? sub.reduce((s, p) => s + NUM(p.cantidad), 0)
+      : sumaSueldoDia > 0 ? (NUM(metrosBusint) * NUM(per.sueldoDia)) / sumaSueldoDia : NUM(metrosBusint) / (lista.length || 1);
+    const valorSublimacion = usaRegistros ? sub.reduce((s, p) => s + valorRegistro(p), 0) : metros * estandar;
+    const porProceso = new Map();
+    mios.filter((p) => !esSublimacion(p)).forEach((p) => {
+      const nombre = String(p.proceso || "(sin proceso)").trim();
+      const r = porProceso.get(nombre) || { proceso: nombre, registros: 0, cantidad: 0, valor: 0 };
+      r.registros += 1;
+      r.cantidad += NUM(p.cantidad);
+      r.valor += valorRegistro(p);
+      porProceso.set(nombre, r);
+    });
+    const otros = [...porProceso.values()].sort((a, b) => b.valor - a.valor).map((r) => ({ ...r, valor: Math.round(r.valor) }));
+    const otrosTotal = otros.reduce((s, r) => s + r.valor, 0);
+    const producido = Math.round(valorSublimacion) + otrosTotal;
+    const sueldoPeriodo = Math.round(NUM(per.sueldoDia) * NUM(diasPasados));
+    const sueldoMes = Math.round(NUM(per.sueldoDia) * NUM(diasMes));
+    const necesarios = estandar > 0 ? Math.max(0, sueldoMes - otrosTotal) / estandar : null;
+    const faltan = necesarios === null ? null : Math.max(0, necesarios - metros);
     return {
-      id, nombre, desc, disponible: true,
-      porDia, delMes, deberiaLlevar, llevados,
-      faltan: Math.max(0, delMes - llevados),
-      diferencia: llevados - deberiaLlevar,
-      cumpleRitmo: llevados >= deberiaLlevar,
-      avance: delMes > 0 ? Math.min(1, llevados / delMes) : 0,
-      porDiaRestante: dm - dp > 0 ? Math.max(0, delMes - llevados) / (dm - dp) : null,
+      id: per.id, nombre: per.nombre || "", sueldoDia: NUM(per.sueldoDia), sueldoPeriodo, sueldoMes,
+      fuenteSublimacion: usaRegistros ? "registros" : "busint",
+      sublimacion: { metros: Math.round(metros * 100) / 100, valor: Math.round(valorSublimacion) },
+      metrosBusint: Math.round(metrosBusintPersona * 100) / 100,
+      otros, otrosTotal, producido,
+      sinAprovechar: Math.max(0, sueldoPeriodo - producido), porEncima: Math.max(0, producido - sueldoPeriodo),
+      cumple: sueldoPeriodo > 0 && producido >= sueldoPeriodo,
+      metrosPorDiaEstandar: estandar > 0 ? NUM(per.sueldoDia) / estandar : null,
+      metrosNecesariosMes: necesarios === null ? null : Math.round(necesarios * 10) / 10,
+      faltanMetros: faltan === null ? null : Math.round(faltan * 10) / 10,
+      porDiaRestante: faltan !== null && restantes > 0 ? Math.round((faltan / restantes) * 10) / 10 : null,
+      ritmoActual: NUM(diasPasados) > 0 ? Math.round((metros / NUM(diasPasados)) * 10) / 10 : 0,
+      diasPasados: NUM(diasPasados), diasMes: NUM(diasMes),
     };
-  };
-  const ritmo = dp > 0 ? llevados / dp : 0;
-  return {
-    sueldoDia: sd, diasMes: dm, diasPasados: dp, ritmoActual: ritmo,
-    metas: [
-      crear("sueldo", "Cubrir su sueldo", "Lo producido a precio de cobro paga su sueldo, sin contar insumos.", NUM(precioCobro)),
-      crear("insumos", "Cubrir sueldo + insumos", "Además del sueldo, el cobro paga papel, tinta, luz, papel marrón y diseño.", NUM(margenInsumos)),
-      crear("estandar", "Al estándar del Excel", "Sus metros, a la mano de obra por metro del Excel de costos, valen su sueldo.", NUM(manoEstandarMetro)),
-    ],
-  };
+  });
 }

@@ -63,42 +63,74 @@ export function RepuestosDetalle({ rep, iva }) {
   );
 }
 
-// Meta de la persona de Sublimación: cuántos metros por día necesita para que su sueldo se pague, y cómo va el mes (metas en zona-calor-sublimacion.js → metaDeProceso).
-function TarjetaMeta({ ctx }) {
-  const m = ctx.meta;
-  const k = ctx.costo;
-  const nombres = ctx.personas.map((p) => (p.nombre || "").trim().split(/\s+/).slice(0, 2).join(" ")).filter(Boolean).join(" y ") || "la persona de Sublimación";
-  if (!(m.sueldoDia > 0)) return <div style={caja}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Meta de metros</div><div style={{ fontSize: 12.5, color: C.slate }}>Asigna a una persona con sueldo a Sublimación en Nómina para ver cuántos metros por día necesita.</div></div>;
-  const hoyM = m.ritmoActual;
+// Producción de cada persona del proceso (2026-12-01, a pedido de Fredy): todo lo que hizo en el mes, no solo la sublimación. La sublimación se valora a la mano de obra
+// estándar por metro (lo que vale su trabajo en Nómina) y se suma lo que la encargada le registró en otros procesos; contra su sueldo sale lo que quedó sin aprovechar.
+function FilaProduccion({ concepto, cantidad, valor, nota, fuerte }) {
   return (
-    <div style={caja}>
-      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Meta de {nombres}</div>
-      <div style={{ fontSize: 12, color: C.slate, marginBottom: 8 }}>Lleva <b style={{ color: C.ink }}>{fmt1(ctx.calculo.totales.metros)} m</b> en {m.diasPasados} día{m.diasPasados === 1 ? "" : "s"} de trabajo: <b style={{ color: C.ink }}>{fmt1(hoyM)} m por día</b>. Sueldo del día {fmt(m.sueldoDia)}.</div>
+    <tr style={{ borderTop: `1px solid ${C.border}`, fontWeight: fuerte ? 800 : 400 }}>
+      <td style={{ padding: "6px" }}>{concepto}{nota && <div style={{ fontSize: 11, color: C.slate, fontWeight: 400 }}>{nota}</div>}</td>
+      <td style={{ padding: "6px", textAlign: "right" }}>{cantidad}</td>
+      <td style={{ padding: "6px", textAlign: "right" }}>{valor}</td>
+    </tr>
+  );
+}
+
+function ProduccionDePersona({ p, ctx }) {
+  const R = ctx.reglas;
+  const nombre = (p.nombre || "").trim().split(/\s+/).slice(0, 2).join(" ") || "la persona";
+  const sub = p.sublimacion;
+  const notaSub = p.fuenteSublimacion === "registros" ? "metros registrados en Nómina" : "metros que regresaron en Busint (aún no se registran en Nómina)";
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Producción de {nombre}</div>
+      <div style={{ fontSize: 12, color: C.slate, marginBottom: 8 }}>
+        {p.diasPasados} de {p.diasMes} días de trabajo · sueldo del día <b style={{ color: C.ink }}>{fmt(p.sueldoDia)}</b> · lleva <b style={{ color: C.ink }}>{fmt1(p.ritmoActual)} m por día</b> de sublimación
+        {p.metrosPorDiaEstandar ? <> (la meta al estándar es <b style={{ color: C.ink }}>{fmt1(p.metrosPorDiaEstandar)} m por día</b>)</> : null}.
+      </div>
       <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 420 }}>
-          <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Meta", "m por día", "m del mes", "Debería llevar", "Estado"].map((h, i) => <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 360 }}>
+          <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Lo que hizo", "Cantidad", "Valor"].map((h, i) => <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
           <tbody>
-            {m.metas.map((x) => (
-              <tr key={x.id} style={{ borderTop: `1px solid ${C.border}` }} title={x.desc}>
-                <td style={{ padding: "6px" }}>{x.nombre}</td>
-                {x.disponible ? (
-                  <>
-                    <td style={{ padding: "6px", textAlign: "right", fontWeight: 700 }}>{fmt1(x.porDia)}</td>
-                    <td style={{ padding: "6px", textAlign: "right" }}>{Math.round(x.delMes).toLocaleString("es-CO")}</td>
-                    <td style={{ padding: "6px", textAlign: "right" }}>{fmt1(x.deberiaLlevar)} m</td>
-                    <td style={{ padding: "6px", textAlign: "right" }}>{x.cumpleRitmo ? <span style={pill(C.greenBg, C.green)}>Va bien</span> : <span style={pill(C.redBg, C.red)}>Faltan {fmt1(-x.diferencia)} m</span>}</td>
-                  </>
-                ) : <td colSpan={4} style={{ padding: "6px", textAlign: "right", color: C.slate }}>No se puede calcular (el cobro no cubre los costos por metro)</td>}
-              </tr>
+            <FilaProduccion concepto={`Sublimación (a ${fmt(R.manoObraMetro)} por metro)`} nota={notaSub} cantidad={`${fmt1(sub.metros)} m`} valor={fmt(sub.valor)} />
+            {p.otros.map((o) => (
+              <FilaProduccion key={o.proceso} concepto={o.proceso} nota={`${o.registros} registro${o.registros === 1 ? "" : "s"} en Nómina`} cantidad={fmt1(o.cantidad)} valor={fmt(o.valor)} />
             ))}
+            {p.otros.length === 0 && <FilaProduccion concepto={<span style={{ color: C.slate }}>Otros procesos</span>} nota="nada registrado este mes en Nómina" cantidad="—" valor="$0" />}
           </tbody>
+          <tfoot>
+            <FilaProduccion fuerte concepto="Total producido" cantidad="" valor={fmt(p.producido)} />
+            <FilaProduccion concepto="Sueldo del periodo" cantidad={`${p.diasPasados} días`} valor={fmt(p.sueldoPeriodo)} />
+          </tfoot>
         </table>
       </div>
-      <div style={{ marginTop: 10, padding: "9px 12px", background: k.capacidadNoUsada > 0 ? C.amberBg : C.greenBg, color: k.capacidadNoUsada > 0 ? C.amber : C.green, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
-        Sus {fmt1(ctx.calculo.totales.metros)} m, a {fmt(ctx.reglas.manoObraMetro)} de mano de obra por metro, valen <b>{fmt(k.manoEstandar)}</b> contra un sueldo de <b>{fmt(k.manoDeObra)}</b>:{" "}
-        {k.capacidadNoUsada > 0 ? <>quedó sin aprovechar <b>{fmt(k.capacidadNoUsada)}</b> de lo pagado.</> : <>produjo <b>{fmt(-k.capacidadNoUsada)}</b> por encima de su sueldo.</>}
+      {p.fuenteSublimacion === "registros" && p.metrosBusint - sub.metros > 0.5 && (
+        <div style={{ marginTop: 8, fontSize: 12, color: C.amber, fontWeight: 600 }}>Busint tiene {fmt1(p.metrosBusint)} m regresados y en Nómina hay {fmt1(sub.metros)} m registrados: faltan <b>{fmt1(p.metrosBusint - sub.metros)} m</b> por registrar.</div>
+      )}
+      <div style={{ marginTop: 10, padding: "9px 12px", background: p.cumple ? C.greenBg : C.amberBg, color: p.cumple ? C.green : C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
+        {p.sueldoPeriodo <= 0
+          ? "Esta persona no tiene sueldo en su ficha, no se puede comparar."
+          : p.cumple
+            ? <>Produjo <b>{fmt(p.porEncima)}</b> por encima de su sueldo.</>
+            : <>Quedó sin aprovechar <b>{fmt(p.sinAprovechar)}</b> de lo pagado: produjo {fmt(p.producido)} contra un sueldo de {fmt(p.sueldoPeriodo)}.</>}
       </div>
-      <div style={{ fontSize: 11.5, color: C.slate, marginTop: 6 }}>Pasa el cursor sobre cada meta para ver qué cubre. «Debería llevar» = metros por día × días de trabajo transcurridos.</div>
+      {p.faltanMetros !== null && p.sueldoMes > 0 && (
+        <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>
+          {p.faltanMetros > 0
+            ? <>Para cubrir su sueldo del mes con lo que ya produjo en otros procesos le faltan <b style={{ color: C.ink }}>{fmt1(p.faltanMetros)} m</b> de sublimación{p.porDiaRestante !== null ? <> (unos <b style={{ color: C.ink }}>{fmt1(p.porDiaRestante)} m por día</b> de los que quedan)</> : null}.</>
+            : <>Con lo producido ya cubre su sueldo del mes.</>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TarjetaProduccion({ ctx }) {
+  const lista = ctx.produccionPersonas || [];
+  if (!lista.length) return <div style={caja}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Producción de la persona de Sublimación</div><div style={{ fontSize: 12.5, color: C.slate }}>Asigna a una persona con sueldo a Sublimación en Nómina para ver lo que produjo contra su sueldo.</div></div>;
+  return (
+    <div style={caja}>
+      {lista.map((p) => <ProduccionDePersona key={p.id} p={p} ctx={ctx} />)}
+      <div style={{ fontSize: 11.5, color: C.slate }}>Cuenta todo lo que la encargada le registró en Registrar Producción este mes. La capacidad no usada es de la persona y no se le carga al lote.</div>
     </div>
   );
 }
@@ -170,7 +202,8 @@ export function PanelSublimacion({ ctx }) {
           <div style={{ background: ctx.calculo.cubre ? C.greenBg : C.redBg, borderRadius: 12, padding: "12px 14px", marginBottom: 14, fontSize: 13.5, color: C.ink }}>
             {k.faltaFactura
               ? <>Sublimación lleva <b>{fmt1(t.metros)} m</b> sublimados: producido <b>{fmt(t.producido)}</b> contra nómina <b>{fmt(t.sueldo)}</b>. Falta la factura del papel y la tinta para saber el costo real: súbela en <b>Facturas e insumos</b>.</>
-              : <>Cada metro sublimado costó <b>{fmt(k.costoPorMetro)}</b> (papel y tinta {fmt(k.insumosPorMetro)} + otros {fmt(k.otrosPorMetro)}{k.repuestos > 0 ? <> + repuestos {fmt(k.repuestosPorMetro)}</> : null} + mano de obra {fmt(k.manoPorMetro)}) y se cobra a <b>{fmt(R.precioCobro)}</b>. El mes queda en <b>{fmt(t.saldo)}</b>.</>}
+              : <>Cada metro sublimado costó <b>{fmt(k.costoEstandarPorMetro)}</b> (papel y tinta {fmt(k.insumosPorMetro)} + otros {fmt(k.otrosPorMetro)}{k.repuestos > 0 ? <> + repuestos {fmt(k.repuestosPorMetro)}</> : null} + mano de obra al estándar {fmt(R.manoObraMetro)}) y se cobra a <b>{fmt(R.precioCobro)}</b>.{" "}
+                {k.capacidadNoUsada > 0 ? <>De la nómina pagada ({fmt(k.manoDeObra)}) quedó sin aprovechar <b>{fmt(k.capacidadNoUsada)}</b>: eso es de la persona, no del lote. </> : null}El mes queda en <b>{fmt(t.saldo)}</b>.</>}
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, marginBottom: 16 }}>
@@ -215,16 +248,11 @@ export function PanelSublimacion({ ctx }) {
               <BarraCosto etiqueta="Estándar de la encargada" valor={R.estandarEncargadaMetro} color={C.amber} escala={escala} cobro={R.precioCobro} />
               <BarraCosto etiqueta="Real con mano de obra" valor={k.costoPorMetro} color={C.red} escala={escala} cobro={R.precioCobro} />
               <div style={{ fontSize: 11.5, color: C.slate }}>│ línea negra = {fmt(R.precioCobro)} que se cobra por metro</div>
-              {k.metrosEquilibrio && !k.faltaFactura && (
-                <div style={{ marginTop: 12, padding: "9px 12px", background: C.amberBg, color: C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
-                  Para cubrir papel, tinta, otros costos y nómina a {fmt(R.precioCobro)}/m harían falta unos <b>{k.metrosEquilibrio.toLocaleString("es-CO")} m al mes</b> (hoy {fmt1(t.metros)} m).
-                </div>
-              )}
             </div>
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16, marginBottom: 16 }}>
-            <TarjetaMeta ctx={ctx} />
+            <TarjetaProduccion ctx={ctx} />
             <TarjetaEstandar ctx={ctx} />
           </div>
 

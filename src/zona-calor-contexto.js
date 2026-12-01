@@ -4,14 +4,14 @@ import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
-import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, metaDeProceso, repuestosDelMes } from "./zona-calor-sublimacion";
+import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
 import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
 
 export const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
 
-export function useZonaCalor(trabajadores) {
+export function useZonaCalor(trabajadores, produccion = []) {
   const fx = useMemo(() => getFunctions(getApps()[0]), []);
   const hoy = hoyBogota();
   const [anio, setAnio] = useState(Number(hoy.slice(0, 4)));
@@ -106,14 +106,15 @@ export function useZonaCalor(trabajadores) {
   const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy, reglas.diasAlertaSinRegresar), [datos, hoy, reglas]);
   const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDia, mm, reglas]);
   const estandar = useMemo(() => costoEstandarMetro(reglas, precios), [reglas, precios]);
-  const meta = useMemo(() => metaDeProceso({
-    sueldoDia, diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo, metrosLlevados: calculo.dd.totales.metros,
-    precioCobro: reglas.precioCobro, margenInsumos: reglas.precioCobro - calculo.costo.insumosPorMetro - calculo.costo.otrosPorMetro - calculo.costo.repuestosPorMetro, manoEstandarMetro: reglas.manoObraMetro,
-  }), [sueldoDia, anio, mes, calculo, reglas]);
+  // Lo que produjo cada persona del proceso en el mes: sublimación al estándar de mano de obra + los otros procesos que Nómina le registró (Registrar Producción).
+  const produccionPersonas = useMemo(() => produccionDePersonas({
+    personas, produccion, mm, hastaISO, metrosBusint: calculo.dd.totales.metros, manoEstandarMetro: reglas.manoObraMetro,
+    diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo,
+  }), [personas, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, meta, repuestos,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, repuestos,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

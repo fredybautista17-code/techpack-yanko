@@ -92,7 +92,7 @@ describe("verificar salidas", () => {
 });
 
 // ─── Costo real y cuadre de insumos ───
-import { preciosDeInsumos, costoRealMes, cuadreInsumos, metaDeProceso, repuestosDelMes } from "./zona-calor-sublimacion";
+import { preciosDeInsumos, costoRealMes, cuadreInsumos, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
 const facturaESS = {
   id: "ESS_49049", fecha: "2026-10-29", proveedor: "GRUPO ESS", numeroFactura: "49049",
   lineas: [
@@ -209,40 +209,77 @@ describe("costo real con las reglas editables (otros costos y mano de obra está
   });
 });
 
-describe("meta de la persona de Sublimación", () => {
-  const base = { sueldoDia: 100000, diasMes: 20, diasPasados: 10, metrosLlevados: 200, precioCobro: 3500, margenInsumos: 613.5, manoEstandarMetro: 700 };
-  test("tres metas: sueldo, sueldo + insumos y estándar del Excel", () => {
-    const m = metaDeProceso(base);
-    const [sueldo, insumos, estandar] = m.metas;
-    expect(sueldo.porDia).toBeCloseTo(100000 / 3500, 4);
-    expect(sueldo.delMes).toBeCloseTo((100000 / 3500) * 20, 3);
-    expect(insumos.porDia).toBeCloseTo(100000 / 613.5, 3);
-    expect(estandar.porDia).toBeCloseTo(100000 / 700, 3);
-    expect(estandar.delMes).toBeCloseTo(2857.14, 1);
-    expect(m.ritmoActual).toBe(20);
+describe("producción de cada persona (sublimación a mano de obra estándar + otros procesos de Nómina)", () => {
+  const personas = [{ id: "v", nombre: "VICTOR MANUEL", sueldoDia: 100000 }];
+  const base = { personas, mm: "2026-11", hastaISO: null, metrosBusint: 400.5, manoEstandarMetro: 700, diasMes: 20, diasPasados: 20 };
+  test("sin registros usa los metros de Busint a la mano de obra estándar y los compara con el sueldo", () => {
+    const [p] = produccionDePersonas({ ...base, produccion: [] });
+    expect(p.fuenteSublimacion).toBe("busint");
+    expect(p.sublimacion).toEqual({ metros: 400.5, valor: 280350 });
+    expect(p.producido).toBe(280350);
+    expect(p.sueldoPeriodo).toBe(2000000);
+    expect(p.sinAprovechar).toBe(1719650);
+    expect(p.cumple).toBe(false);
+    expect(p.metrosPorDiaEstandar).toBeCloseTo(142.857, 2);
   });
-  test("ritmo: lo que debería llevar a hoy, lo que falta y si va bien", () => {
-    const [sueldo, , estandar] = metaDeProceso(base).metas;
-    expect(sueldo.deberiaLlevar).toBeCloseTo((100000 / 3500) * 10, 3);
-    expect(sueldo.cumpleRitmo).toBe(false);
-    expect(sueldo.diferencia).toBeCloseTo(200 - (100000 / 3500) * 10, 3);
-    expect(sueldo.faltan).toBeCloseTo((100000 / 3500) * 20 - 200, 3);
-    expect(sueldo.porDiaRestante).toBeCloseTo(((100000 / 3500) * 20 - 200) / 10, 3);
-    expect(estandar.cumpleRitmo).toBe(false);
-    expect(metaDeProceso({ ...base, metrosLlevados: 400 }).metas[0].cumpleRitmo).toBe(true);
+  test("suma los otros procesos registrados en Nómina por proceso y los descuenta de la meta de sublimación", () => {
+    const produccion = [
+      { trabajadorId: "v", fecha: "2026-11-27", proceso: "BAJADA DE VINILO", cantidad: 28, precioReal: 615, total: 17220 },
+      { trabajadorId: "v", fecha: "2026-11-10", proceso: "BAJADA DE VINILO", cantidad: 100, precioReal: 90, total: 9000 },
+      { trabajadorId: "v", fecha: "2026-10-30", proceso: "BAJADA DE VINILO", cantidad: 50, precioReal: 90, total: 4500 }, // otro mes
+      { trabajadorId: "otro", fecha: "2026-11-05", proceso: "TERMINACION", cantidad: 10, precioReal: 215, total: 2150 }, // otra persona
+    ];
+    const [p] = produccionDePersonas({ ...base, produccion });
+    expect(p.otros).toEqual([{ proceso: "BAJADA DE VINILO", registros: 2, cantidad: 128, valor: 26220 }]);
+    expect(p.otrosTotal).toBe(26220);
+    expect(p.producido).toBe(280350 + 26220);
+    expect(p.sinAprovechar).toBe(2000000 - 306570);
+    expect(p.metrosNecesariosMes).toBeCloseTo((2000000 - 26220) / 700, 1);
+    expect(p.faltanMetros).toBeCloseTo((2000000 - 26220) / 700 - 400.5, 1);
   });
-  test("si el cobro no cubre los costos por metro, esa meta no se puede calcular", () => {
-    expect(metaDeProceso({ ...base, margenInsumos: -50 }).metas[1].disponible).toBe(false);
-    expect(metaDeProceso({ ...base, manoEstandarMetro: 0 }).metas[2].disponible).toBe(false);
+  test("con registros de sublimación en Nómina se usan esos y no los de Busint", () => {
+    const produccion = [
+      { trabajadorId: "v", fecha: "2026-11-03", proceso: "SUBLIMACIÓN", cantidad: 15, precioReal: 700, total: 10500 },
+      { trabajadorId: "v", fecha: "2026-11-04", proceso: "SUBLIMACION", cantidad: 20, precioReal: 700, total: 14000 },
+    ];
+    const [p] = produccionDePersonas({ ...base, produccion });
+    expect(p.fuenteSublimacion).toBe("registros");
+    expect(p.sublimacion).toEqual({ metros: 35, valor: 24500 });
+    expect(p.metrosBusint).toBe(400.5);
+    expect(p.otros).toEqual([]);
   });
-  test("sin sueldo ninguna meta está disponible", () => {
-    expect(metaDeProceso({ ...base, sueldoDia: 0 }).metas.every((x) => !x.disponible)).toBe(true);
+  test("cumple cuando lo producido alcanza el sueldo del periodo y marca lo que queda por encima", () => {
+    const [p] = produccionDePersonas({ ...base, metrosBusint: 3000, produccion: [] });
+    expect(p.cumple).toBe(true);
+    expect(p.sinAprovechar).toBe(0);
+    expect(p.porEncima).toBe(100000);
+    expect(p.faltanMetros).toBe(0);
   });
-  test("mes terminado: no quedan días y el avance no pasa de 100 %", () => {
-    const m = metaDeProceso({ ...base, diasPasados: 20, metrosLlevados: 900 }).metas[0];
-    expect(m.porDiaRestante).toBeNull();
-    expect(m.avance).toBe(1);
-    expect(m.faltan).toBe(0);
+  test("a mitad de mes: sueldo hasta hoy, metros que faltan y por día restante", () => {
+    const [p] = produccionDePersonas({ ...base, diasPasados: 10, metrosBusint: 200, produccion: [] });
+    expect(p.sueldoPeriodo).toBe(1000000);
+    expect(p.sueldoMes).toBe(2000000);
+    expect(p.ritmoActual).toBe(20);
+    expect(p.faltanMetros).toBeCloseTo(2000000 / 700 - 200, 1);
+    expect(p.porDiaRestante).toBeCloseTo((2000000 / 700 - 200) / 10, 1);
+  });
+  test("la fecha tope deja fuera los registros posteriores", () => {
+    const produccion = [{ trabajadorId: "v", fecha: "2026-11-27", proceso: "BAJADA DE VINILO", cantidad: 28, precioReal: 615, total: 17220 }];
+    const [p] = produccionDePersonas({ ...base, hastaISO: "2026-11-20", produccion });
+    expect(p.otros).toEqual([]);
+  });
+  test("sin mano de obra estándar no hay meta de metros; sin personas no hay filas", () => {
+    expect(produccionDePersonas({ ...base, manoEstandarMetro: 0, produccion: [] })[0].faltanMetros).toBeNull();
+    expect(produccionDePersonas({ ...base, personas: [], produccion: [] })).toEqual([]);
+  });
+  test("valora un registro sin total con cantidad × precio real", () => {
+    const [p] = produccionDePersonas({ ...base, produccion: [{ trabajadorId: "v", fecha: "2026-11-02", proceso: "CORDON", cantidad: 10, precioReal: 100 }] });
+    expect(p.otrosTotal).toBe(1000);
+  });
+  test("dos personas: los metros de Busint se reparten según su sueldo del día", () => {
+    const ps = [{ id: "a", nombre: "A", sueldoDia: 100000 }, { id: "b", nombre: "B", sueldoDia: 50000 }];
+    const r = produccionDePersonas({ ...base, personas: ps, metrosBusint: 300, produccion: [] });
+    expect(r.map((x) => x.sublimacion.metros)).toEqual([200, 100]);
   });
 });
 
