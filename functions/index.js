@@ -18481,6 +18481,36 @@ exports.getEntradasSublimacionRollo = onCallAuth(
   }
 );
 
+// (2026-12-01, a pedido de Fredy) Piezas de la Sublimación PIEZA A PIEZA por lote (proceso «SUBLIMACION» de la planta 1018 en Busint): alimentan la pantalla
+// «Sublimación pieza a pieza» de Zona Calor (lo que regresó, lo que cobra Busint y lo que falta registrar como CALANDRAR en Nómina). Solo lectura. Misma regla de
+// plantas propias que la auditoría y el tope de Registrar Producción.
+exports.getPiezasSublimacionBusint = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async () => {
+    const sub = require("./sublimacion-busint");
+    let filasRef, cabecera;
+    try {
+      [filasRef, cabecera] = await Promise.all([
+        consultarTablaBusintBDCompleta("bmp - entrada plantaproc ref"),
+        consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
+      ]);
+    } catch (err) {
+      throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
+    }
+    const fechasEntrada = new Map();
+    const codplantaPorEntrada = new Map();
+    (cabecera || []).forEach((f) => {
+      const num = f?.Entrada;
+      if (num === undefined || num === null) return;
+      const fecha = fechaISODesdeCampoBusintBD(mejorFechaCabeceraBusintBD(f));
+      if (fecha) fechasEntrada.set(String(num), fecha);
+      if (f?.Codplanta !== undefined && f?.Codplanta !== null) codplantaPorEntrada.set(String(num), Number(f.Codplanta));
+    });
+    const lotes = sub.piezasSublimacionPorLote({ filasRef: filasRef || [], fechasEntrada, codplantaPorEntrada, plantasPropias: CODPLANTAS_PROPIAS });
+    return { generado: new Date().toISOString(), lotes };
+  }
+);
+
 // (2026-11-30, a pedido de Fredy) INVENTARIO INICIAL de papel y tinta de Zona Calor: el conteo físico con el que arranca el cuadre mensual de insumos
 // (primero: 1 de diciembre de 2026). El conteo se toma al empezar el día: lo comprado y lo gastado de esa fecha en adelante se suma/resta a esa cifra.
 // Se guarda en «zona_calor_inicios_insumos» (id = fecha) solo por esta función; misma gente que puede traer gastos de planta (admin, costosPlanta o Centro de Costo).

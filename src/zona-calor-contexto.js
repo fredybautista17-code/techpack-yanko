@@ -2,12 +2,13 @@
 // (zona-calor-centro.jsx) y se lo pasa a cada pantalla, para que cambiar de menú no vuelva a consultar Busint ni pierda el mes elegido.
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
-import { getFunctions } from "firebase/functions";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { personasDeProceso, sueldoDiaDe, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
-import { esProcesoRollo, saldosEntradasRollo } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, saldosEntradasRollo } from "./zona-calor-rollo";
+import { piezasDelMes } from "./zona-calor-piezas";
 import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
 
 export const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
@@ -25,6 +26,9 @@ export function useZonaCalor(trabajadores, produccion = []) {
   const [reglasHist, setReglasHist] = useState([]); // reglas y precios guardados, cada cambio con su mes de vigencia (vacío = valores iniciales)
   const [repuestosBusint, setRepuestosBusint] = useState(null); // respuesta de getRepuestosZonaCalor (concepto REPCA); null = no se pudo leer
   const [repuestosError, setRepuestosError] = useState("");
+  const [piezasBusint, setPiezasBusint] = useState(null); // respuesta de getPiezasSublimacionBusint (piezas «SUBLIMACION» por lote); null = aún no se lee
+  const [cargandoPiezas, setCargandoPiezas] = useState(false);
+  const [piezasError, setPiezasError] = useState("");
   const [guardadosCargados, setGuardadosCargados] = useState(false); // ya se leyó lo guardado en Firestore (por Busint o por separado)
 
   useEffect(() => {
@@ -41,6 +45,19 @@ export function useZonaCalor(trabajadores, produccion = []) {
       setError(e?.message || "No se pudo consultar Busint.");
     } finally {
       setCargando(false);
+    }
+  }, [fx]);
+
+  // Piezas de la sublimación pieza a pieza por lote (solo lectura de Busint). Se piden al abrir esa pantalla o con su botón.
+  const cargarPiezas = useCallback(async () => {
+    setCargandoPiezas(true); setPiezasError("");
+    try {
+      const r = await httpsCallable(fx, "getPiezasSublimacionBusint")({});
+      setPiezasBusint(r.data || { lotes: [] });
+    } catch (e) {
+      setPiezasError(e?.message || "No se pudieron leer las piezas de Busint.");
+    } finally {
+      setCargandoPiezas(false);
     }
   }, [fx]);
 
@@ -115,7 +132,7 @@ export function useZonaCalor(trabajadores, produccion = []) {
     const extras = [];
     const vistos = new Set();
     (produccion || []).forEach((p) => {
-      if (!p || !esProcesoRollo(p.proceso) || String(p.fecha || "").slice(0, 7) !== mm || (hastaISO && String(p.fecha) > hastaISO)) return;
+      if (!p || !(esProcesoRollo(p.proceso) || esProcesoCalandrar(p.proceso)) || String(p.fecha || "").slice(0, 7) !== mm || (hastaISO && String(p.fecha) > hastaISO)) return;
       if (ya.has(p.trabajadorId) || vistos.has(p.trabajadorId)) return;
       vistos.add(p.trabajadorId);
       const t = (trabajadores || []).find((x) => x.id === p.trabajadorId);
@@ -127,12 +144,14 @@ export function useZonaCalor(trabajadores, produccion = []) {
     personas: personasConExtras, produccion, mm, hastaISO, metrosBusint: calculo.dd.totales.metros, manoEstandarMetro: reglas.manoObraMetro,
     diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo,
   }), [personasConExtras, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
+  // Piezas de Busint (pieza a pieza) del mes frente a lo registrado en Nómina como CALANDRAR; `leidas` = ya vinieron de Busint.
+  const piezas = useMemo(() => ({ ...piezasDelMes({ lotes: piezasBusint?.lotes || [], produccion, mm, hastaISO }), leidas: !!piezasBusint }), [piezasBusint, produccion, mm, hastaISO]);
   // Entradas de Busint (rollo a rollo) del mes frente a lo que Nómina tiene registrado por entrada; `leidas` = ya vinieron de Busint (la caché vieja no las trae).
   const entradasRollo = useMemo(() => ({ ...saldosEntradasRollo({ entradas: datos?.entradas || [], produccion, mm }), leidas: Array.isArray(datos?.entradas) }), [datos, produccion, mm]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, piezasBusint, cargandoPiezas, piezasError, cargarPiezas,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

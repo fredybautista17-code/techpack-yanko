@@ -7,6 +7,7 @@ import { httpsCallable } from "firebase/functions";
 import FacturasInsumos from "./facturas-insumos";
 import { useZonaCalor } from "./zona-calor-contexto";
 import { PanelSublimacion, PanelVerificacion, AvisosZona, BotonBusint } from "./zona-calor-sublimacion-pantalla";
+import { PanelPiezas, BotonPiezas } from "./zona-calor-piezas-pantalla";
 import { CAMPOS_REGLAS, GRUPOS_REGLAS, validarFormulario, historialConCambios, cambiosEntre, formatoRegla } from "./zona-calor-reglas";
 import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaMes, MESES, caja, fmtFecha } from "./zona-calor-ui";
 
@@ -14,7 +15,7 @@ const GRUPOS = [
   { titulo: "Centros de costo", items: [
     { id: "resumen", icono: "📊", nombre: "Toda la Zona Calor", sub: "Los centros de costo juntos. Cada uno con su nómina asignada en Nómina." },
     { id: "sub", icono: "🔥", nombre: "Sublimación", tag: "rollo a rollo", sub: "Lo que produjimos, lo que costó y cómo quedó el mes." },
-    { id: "pieza", icono: "🧩", nombre: "Sublimación", tag: "pieza a pieza", pronto: true },
+    { id: "pieza", icono: "🧩", nombre: "Sublimación", tag: "pieza a pieza", sub: "Las piezas que regresaron por lote, lo que cobra Busint y lo que la encargada registró en Nómina como CALANDRAR." },
     { id: "dtf", icono: "🏷️", nombre: "DTF", tag: "pronto", pronto: true },
     { id: "vinilo", icono: "📥", nombre: "Bajada de vinilo", tag: "pronto", pronto: true },
   ] },
@@ -48,7 +49,16 @@ function PanelResumen({ ctx }) {
                 </>
               ) : <td colSpan={4} style={{ padding: "9px 10px", textAlign: "center", color: C.slate }}>Trae los datos de Busint para ver este mes</td>}
             </tr>
-            {[["🧩 Sublimación · pieza a pieza"], ["🏷️ DTF"], ["📥 Bajada de vinilo"]].map(([n]) => (
+            <tr style={{ borderTop: `1px solid ${C.border}` }}>
+              <td style={{ padding: "9px 10px" }}>🧩 Sublimación · pieza a pieza</td>
+              {ctx.piezas.leidas ? (
+                <>
+                  <td colSpan={3} style={{ padding: "9px 10px", textAlign: "center", color: C.slate }}>{fmt1(ctx.piezas.totales.piezas)} piezas · cobro {fmt(ctx.piezas.totales.valorBusint)} · Nómina {fmt(ctx.piezas.totales.valorNomina)}</td>
+                  <td style={{ padding: "9px 10px", textAlign: "right" }}>{ctx.piezas.totales.faltan > 0 ? <span style={pill(C.amberBg, C.amber)}>Faltan {fmt1(ctx.piezas.totales.faltan)} pzs</span> : <span style={pill(C.greenBg, C.green)}>Al día</span>}</td>
+                </>
+              ) : <td colSpan={4} style={{ padding: "9px 10px", textAlign: "center", color: C.slate }}>Abre «Sublimación · pieza a pieza» para traer las piezas de Busint</td>}
+            </tr>
+            {[["🏷️ DTF"], ["📥 Bajada de vinilo"]].map(([n]) => (
               <tr key={n} style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "9px 10px" }}>{n}</td><td colSpan={3} style={{ padding: "9px 10px", textAlign: "center", color: C.slate }}>por armar</td><td style={{ padding: "9px 10px", textAlign: "right" }}><span style={pill(C.amberBg, C.amber)}>Pronto</span></td></tr>
             ))}
           </tbody>
@@ -387,7 +397,7 @@ export default function ZonaCalorCentro({ trabajadores, produccion = [], puedeEd
   const ctx = useZonaCalor(trabajadores, produccion);
   const [vista, setVista] = useState("sub");
   const actual = TODOS.find((x) => x.id === vista) || TODOS[1];
-  const usaMes = ["resumen", "sub", "fact"].includes(vista);
+  const usaMes = ["resumen", "sub", "pieza", "fact"].includes(vista);
   const usaBusint = ["resumen", "sub", "ver", "fact"].includes(vista);
 
   return (
@@ -429,11 +439,13 @@ export default function ZonaCalorCentro({ trabajadores, produccion = [], puedeEd
               <button style={btnClaro(false)} onClick={() => ctx.cambiarMes(1)} aria-label="Mes siguiente">›</button>
             </>}
             {usaBusint && <BotonBusint ctx={ctx} />}
+            {vista === "pieza" && <BotonPiezas ctx={ctx} />}
           </div>
         </div>
 
         {vista === "resumen" && <PanelResumen ctx={ctx} />}
         {vista === "sub" && <PanelSublimacion ctx={ctx} />}
+        {vista === "pieza" && <PanelPiezas ctx={ctx} />}
         {vista === "ver" && <PanelVerificacion ctx={ctx} />}
         {vista === "fact" && (
           <>

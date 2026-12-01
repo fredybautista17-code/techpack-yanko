@@ -121,7 +121,7 @@ function ProduccionDePersona({ p, ctx }) {
   );
 }
 
-function TarjetaProduccion({ ctx }) {
+export function TarjetaProduccion({ ctx }) {
   const lista = ctx.produccionPersonas || [];
   if (!lista.length) return <div style={caja}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Producción de la persona de Sublimación</div><div style={{ fontSize: 12.5, color: C.slate }}>Asigna a una persona con sueldo a Sublimación en Nómina para ver lo que produjo contra su sueldo.</div></div>;
   return (

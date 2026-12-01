@@ -245,4 +245,36 @@ function auditoriaRollo({ entradas, produccion, mes }) {
   return discrepancias;
 }
 
-module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION, PROCESO_ROLLO, esProcesoRollo, PROCESO_CALANDRAR, PROCESO_BUSINT_PIEZAS, esProcesoCalandrar, conAliasCalandrar, entradasParaRegistro, auditoriaRollo };
+// (2026-12-01, a pedido de Fredy) Piezas de la sublimación PIEZA A PIEZA por LOTE: de las filas de «bmp - entrada plantaproc ref» (Proceso «SUBLIMACION», plantas
+// propias) suma las piezas (Total) y el valor que Busint les cobra al lote (Total × Costo) de cada lote. La pantalla «Sublimación pieza a pieza» de Zona Calor y
+// el tope de CALANDRAR en Registrar Producción usan estos mismos números. `fechasEntrada` y `codplantaPorEntrada` salen de la cabecera «bmp - entrada plantaproc».
+// El mes de un lote es el de su última entrada. Función PURA (con pruebas).
+function piezasSublimacionPorLote({ filasRef, fechasEntrada, codplantaPorEntrada, plantasPropias, desde = "2026-01-01" }) {
+  const porLote = new Map();
+  (filasRef || []).forEach((f) => {
+    if (!f || normalizaProceso(f.Proceso) !== PROCESO_BUSINT_PIEZAS) return;
+    const lote = String(f.NumLote ?? "").trim().replace(/\.0+$/, "");
+    const num = f.Entrada;
+    if (!lote || lote === "0" || num === undefined || num === null || num === "") return;
+    const k = String(num);
+    if (plantasPropias && !plantasPropias.has(codplantaPorEntrada.get(k))) return;
+    const fecha = fechasEntrada.get(k);
+    if (!fecha || fecha < desde) return;
+    const total = NUM(f.Total);
+    if (!(total > 0)) return;
+    const r = porLote.get(lote) || { numLote: lote, ref: "", primera: fecha, fecha, piezas: 0, valor: 0, entradas: new Set() };
+    r.piezas += total;
+    r.valor += total * NUM(f.Costo);
+    r.entradas.add(k);
+    if (fecha < r.primera) r.primera = fecha;
+    if (fecha > r.fecha) r.fecha = fecha;
+    const ref = String(f.Ref ?? f.Referencia ?? "").trim();
+    if (ref && !r.ref) r.ref = ref;
+    porLote.set(lote, r);
+  });
+  return [...porLote.values()]
+    .map((r) => ({ numLote: r.numLote, ref: r.ref, primera: r.primera, fecha: r.fecha, piezas: redondear2(r.piezas), valor: Math.round(r.valor), cobro: r.piezas > 0 ? redondear2(r.valor / r.piezas) : 0, entradas: r.entradas.size }))
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.numLote) - Number(a.numLote));
+}
+
+module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION, PROCESO_ROLLO, esProcesoRollo, PROCESO_CALANDRAR, PROCESO_BUSINT_PIEZAS, esProcesoCalandrar, conAliasCalandrar, piezasSublimacionPorLote, entradasParaRegistro, auditoriaRollo };
