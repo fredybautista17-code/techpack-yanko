@@ -15356,6 +15356,9 @@ function BusintCatalogoTestView() {
   const [validacionPC, setValidacionPC] = useState(null);
   const [cargandoDiagSub, setCargandoDiagSub] = useState(false);
   const [diagSub, setDiagSub] = useState(null);
+  const [cargandoDiagLote, setCargandoDiagLote] = useState(false);
+  const [diagLote, setDiagLote] = useState(null);
+  const [diagLoteCopiado, setDiagLoteCopiado] = useState(false);
   const [diagSubCopiado, setDiagSubCopiado] = useState(false);
   const [cargandoDiagTns, setCargandoDiagTns] = useState(false);
   const [diagTns, setDiagTns] = useState(null);
@@ -15941,6 +15944,30 @@ function BusintCatalogoTestView() {
       setError(err?.message || "No se pudo correr el diagnóstico de Sublimación.");
     } finally {
       setCargandoDiagSub(false);
+    }
+  }
+  // (2026-12-01) Solo lectura: ¿las salidas a la planta 1018 traen el lote / la orden? (para causar el costo de Sublimación a cada lote).
+  async function verDiagnosticoLoteSublimacion() {
+    setCargandoDiagLote(true);
+    setError("");
+    setDiagLote(null);
+    setDiagLoteCopiado(false);
+    try {
+      const llamar = httpsCallable(functionsClient, "getDiagnosticoLoteSublimacionBusint");
+      const resp = await llamar();
+      setDiagLote(resp.data);
+    } catch (err) {
+      setError(err?.message || "No se pudo correr el diagnóstico de lote.");
+    } finally {
+      setCargandoDiagLote(false);
+    }
+  }
+  async function copiarDiagnosticoLote() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(diagLote, null, 2));
+      setDiagLoteCopiado(true);
+    } catch (e) {
+      setError("No se pudo copiar; selecciona el texto de abajo y cópialo a mano.");
     }
   }
   // (2026-11-29) Prueba de solo lectura contra TNS: el reporte «Compras detalladas» con la factura de insumos de ESS.
@@ -17322,6 +17349,27 @@ function BusintCatalogoTestView() {
           )}
           <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 420, border: `1px solid ${T.border}` }}>
             {JSON.stringify(diagSub, null, 2)}
+          </pre>
+        </div>
+      )}
+      <div style={{ marginBottom: 16, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <Btn variant="secondary" onClick={verDiagnosticoLoteSublimacion} disabled={cargandoDiagLote}>{cargandoDiagLote ? "Leyendo Busint..." : "🔎 ¿Las salidas de Sublimación traen el lote?"}</Btn>
+        {diagLote && <Btn variant="secondary" onClick={copiarDiagnosticoLote}>{diagLoteCopiado ? "✔ Copiado" : "📋 Copiar resultado"}</Btn>}
+        <span style={{ fontSize: 12, color: T.slate }}>Solo lectura: mira las salidas a la planta 1018 y dice si traen lote, orden o referencia para causar el costo a cada lote. Copia el resultado y pégalo en el chat.</span>
+      </div>
+      {diagLote && (
+        <div style={{ padding: 16, background: T.canvas, borderRadius: 10, border: `1px solid ${T.border}`, marginBottom: 16 }}>
+          <div style={{ display: "flex", gap: 16, marginBottom: 12, fontSize: 13, color: T.slate, flexWrap: "wrap" }}>
+            <span>salidas de la planta 1018 este año: <strong style={{ color: T.ink }}>{diagLote.salidasDeLaPlantaDesde}</strong></span>
+            <span>¿traen lote u orden?: <strong style={{ color: diagLote.traeLote ? T.jade : T.amber }}>{diagLote.traeLote ? "Sí, hay columnas posibles" : "No se encontró"}</strong></span>
+          </div>
+          {(diagLote.avisos || []).length > 0 && (
+            <div style={{ padding: "8px 12px", background: T.amberBg, color: T.amber, borderRadius: 8, fontSize: 12, fontWeight: 600, marginBottom: 12 }}>
+              ⚠ {(diagLote.avisos || []).join(" · ")}
+            </div>
+          )}
+          <pre style={{ background: T.white, borderRadius: 10, padding: 12, fontSize: 12, overflowX: "auto", maxHeight: 420, border: `1px solid ${T.border}` }}>
+            {JSON.stringify(diagLote, null, 2)}
           </pre>
         </div>
       )}

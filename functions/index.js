@@ -18588,3 +18588,43 @@ exports.getRepuestosZonaCalor = onCallAuth(
     return { consultadoEn: new Date().toISOString(), encontrado: true, concepto: CONCEPTO, campoEmision, facturas: lista, sinFecha, sinValor, diagnostico };
   }
 );
+
+// (2026-12-01, a pedido de Fredy) DIAGNÓSTICO de SOLO LECTURA: ¿las salidas de tela a la planta 1018 (Sublimación) traen el lote, la orden o la referencia?
+// Sirve para decidir cómo causar el costo de Sublimación a cada lote. Lee las 4 tablas de plantaproc ya conocidas + los nombres de componentes y busca columnas
+// candidatas (lote, orden, referencia, cliente...). Además lista las tablas de Busint que parecen de lotes/órdenes para enlazar después. No guarda nada. Solo administradores.
+exports.getDiagnosticoLoteSublimacionBusint = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async (request) => {
+    const snapUser = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+    if (snapUser.empty || !snapUser.docs[0].data().isAdmin) throw new HttpsError("permission-denied", "Solo los administradores pueden correr este diagnóstico.");
+    const dl = require("./sublimacion-lote-diagnostico");
+    const advertencias = [];
+    const seguro = async (nombre, fn) => {
+      try { return await fn(); } catch (err) { advertencias.push(`${nombre}: ${String(err?.message || err).slice(0, 160)}`); return null; }
+    };
+    const T = { cabE: "bmp - entrada plantaproc", cabS: "bmp - salida plantaproc", detS: "bmp - salida plantaproc comp" };
+    const [cabE, cabS, detS, comps, tablas] = await Promise.all([
+      seguro(`leer "${T.cabE}"`, () => consultarTablaBusintBDCompleta(T.cabE)),
+      seguro(`leer "${T.cabS}"`, () => consultarTablaBusintBDCompleta(T.cabS)),
+      seguro(`leer "${T.detS}"`, () => consultarTablaBusintBDCompleta(T.detS)),
+      seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod")),
+      seguro("lista de tablas", async () => {
+        const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
+        const swagger = await resp.json();
+        return swagger.paths["/api/Query"].post.parameters.find((p) => p.name === "tableName").schema.enum;
+      }),
+    ]);
+    const nombresComp = new Map();
+    (comps || []).forEach((c) => {
+      const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
+      if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+    });
+    const r = dl.analizarLoteEnSalidas({ cabSalidas: cabS || [], detSalidas: detS || [], cabEntradas: cabE || [], nombresComp });
+    return {
+      generado: new Date().toISOString(),
+      ...r,
+      tablasDeLotesYOrdenes: (tablas || []).filter((t) => /lote|orden.*prod|ordenes? de prod|pedido|referencia|op\b/i.test(t)).slice(0, 40),
+      avisos: [...advertencias, ...r.avisos],
+    };
+  }
+);
