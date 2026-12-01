@@ -18,6 +18,15 @@ export const CONCEPTOS = [
   { key: "vac", label: "Vacaciones", cuenta: "510539.01", grupo: "provision" },
   { key: "bon", label: "Bonificaciones", cuenta: "510548.01", grupo: "devengado" },
 ];
+// Checklist de la pantalla (2026-12-01, a pedido de Fredy): los ítems que de verdad lleva TNS en la nómina fiscal, en este orden.
+// «Ausencias» = incapacidades (cuenta 510506.06). Prima, auxilio y bonificaciones no entran al checklist.
+export const ITEMS_CHECKLIST = [
+  { key: "sal", label: "Sueldo" },
+  { key: "vac", label: "Vacaciones" },
+  { key: "ces", label: "Cesantías" },
+  { key: "int", label: "Intereses" },
+  { key: "inc", label: "Ausencias" },
+];
 export const APORTES = [
   { key: "pen", label: "Pensión empleador", cuenta: "510570.01", campo: "pensionEmpleador" },
   { key: "arl", label: "ARL", cuenta: "510568.01", campo: "arlEmpleador" },
@@ -154,19 +163,29 @@ export function construirComparacion({ cuentas, cuentasNeto = null, empresa, mes
   return { filas: filasCalc, totalesAportes, nCuentas: (cuentas || []).length, netoDisponible, nLiquidaciones };
 }
 
+// Estado de un ítem para un trabajador: "ok" (dentro de la tolerancia), "mal" (se aleja más que la tolerancia),
+// "na" (no hay valor en ninguno de los dos lados) o "sin" (el trabajador no está en uno de los dos sistemas).
+export function estadoItem(fila, key, tol = 200) {
+  if (fila.soloTns || fila.soloAtlas || !fila.difs || !fila.difs[key]) return "sin";
+  const x = fila.difs[key];
+  if (Math.abs(x.d) > tol) return "mal";
+  if (x.a === 0 && x.t === 0) return "na";
+  return "ok";
+}
+
 // Ausencias del trabajador en el mes, ya medidas: [{ motivo, desde, hasta, dias }]
 // Devuelve { estado, causas: [{ codigo, nivel, texto }], conceptos: [keys con diferencia] }
 //  estado: "cuadra" | "revisar" | "soloTns" | "soloAtlas"
-export function diagnosticar(fila, ausenciasDelMes = [], tol = 200) {
+export function diagnosticar(fila, ausenciasDelMes = [], tol = 200, items = null) {
   if (fila.soloTns) {
-    return { estado: "soloTns", conceptos: [], causas: [{ codigo: "solo_tns", nivel: "alto", texto: "Está en TNS pero ATLAS no tiene liquidación suya en el mes: revisa que sus quincenas estén confirmadas y que su cédula o Código TNS coincida." }] };
+    return { estado: "soloTns", conceptos: [], items: {}, causas: [{ codigo: "solo_tns", nivel: "alto", texto: "Está en TNS pero ATLAS no tiene liquidación suya en el mes: revisa que sus quincenas estén confirmadas y que su cédula o Código TNS coincida." }] };
   }
   if (fila.soloAtlas) {
-    return { estado: "soloAtlas", conceptos: [], causas: [{ codigo: "solo_atlas", nivel: "alto", texto: "Está liquidado en ATLAS pero no tiene movimientos en TNS: revisa su cédula o Código TNS y que TNS ya haya contabilizado la nómina." }] };
+    return { estado: "soloAtlas", conceptos: [], items: {}, causas: [{ codigo: "solo_atlas", nivel: "alto", texto: "Está liquidado en ATLAS pero no tiene movimientos en TNS: revisa su cédula o Código TNS y que TNS ya haya contabilizado la nómina." }] };
   }
   const dif = (k) => fila.difs[k].d;
   const grande = (k) => Math.abs(dif(k)) > tol;
-  const conceptos = CONCEPTOS.filter((c) => grande(c.key)).map((c) => c.key);
+  const conceptos = CONCEPTOS.filter((c) => (!items || items.includes(c.key)) && grande(c.key)).map((c) => c.key);
   const causas = [];
   const aus = ausenciasDelMes || [];
   const texto = (lista) => lista.map((a) => `${a.motivo} (${a.dias} ${a.dias === 1 ? "día" : "días"})`).join(", ");
@@ -212,14 +231,16 @@ export function diagnosticar(fila, ausenciasDelMes = [], tol = 200) {
   if (conceptos.length && !causas.length) {
     causas.push({ codigo: "sin_explicacion", nivel: "alto", texto: "Sin explicación aparente: revisa a mano este trabajador." });
   }
-  return { estado: conceptos.length ? "revisar" : "cuadra", conceptos, causas };
+  const estadosItem = {};
+  CONCEPTOS.forEach((c) => { estadosItem[c.key] = estadoItem(fila, c.key, tol); });
+  return { estado: conceptos.length ? "revisar" : "cuadra", conceptos, causas, items: estadosItem };
 }
 
 // Resumen del mes: contadores por estado, totales por concepto y neto.
-export function resumir(comparacion, ausenciasPorTrabajador = new Map(), tol = 200) {
-  const filas = comparacion.filas.map((f) => ({ ...f, diag: diagnosticar(f, ausenciasPorTrabajador.get(f.trabajadorId) || [], tol) }));
+export function resumir(comparacion, ausenciasPorTrabajador = new Map(), tol = 200, items = null) {
+  const filas = comparacion.filas.map((f) => ({ ...f, diag: diagnosticar(f, ausenciasPorTrabajador.get(f.trabajadorId) || [], tol, items) }));
   const cuenta = (e) => filas.filter((f) => f.diag.estado === e).length;
-  const porConcepto = CONCEPTOS.map((c) => {
+  const porConcepto = CONCEPTOS.filter((c) => !items || items.includes(c.key)).map((c) => {
     const atlas = filas.reduce((s, f) => s + (f.difs[c.key]?.a || 0), 0);
     const tns = filas.reduce((s, f) => s + (f.difs[c.key]?.t || 0), 0);
     return { ...c, atlas, tns, dif: atlas - tns, nRevisar: filas.filter((f) => f.diag.conceptos.includes(c.key)).length };
@@ -233,6 +254,11 @@ export function resumir(comparacion, ausenciasPorTrabajador = new Map(), tol = 2
     filas,
     cuadran: cuenta("cuadra"), revisar: cuenta("revisar"), soloTns: cuenta("soloTns"), soloAtlas: cuenta("soloAtlas"),
     total: filas.length,
+    checklist: (items ? ITEMS_CHECKLIST.filter((i) => items.includes(i.key)) : ITEMS_CHECKLIST).map((i) => {
+      const est = filas.map((f) => f.diag.items?.[i.key] || "sin");
+      const n = (e) => est.filter((x) => x === e).length;
+      return { ...i, ok: n("ok"), mal: n("mal"), na: n("na"), sin: n("sin"), total: est.length };
+    }),
     porConcepto, totalAtlas, totalTns, difTotal: totalAtlas - totalTns,
     netoAtlas: Math.round(netoAtlas), netoTns: netoTns === null ? null : Math.round(netoTns), nNeto,
     aportes: comparacion.totalesAportes,

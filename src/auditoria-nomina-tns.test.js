@@ -1,4 +1,4 @@
-import { construirComparacion, diagnosticar, resumir, mesesEntre, numTNS, nitBase, claveNombre, CONCEPTOS } from "./auditoria-nomina-tns";
+import { construirComparacion, diagnosticar, resumir, mesesEntre, numTNS, nitBase, claveNombre, CONCEPTOS, ITEMS_CHECKLIST, estadoItem } from "./auditoria-nomina-tns";
 
 const trabajadores = [
   { id: "t1", nombre: "José David Melo Osorio", cedula: "1193480378", empleador: "INDUTEX", tipoNomina: "Fiscal" },
@@ -154,5 +154,40 @@ describe("resumen", () => {
     expect(resumir(a).sinLiquidacionesAtlas).toBe(true);
     const b = construirComparacion({ cuentas: [], empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
     expect(resumir(b).sinDatosTns).toBe(true);
+  });
+});
+
+describe("checklist por ítem", () => {
+  const comp = () => construirComparacion({ cuentas: cuentasYanko, empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+  test("los ítems del checklist son sueldo, vacaciones, cesantías, intereses y ausencias", () => {
+    expect(ITEMS_CHECKLIST.map((i) => i.key)).toEqual(["sal", "vac", "ces", "int", "inc"]);
+    expect(ITEMS_CHECKLIST.map((i) => i.label)).toEqual(["Sueldo", "Vacaciones", "Cesantías", "Intereses", "Ausencias"]);
+  });
+  test("con items, prima, auxilio y bonificaciones no cuentan para decidir el estado", () => {
+    const r = resumir(comp(), new Map(), 200, ITEMS_CHECKLIST.map((i) => i.key));
+    expect(r.porConcepto.map((c) => c.key)).toEqual(["sal", "inc", "ces", "int", "vac"]);
+    r.filas.filter((f) => !f.soloTns && !f.soloAtlas).forEach((f) => expect(f.diag.conceptos.every((k) => ["sal", "vac", "ces", "int", "inc"].includes(k))).toBe(true));
+  });
+  test("estadoItem: ok, mal, na y sin", () => {
+    const f = { difs: { sal: { a: 1000, t: 1100, d: -100 }, ces: { a: 5000, t: 1000, d: 4000 }, inc: { a: 0, t: 0, d: 0 } } };
+    expect(estadoItem(f, "sal")).toBe("ok");
+    expect(estadoItem(f, "ces")).toBe("mal");
+    expect(estadoItem(f, "inc")).toBe("na");
+    expect(estadoItem({ soloTns: true }, "sal")).toBe("sin");
+    expect(estadoItem({ soloAtlas: true, difs: f.difs }, "sal")).toBe("sin");
+  });
+  test("el checklist cuenta ok, mal y na por ítem", () => {
+    const r = resumir(comp(), new Map(), 200, ITEMS_CHECKLIST.map((i) => i.key));
+    expect(r.checklist.map((c) => c.key)).toEqual(["sal", "vac", "ces", "int", "inc"]);
+    r.checklist.forEach((c) => expect(c.ok + c.mal + c.na + c.sin).toBe(c.total));
+    const sueldo = r.checklist.find((c) => c.key === "sal");
+    expect(sueldo.mal).toBeGreaterThan(0); // Karen: 1.800.000 en TNS contra lo de ATLAS
+    expect(sueldo.sin).toBeGreaterThan(0); // el tercero que solo está en TNS
+  });
+  test("sin datos de TNS todos los trabajadores quedan «sin» en cada ítem", () => {
+    const c = construirComparacion({ cuentas: [], empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+    const r = resumir(c, new Map(), 200, ITEMS_CHECKLIST.map((i) => i.key));
+    expect(r.sinDatosTns).toBe(true);
+    r.checklist.forEach((i) => expect(i.ok + i.mal).toBe(0));
   });
 });

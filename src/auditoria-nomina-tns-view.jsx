@@ -2,7 +2,7 @@
 // Trae el Balance de TNS de uno o varios meses para Yanko e Indutex, lo cruza con lo liquidado en ATLAS y explica cada diferencia
 // (incluida la causa por motivo de ausencia). SOLO LEE: no escribe nada en TNS ni en ATLAS.
 import React, { useMemo, useState } from "react";
-import { CONCEPTOS, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre } from "./auditoria-nomina-tns";
+import { CONCEPTOS, ITEMS_CHECKLIST, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre } from "./auditoria-nomina-tns";
 import { MOTIVOS_FISCALES } from "./ausencias-dashboard";
 
 const K = {
@@ -18,6 +18,8 @@ const ESTADO = {
 };
 const NIVEL = { alto: { bg: K.redBg, fg: K.red }, medio: { bg: K.amberBg, fg: K.amber }, info: { bg: K.blueBg, fg: K.blue } };
 const EMPRESAS = [["yanko", "Yanko"], ["indutex", "Indutex"]];
+const ITEMS_KEYS = ITEMS_CHECKLIST.map((i) => i.key);
+const difItems = (f) => ITEMS_KEYS.reduce((s, k) => s + Math.abs(f.difs?.[k]?.d || 0), 0);
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("es-CO");
 const money = (n) => `${Number(n) < 0 ? "-" : ""}$${fmt(Math.abs(Number(n) || 0))}`;
@@ -40,6 +42,18 @@ function Chip({ bg, fg, children, title }) {
 function ChipEstado({ estado }) {
   const e = ESTADO[estado] || ESTADO.revisar;
   return <Chip bg={e.bg} fg={e.fg}>{e.label}</Chip>;
+}
+// Una casilla del checklist: ✔ cuadra, ⚠ con la diferencia, — sin valor; si el trabajador solo está en un lado, el valor de ese lado en gris.
+function Casilla({ fila, k, sinDatosTns, tol }) {
+  const e = fila.diag.items?.[k] || "sin";
+  const x = fila.difs?.[k];
+  if (e === "ok") return <span title={`ATLAS ${money(x.a)} · TNS ${money(x.t)}`} style={{ display: "inline-block", minWidth: 26, padding: "2px 8px", borderRadius: 999, background: K.greenBg, color: K.green, fontWeight: 800, fontSize: 13 }}>✔</span>;
+  if (e === "mal") return <span title={`ATLAS ${money(x.a)} · TNS ${money(x.t)} · tolerancia ${money(tol)}`} style={{ display: "inline-block", padding: "2px 8px", borderRadius: 999, background: K.redBg, color: K.red, fontWeight: 800, fontSize: 12, whiteSpace: "nowrap" }}>⚠ {money(x.d)}</span>;
+  if (e === "sin" && x) {
+    const v = sinDatosTns || fila.soloAtlas ? x.a : x.t;
+    return v ? <span style={{ fontSize: 12, color: K.slate, fontVariantNumeric: "tabular-nums" }}>{money(v)}</span> : <span style={{ color: K.slate }}>—</span>;
+  }
+  return <span style={{ color: K.slate }}>—</span>;
 }
 const clave = (empresa, mes) => `${empresa}|${mes}`;
 
@@ -143,7 +157,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
     Object.entries(crudos).forEach(([k, v]) => {
       if (v.error) { out[k] = { error: v.error }; return; }
       const mes = k.split("|")[1];
-      out[k] = { ...resumir(v.comp, ausenciasDelMes(mes), tol), avisoNeto: v.avisoNeto };
+      out[k] = { ...resumir(v.comp, ausenciasDelMes(mes), tol, ITEMS_KEYS), avisoNeto: v.avisoNeto };
     });
     return out;
   }, [crudos, tol, ausenciasDelMes]);
@@ -154,13 +168,14 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
     ? actual.filas
       .filter((f) => filtro === "todos" || f.diag.estado === filtro)
       .filter((f) => !buscar.trim() || f.nombre.toLowerCase().includes(buscar.trim().toLowerCase()) || String(f.cedula).includes(buscar.trim()))
-      .sort((a, b) => (a.diag.estado === "cuadra") - (b.diag.estado === "cuadra") || Math.abs(b.difTotal) - Math.abs(a.difTotal) || a.nombre.localeCompare(b.nombre, "es"))
+      .sort((a, b) => (a.diag.estado === "cuadra") - (b.diag.estado === "cuadra") || difItems(b) - difItems(a) || a.nombre.localeCompare(b.nombre, "es"))
     : [];
 
   function exportar() {
     if (!actual || actual.error) return;
-    const cab = ["Estado", "Trabajador", "Cédula", "Nómina ATLAS", ...CONCEPTOS.map((c) => `Dif. ${c.label}`), "Diferencia total", "Causas"];
-    const filas = actual.filas.map((f) => [ESTADO[f.diag.estado].label, f.nombre, f.cedula, f.tipos, ...CONCEPTOS.map((c) => f.difs[c.key].d), f.difTotal, f.diag.causas.map((c) => c.texto).join(" | ")]);
+    const txt = { ok: "OK", mal: "REVISAR", na: "—", sin: "—" };
+    const cab = ["Estado", "Trabajador", "Cédula", ...ITEMS_CHECKLIST.flatMap((i) => [i.label, `Dif. ${i.label}`]), "Causas"];
+    const filas = actual.filas.map((f) => [ESTADO[f.diag.estado].label, f.nombre, f.cedula, ...ITEMS_CHECKLIST.flatMap((i) => [txt[f.diag.items?.[i.key] || "sin"], f.difs?.[i.key] ? f.difs[i.key].d : ""]), f.diag.causas.map((c) => c.texto).join(" | ")]);
     bajar(`auditoria-nomina-${selEmp}-${selMes}.csv`, csvDe([cab, ...filas]));
   }
 
@@ -243,7 +258,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
           </div>
           {actual.sinDatosTns && <div style={{ background: K.amberBg, color: K.amber, border: `1px solid ${K.amber}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>TNS aún no contabiliza este mes (o la sucursal es otra; se guarda en «Por trabajador»). Abajo ves lo que liquidó ATLAS en Nómina Fiscal, trabajador por trabajador; cuando TNS cierre el mes, vuelve a auditar para compararlo.</div>}
           {actual.sinLiquidacionesAtlas && <div style={{ background: K.blueBg, color: K.blue, border: `1px solid ${K.blue}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>ATLAS no tiene quincenas liquidadas en este mes para esta empresa (ATLAS empezó a liquidar en septiembre de 2026): todo lo de TNS aparece como «Solo TNS».</div>}
-          {actual.avisoNeto && <div style={{ background: K.canvas, color: K.slate, border: `1px solid ${K.border}`, borderRadius: 10, padding: 10, fontSize: 12, marginBottom: 12 }}>ℹ️ {actual.avisoNeto}</div>}
+          {actual.avisoNeto && !actual.sinDatosTns && <div style={{ background: K.canvas, color: K.slate, border: `1px solid ${K.border}`, borderRadius: 10, padding: 10, fontSize: 12, marginBottom: 12 }}>ℹ️ {actual.avisoNeto}</div>}
 
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
             {actual.sinDatosTns ? (
@@ -263,6 +278,34 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
           </div>
 
           <div style={{ ...panel, marginBottom: 14 }}>
+            <div style={{ fontWeight: 800, fontSize: 15 }}>Checklist por ítem</div>
+            <div style={{ fontSize: 12, color: K.slate, margin: "2px 0 10px" }}>Los ítems que lleva TNS en la Nómina Fiscal. Cada uno cuenta cuántos trabajadores cuadran con TNS (tolerancia {money(tol)}).</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10 }}>
+              {actual.checklist.map((c) => {
+                const comparables = c.ok + c.mal;
+                const todoOk = comparables > 0 && c.mal === 0;
+                const color = actual.sinDatosTns || !comparables ? K.slate : todoOk ? K.green : K.amber;
+                const bg = actual.sinDatosTns || !comparables ? K.canvas : todoOk ? K.greenBg : K.amberBg;
+                return (
+                  <div key={c.key} style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                      <b style={{ fontSize: 13.5, color: K.ink }}>{c.label}</b>
+                      <span style={{ fontSize: 16, color }}>{actual.sinDatosTns || !comparables ? "—" : todoOk ? "✔" : "⚠"}</span>
+                    </div>
+                    {actual.sinDatosTns ? <div style={{ fontSize: 12, color: K.slate, marginTop: 6 }}>Sin datos de TNS</div> : !comparables ? <div style={{ fontSize: 12, color: K.slate, marginTop: 6 }}>Nada para comparar este mes</div> : (
+                      <>
+                        <div style={{ fontSize: 20, fontWeight: 900, color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{c.ok} <span style={{ fontSize: 12, fontWeight: 700, color: K.slate }}>de {comparables} cuadran</span></div>
+                        <div style={{ height: 6, borderRadius: 4, background: K.track, marginTop: 6, overflow: "hidden" }}><div style={{ width: `${(c.ok / comparables) * 100}%`, height: "100%", background: K.green }} /></div>
+                        {c.mal > 0 && <div style={{ fontSize: 11.5, color: K.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ ...panel, marginBottom: 14 }}>
             <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>Por concepto</div>
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
@@ -273,7 +316,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       <td style={td}><b>{c.label}</b> <span style={{ color: K.slate, fontSize: 11 }}>{c.grupo === "provision" ? "provisión" : "devengado"}</span></td>
                       <td style={{ ...td, color: K.slate }}>{c.cuenta}</td>
                       <td style={{ ...td, textAlign: "right" }}>{money(c.atlas)}</td>
-                      <td style={{ ...td, textAlign: "right" }}>{money(c.tns)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{actual.sinDatosTns ? "—" : money(c.tns)}</td>
                       <td style={{ ...td, textAlign: "right", fontWeight: 800, color: actual.sinDatosTns ? K.slate : Math.abs(c.dif) > tol ? K.red : K.green }}>{actual.sinDatosTns ? "—" : Math.abs(c.dif) > tol ? money(c.dif) : "✓"}</td>
                       <td style={{ ...td, textAlign: "right" }}>{actual.sinDatosTns ? "" : c.nRevisar ? <b>{c.nRevisar}</b> : <span style={{ color: K.slate }}>0</span>}</td>
                     </tr>
@@ -315,7 +358,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
             </div>
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-                <thead><tr style={{ background: K.ink }}>{["Estado", "Trabajador", "Nómina", "Diferencias", "Causa probable"].map((c) => <th key={c} style={th}>{c}</th>)}</tr></thead>
+                <thead><tr style={{ background: K.ink }}>{["Estado", "Trabajador", ...ITEMS_CHECKLIST.map((i) => i.label), "Causa probable"].map((c, i) => <th key={c} style={{ ...th, textAlign: i >= 2 && i < 2 + ITEMS_CHECKLIST.length ? "center" : "left" }}>{c}</th>)}</tr></thead>
                 <tbody>
                   {filasVista.map((f) => {
                     const abierto = !!abiertos[f.id];
@@ -325,12 +368,11 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                         <tr onClick={() => setAbiertos({ ...abiertos, [f.id]: !abierto })} style={{ cursor: "pointer", background: abierto ? "#EFE6D8" : "transparent" }}>
                           <td style={td}><ChipEstado estado={f.diag.estado} /></td>
                           <td style={td}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ color: K.slate, width: 12 }}>{abierto ? "▾" : "▸"}</span><span><b>{f.nombre}</b><span style={{ display: "block", fontSize: 11.5, color: K.slate }}>{f.cedula || "sin cédula"}</span></span></span></td>
-                          <td style={td}>{f.tipos || "—"}</td>
-                          <td style={td}>{f.diag.conceptos.length ? <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{f.diag.conceptos.map((k) => <Chip key={k} bg={K.redBg} fg={K.red} title={`ATLAS ${money(f.difs[k].a)} · TNS ${money(f.difs[k].t)}`}>{CONCEPTOS.find((c) => c.key === k).label} {money(f.difs[k].d)}</Chip>)}</span> : <span style={{ color: K.slate }}>{actual.sinDatosTns ? `ATLAS ${money(f.totAtlas)}` : f.soloTns || f.soloAtlas ? money(f.difTotal) : "—"}</span>}</td>
+                          {ITEMS_CHECKLIST.map((i) => <td key={i.key} style={{ ...td, textAlign: "center" }}><Casilla fila={f} k={i.key} sinDatosTns={actual.sinDatosTns} tol={tol} /></td>)}
                           <td style={{ ...td, maxWidth: 360 }}>{actual.sinDatosTns ? <span style={{ fontSize: 12, color: K.slate }}>TNS aún no contabiliza este mes: valores de ATLAS.</span> : principal ? <span style={{ fontSize: 12, color: NIVEL[principal.nivel].fg }}>{principal.texto}</span> : <span style={{ color: K.slate }}>—</span>}</td>
                         </tr>
                         {abierto && (
-                          <tr><td colSpan={5} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
+                          <tr><td colSpan={2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
                             {f.diag.causas.length > 1 && f.diag.causas.slice(1).map((c) => <div key={c.codigo} style={{ fontSize: 12, color: NIVEL[c.nivel].fg, background: NIVEL[c.nivel].bg, borderRadius: 8, padding: "6px 10px", marginBottom: 6 }}>{c.texto}</div>)}
                             {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).length > 0 && (
                               <div style={{ fontSize: 12, color: K.ink, margin: "6px 0 10px" }}><b>Ausencias del mes en ATLAS:</b> {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).map((a) => `${a.motivo} · ${a.desde}${a.hasta !== a.desde ? ` → ${a.hasta}` : ""} · ${a.dias} ${a.dias === 1 ? "día" : "días"}`).join("  |  ")}</div>
@@ -338,7 +380,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                             <table style={{ borderCollapse: "collapse", minWidth: 460 }}>
                               <thead><tr>{["Concepto", "ATLAS", "TNS", "Diferencia"].map((c, i) => <th key={c} style={{ ...th, background: K.ink, textAlign: i ? "right" : "left" }}>{c}</th>)}</tr></thead>
                               <tbody>
-                                {CONCEPTOS.map((c) => {
+                                {ITEMS_CHECKLIST.map((i) => CONCEPTOS.find((c) => c.key === i.key)).map((c) => {
                                   const x = f.difs[c.key];
                                   return <tr key={c.key}><td style={td}>{c.label}</td><td style={{ ...td, textAlign: "right" }}>{money(x.a)}</td><td style={{ ...td, textAlign: "right" }}>{actual.sinDatosTns ? "—" : money(x.t)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: actual.sinDatosTns ? K.slate : Math.abs(x.d) > tol ? K.red : K.green }}>{actual.sinDatosTns ? "—" : Math.abs(x.d) > tol ? money(x.d) : "✓"}</td></tr>;
                                 })}
@@ -351,11 +393,11 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       </React.Fragment>
                     );
                   })}
-                  {!filasVista.length && <tr><td colSpan={5} style={{ ...td, textAlign: "center", color: K.slate, padding: 30 }}>{filtro === "revisar" ? "No hay trabajadores por revisar con esta tolerancia. 🎉" : "Nadie coincide con el filtro."}</td></tr>}
+                  {!filasVista.length && <tr><td colSpan={2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, textAlign: "center", color: K.slate, padding: 30 }}>{filtro === "revisar" ? "No hay trabajadores por revisar con esta tolerancia. 🎉" : "Nadie coincide con el filtro."}</td></tr>}
                 </tbody>
               </table>
             </div>
-            <div style={{ fontSize: 11, color: K.slate, marginTop: 8 }}>Las provisiones pueden diferir unos pesos: TNS usa fracciones exactas (1/12, 15/360) y los intereses de cesantías los calcula con otro método. Los aportes del empleador se comparan solo en total porque TNS los contabiliza por entidad.</div>
+            <div style={{ fontSize: 11, color: K.slate, marginTop: 8 }}>✔ cuadra con TNS · ⚠ se aleja más que la tolerancia · — no hay valor que comparar. Prima, auxilio y bonificaciones no se revisan en el checklist. Las provisiones pueden diferir unos pesos: TNS usa fracciones exactas (1/12, 15/360) y los intereses de cesantías los calcula con otro método. Los aportes del empleador se comparan solo en total porque TNS los contabiliza por entidad.</div>
           </div>
         </div>
       )}
