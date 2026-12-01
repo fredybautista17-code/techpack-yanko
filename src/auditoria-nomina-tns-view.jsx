@@ -111,6 +111,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
     setCorriendo(false);
     setProgreso("");
     setSel((s) => (s && nuevo[s] ? s : primero));
+    setFiltro(nuevo[primero]?.comp?.nCuentas === 0 ? "todos" : "revisar");
     setAbiertos({});
   }
 
@@ -175,7 +176,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
   return (
     <div>
       <div style={{ fontSize: 12, color: K.slate, marginBottom: 14, maxWidth: 820, lineHeight: 1.5 }}>
-        Revisa si hay diferencias en la nómina fiscal entre ATLAS y TNS, para Yanko e Indutex, de uno o varios meses. Solo consulta: no cambia nada en TNS ni en ATLAS.
+        Revisa la Nómina Fiscal (la única que está en TNS) entre ATLAS y TNS, para Yanko e Indutex, de uno o varios meses. Fiscal Destajo y Destajo no se incluyen. Solo consulta: no cambia nada en TNS ni en ATLAS.
         TNS contabiliza la nómina al cierre del mes, así que solo se pueden auditar meses ya cerrados; ATLAS empezó a liquidar en septiembre de 2026.
       </div>
 
@@ -213,11 +214,11 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
             if (!r) return null;
             const on = sel === k;
             return (
-              <button key={k} type="button" onClick={() => { setSel(k); setFiltro("revisar"); setAbiertos({}); }} style={{ textAlign: "left", fontFamily: "inherit", color: K.ink, background: K.white, border: `1px solid ${on ? K.seam : K.border}`, boxShadow: on ? `0 0 0 2px ${K.seam}` : "none", borderRadius: 14, padding: "14px 16px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
+              <button key={k} type="button" onClick={() => { setSel(k); setFiltro(r.sinDatosTns ? "todos" : "revisar"); setAbiertos({}); }} style={{ textAlign: "left", fontFamily: "inherit", color: K.ink, background: K.white, border: `1px solid ${on ? K.seam : K.border}`, boxShadow: on ? `0 0 0 2px ${K.seam}` : "none", borderRadius: 14, padding: "14px 16px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <b style={{ fontSize: 14 }}>{etiquetaEmp}</b><span style={{ fontSize: 12, color: K.slate }}>{nombreMes(mes)}</span>
                 </div>
-                {r.error ? <div style={{ fontSize: 12, color: K.red }}>❌ {r.error}</div> : r.sinDatosTns ? <div style={{ fontSize: 12, color: K.amber }}>TNS no devolvió nómina de este mes (¿aún sin contabilizar?)</div> : (
+                {r.error ? <div style={{ fontSize: 12, color: K.red }}>❌ {r.error}</div> : r.sinDatosTns ? <div style={{ fontSize: 12, color: K.amber }}>TNS aún no contabiliza este mes.{r.total ? <> ATLAS liquidó a <b>{r.total}</b> {r.total === 1 ? "trabajador" : "trabajadores"}: <b>{money(r.totalAtlas)}</b>.</> : " ATLAS tampoco tiene quincenas liquidadas."}</div> : (
                   <>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       <Chip bg={ESTADO.cuadra.bg} fg={ESTADO.cuadra.fg}>{r.cuadran} cuadran</Chip>
@@ -240,16 +241,25 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
             <div style={{ fontSize: 17, fontWeight: 800 }}>{EMPRESAS.find(([k]) => k === selEmp)?.[1]} · {nombreMes(selMes)}</div>
             <button type="button" onClick={exportar} style={{ ...boton(false), marginLeft: "auto" }}>⬇ Exportar (CSV)</button>
           </div>
-          {actual.sinDatosTns && <div style={{ background: K.amberBg, color: K.amber, border: `1px solid ${K.amber}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>TNS no devolvió cuentas de nómina para este mes. Casi siempre es porque el mes aún no está contabilizado en TNS o la sucursal es otra (se guarda en «Comparar con TNS → por trabajador»).</div>}
+          {actual.sinDatosTns && <div style={{ background: K.amberBg, color: K.amber, border: `1px solid ${K.amber}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>TNS aún no contabiliza este mes (o la sucursal es otra; se guarda en «Por trabajador»). Abajo ves lo que liquidó ATLAS en Nómina Fiscal, trabajador por trabajador; cuando TNS cierre el mes, vuelve a auditar para compararlo.</div>}
           {actual.sinLiquidacionesAtlas && <div style={{ background: K.blueBg, color: K.blue, border: `1px solid ${K.blue}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>ATLAS no tiene quincenas liquidadas en este mes para esta empresa (ATLAS empezó a liquidar en septiembre de 2026): todo lo de TNS aparece como «Solo TNS».</div>}
           {actual.avisoNeto && <div style={{ background: K.canvas, color: K.slate, border: `1px solid ${K.border}`, borderRadius: 10, padding: 10, fontSize: 12, marginBottom: 12 }}>ℹ️ {actual.avisoNeto}</div>}
 
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-            {kpi("Cuadran", actual.cuadran, K.green, K.greenBg)}
-            {kpi("Por revisar", actual.revisar, K.amber, K.amberBg)}
-            {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg)}
-            {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg)}
-            {kpi("Diferencia total", money(actual.difTotal), Math.abs(actual.difTotal) > tol ? K.red : K.green, Math.abs(actual.difTotal) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.totalAtlas)} · TNS ${money(actual.totalTns)}`)}
+            {actual.sinDatosTns ? (
+              <>
+                {kpi("Trabajadores en Nómina Fiscal", actual.total, K.blue, K.blueBg)}
+                {kpi("Liquidado en ATLAS", money(actual.totalAtlas), K.ink, K.canvas, "TNS aún sin datos de este mes")}
+              </>
+            ) : (
+              <>
+                {kpi("Cuadran", actual.cuadran, K.green, K.greenBg)}
+                {kpi("Por revisar", actual.revisar, K.amber, K.amberBg)}
+                {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg)}
+                {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg)}
+                {kpi("Diferencia total", money(actual.difTotal), Math.abs(actual.difTotal) > tol ? K.red : K.green, Math.abs(actual.difTotal) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.totalAtlas)} · TNS ${money(actual.totalTns)}`)}
+              </>
+            )}
           </div>
 
           <div style={{ ...panel, marginBottom: 14 }}>
@@ -264,8 +274,8 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       <td style={{ ...td, color: K.slate }}>{c.cuenta}</td>
                       <td style={{ ...td, textAlign: "right" }}>{money(c.atlas)}</td>
                       <td style={{ ...td, textAlign: "right" }}>{money(c.tns)}</td>
-                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(c.dif) > tol ? K.red : K.green }}>{Math.abs(c.dif) > tol ? money(c.dif) : "✓"}</td>
-                      <td style={{ ...td, textAlign: "right" }}>{c.nRevisar ? <b>{c.nRevisar}</b> : <span style={{ color: K.slate }}>0</span>}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: actual.sinDatosTns ? K.slate : Math.abs(c.dif) > tol ? K.red : K.green }}>{actual.sinDatosTns ? "—" : Math.abs(c.dif) > tol ? money(c.dif) : "✓"}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{actual.sinDatosTns ? "" : c.nRevisar ? <b>{c.nRevisar}</b> : <span style={{ color: K.slate }}>0</span>}</td>
                     </tr>
                   ))}
                   {actual.netoTns !== null && (
@@ -316,8 +326,8 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                           <td style={td}><ChipEstado estado={f.diag.estado} /></td>
                           <td style={td}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ color: K.slate, width: 12 }}>{abierto ? "▾" : "▸"}</span><span><b>{f.nombre}</b><span style={{ display: "block", fontSize: 11.5, color: K.slate }}>{f.cedula || "sin cédula"}</span></span></span></td>
                           <td style={td}>{f.tipos || "—"}</td>
-                          <td style={td}>{f.diag.conceptos.length ? <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{f.diag.conceptos.map((k) => <Chip key={k} bg={K.redBg} fg={K.red} title={`ATLAS ${money(f.difs[k].a)} · TNS ${money(f.difs[k].t)}`}>{CONCEPTOS.find((c) => c.key === k).label} {money(f.difs[k].d)}</Chip>)}</span> : <span style={{ color: K.slate }}>{f.soloTns || f.soloAtlas ? money(f.difTotal) : "—"}</span>}</td>
-                          <td style={{ ...td, maxWidth: 360 }}>{principal ? <span style={{ fontSize: 12, color: NIVEL[principal.nivel].fg }}>{principal.texto}</span> : <span style={{ color: K.slate }}>—</span>}</td>
+                          <td style={td}>{f.diag.conceptos.length ? <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{f.diag.conceptos.map((k) => <Chip key={k} bg={K.redBg} fg={K.red} title={`ATLAS ${money(f.difs[k].a)} · TNS ${money(f.difs[k].t)}`}>{CONCEPTOS.find((c) => c.key === k).label} {money(f.difs[k].d)}</Chip>)}</span> : <span style={{ color: K.slate }}>{actual.sinDatosTns ? `ATLAS ${money(f.totAtlas)}` : f.soloTns || f.soloAtlas ? money(f.difTotal) : "—"}</span>}</td>
+                          <td style={{ ...td, maxWidth: 360 }}>{actual.sinDatosTns ? <span style={{ fontSize: 12, color: K.slate }}>TNS aún no contabiliza este mes: valores de ATLAS.</span> : principal ? <span style={{ fontSize: 12, color: NIVEL[principal.nivel].fg }}>{principal.texto}</span> : <span style={{ color: K.slate }}>—</span>}</td>
                         </tr>
                         {abierto && (
                           <tr><td colSpan={5} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
@@ -330,7 +340,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                               <tbody>
                                 {CONCEPTOS.map((c) => {
                                   const x = f.difs[c.key];
-                                  return <tr key={c.key}><td style={td}>{c.label}</td><td style={{ ...td, textAlign: "right" }}>{money(x.a)}</td><td style={{ ...td, textAlign: "right" }}>{money(x.t)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(x.d) > tol ? K.red : K.green }}>{Math.abs(x.d) > tol ? money(x.d) : "✓"}</td></tr>;
+                                  return <tr key={c.key}><td style={td}>{c.label}</td><td style={{ ...td, textAlign: "right" }}>{money(x.a)}</td><td style={{ ...td, textAlign: "right" }}>{actual.sinDatosTns ? "—" : money(x.t)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: actual.sinDatosTns ? K.slate : Math.abs(x.d) > tol ? K.red : K.green }}>{actual.sinDatosTns ? "—" : Math.abs(x.d) > tol ? money(x.d) : "✓"}</td></tr>;
                                 })}
                                 {f.netoTns !== null && f.netoTns !== undefined && <tr><td style={td}>Neto pagado</td><td style={{ ...td, textAlign: "right" }}>{money(f.netoAtlas)}</td><td style={{ ...td, textAlign: "right" }}>{money(f.netoTns)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(f.netoAtlas - f.netoTns) > tol ? K.red : K.green }}>{Math.abs(f.netoAtlas - f.netoTns) > tol ? money(f.netoAtlas - f.netoTns) : "✓"}</td></tr>}
                               </tbody>

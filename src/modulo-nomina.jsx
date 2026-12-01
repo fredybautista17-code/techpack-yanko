@@ -4219,7 +4219,8 @@ function CompararNominaTNSView({ trabajadores, liquidacionesF, liquidacionesFD, 
   const [pestana, setPestana] = useState("trabajador");
   const ctxAud = useMemo(() => ({ trabajadores, areasNomina, turnos }), [trabajadores, areasNomina, turnos]);
   const medirAud = useCallback((a, ini, fin) => medirAusenciaEnRango(a, ctxAud, ini, fin), [ctxAud]);
-  const liqAud = useMemo(() => ({ F: liquidacionesF, FD: liquidacionesFD, D: liquidacionesD }), [liquidacionesF, liquidacionesFD, liquidacionesD]);
+  // Solo Nómina Fiscal: es la única que está en TNS (Fiscal Destajo y Destajo no se auditan).
+  const liqAud = useMemo(() => ({ F: liquidacionesF, FD: [], D: [] }), [liquidacionesF]);
   const consultarBalance = useCallback(async ({ empresa, mes, sucursal, cuentaInicial, cuentaFinal }) => {
     const [a, m] = mes.split("-").map(Number);
     const ultimo = new Date(a, m, 0).getDate();
