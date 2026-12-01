@@ -1,5 +1,5 @@
 // Sublimación rollo a rollo registrada por ENTRADA (zona-calor-rollo.js en la pantalla; functions/sublimacion-busint.js en la auditoría).
-import { esProcesoRollo, registradoPorEntrada, saldoDeEntrada, saldosEntradasRollo } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, registradoPorEntrada, saldoDeEntrada, saldosEntradasRollo } from "./zona-calor-rollo";
 import { produccionDePersonas } from "./zona-calor-sublimacion";
 
 const sub = require("../functions/sublimacion-busint");
@@ -122,4 +122,27 @@ describe("tarjeta de la persona: rollo cuenta como metros, piezas como otro proc
     const r = produccionDePersonas({ ...base, personas: [...base.personas, { id: "z", nombre: "OTRA", sueldoDia: 50000, extra: true }], produccion: [{ trabajadorId: "z", fecha: "2026-11-05", proceso: "SUBLIMACION ROLLO", cantidad: 10, precioReal: 700, total: 7000 }] });
     expect(r.map((x) => [x.id, x.extra, x.sublimacion.metros])).toEqual([["v", false, 0], ["z", true, 10]]);
   });
+});
+
+describe("CALANDRAR (sublimación pieza a pieza): Nómina «CALANDRAR» ↔ Busint «SUBLIMACION»", () => {
+  test.each([["CALANDRAR", true], ["Calandrar", true], ["  calandrar ", true], ["SUBLIMACION", false], ["SUBLIMACION ROLLO", false], ["", false], [null, false]])("esProcesoCalandrar %p → %p", (p, e) => {
+    expect(esProcesoCalandrar(p)).toBe(e);
+    expect(sub.esProcesoCalandrar(p)).toBe(e);
+  });
+  test("el nombre que Busint conoce: CALANDRAR → SUBLIMACION, los demás igual", () => {
+    expect(procesoBusintDe("CALANDRAR")).toBe("SUBLIMACION");
+    expect(procesoBusintDe("BAJADA DE VINILO")).toBe("BAJADA DE VINILO");
+    expect(procesoBusintDe("SUBLIMACION ROLLO")).toBe("SUBLIMACION ROLLO");
+  });
+  test("conAliasCalandrar copia cada «SUBLIMACION» como «CALANDRAR» solo en cantidad y deja lo demás intacto", () => {
+    const base = [
+      { numLote: "7603", proceso: "SUBLIMACION", primera: "2026-11-18", ultima: "2026-11-18", total: 2040, valorTotal: 1734000 },
+      { numLote: "7603", proceso: "BAJADA DE VINILO", primera: "2026-11-18", ultima: "2026-11-18", total: 396, valorTotal: 154440 },
+    ];
+    const r = sub.conAliasCalandrar(base);
+    expect(r).toHaveLength(3);
+    expect(r.slice(0, 2)).toEqual(base);
+    expect(r[2]).toMatchObject({ numLote: "7603", proceso: "CALANDRAR", total: 2040, valorTotal: 0, soloCantidad: true });
+  });
+  test("conAliasCalandrar tolera vacío", () => { expect(sub.conAliasCalandrar(null)).toEqual([]); });
 });

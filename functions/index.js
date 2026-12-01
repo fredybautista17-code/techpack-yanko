@@ -7331,7 +7331,8 @@ async function correrAuditoriaBusintVsNomina({ inmediato = false, sinNotificar =
     const fecha = fechasEntrada.get(String(num));
     return !!fecha && fecha.slice(0, 7) === mesActualISO;
   });
-  const entradas = resumenMovimientosPorLoteProceso(entradasDelMes, fechasEntrada, "Entrada");
+  // (2026-12-01, a pedido de Fredy) Sublimación PIEZA A PIEZA: lo que en Busint es «SUBLIMACION» por lote se compara con «CALANDRAR» de Nómina, solo en cantidad.
+  const entradas = require("./sublimacion-busint").conAliasCalandrar(resumenMovimientosPorLoteProceso(entradasDelMes, fechasEntrada, "Entrada"));
 
   // (2026-12-01, a pedido de Fredy) Sublimación ROLLO A ROLLO: sus entradas no traen lote, así que se audita aparte, POR ENTRADA y solo en metros. Solo se lee
   // lo extra de Busint si alguna de las áreas auditadas tiene marcado el proceso «SUBLIMACION ROLLO» en «Procesos que cuentan para Centro de Costo».
@@ -7417,7 +7418,7 @@ async function correrAuditoriaBusintVsNomina({ inmediato = false, sinNotificar =
       // fmtMoney) para que un resto microscopico de la suma en punto
       // flotante no dispare una alerta falsa.
       const diferencia = Math.round((entradaBusint - registrado.cantidad) * 100) / 100;
-      const diferenciaValor = Math.round(entradaBusintValor - registrado.valor);
+      const diferenciaValor = busint?.soloCantidad ? 0 : Math.round(entradaBusintValor - registrado.valor); // CALANDRAR: solo cantidad
       // (2026-09-18, a pedido de Fredy) Revision independiente de fecha --
       // un lote+proceso puede tener la cantidad y el valor exactos pero con
       // una fecha real distinta en Busint que la que quedo registrada en
@@ -7426,7 +7427,7 @@ async function correrAuditoriaBusintVsNomina({ inmediato = false, sinNotificar =
       // existe en AMBOS lados -- si falta de un lado ya sale como
       // "falta_registrar"/"sobre_registrado"/"sin entrada en Busint" mas
       // abajo, y comparar fechas ahi no aportaria nada.
-      if (busint && registrado.cantidad > 0) {
+      if (busint && !busint.soloCantidad && registrado.cantidad > 0) { // CALANDRAR: la fecha de la encargada puede ser otra, no se compara
         const fechaBusint = busint.primera || busint.ultima || null;
         const fechaNomina = registrado.primera || registrado.ultima || null;
         if (fechaBusint && fechaNomina && fechaBusint !== fechaNomina) {

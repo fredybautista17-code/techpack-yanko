@@ -19,7 +19,7 @@ import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, 
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
-import { esProcesoRollo, saldoDeEntrada, registradoPorEntrada } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
   authDomain: "techpack-yanko-f37b8.firebaseapp.com",
@@ -14244,7 +14244,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // entradas de plantas externas/contratistas (ej. DTF, Sloand) con la
   // propia, que no tienen nada que ver con lo que se paga en Nomina.
   const entradaBusintProceso = movimientosLoteVigente && proceso
-    ? (movimientosLoteVigente.entradasPlantaPropia || []).find((e) => normalizarProceso(e.proceso) === normalizarProceso(proceso) && Number(e.total) > 0)
+    ? (movimientosLoteVigente.entradasPlantaPropia || []).find((e) => normalizarProceso(e.proceso) === normalizarProceso(procesoBusintDe(proceso)) && Number(e.total) > 0)
     : null;
   // Si este lote+proceso exacto está en la tabla de Costos Teóricos por
   // Proceso (cargada a mano desde el Excel de Busint), ese valor es más
@@ -14293,20 +14293,16 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // cascada de costoAplicaA. Prioridad real del tope (2026-08-30): Busint
   // en vivo (Referencia+Proceso) > Lote+Proceso (Excel) > Referencia+
   // Proceso (Excel) > Proceso (catálogo).
-  // (2026-12-01) Sublimación PIEZA A PIEZA («SUBLIMACION», por lote): el precio máximo es el que Busint le pone a la entrada de la planta (Total × Costo ÷ Total, ej. CAMICU
-  // $3.350). Va después del precio por referencia y antes del catálogo genérico.
-  const esProcesoPiezasSublimacion = normalizarProceso(proceso).normalize("NFD").replace(/[\u0300-\u036f]/g, "") === "SUBLIMACION";
-  const costoEntradaBusintPieza = esProcesoPiezasSublimacion && entradaBusintProceso && Number(entradaBusintProceso.total) > 0 && Number(entradaBusintProceso.valorTotal) > 0
-    ? { proceso, costoFT: Math.round((Number(entradaBusintProceso.valorTotal) / Number(entradaBusintProceso.total)) * 100) / 100 }
-    : null;
+  // (2026-12-01, a pedido de Fredy) Sublimación PIEZA A PIEZA = proceso «CALANDRAR»: el precio máximo es el que la ficha técnica tiene matriculado en el insumo
+  // «CALANDRAR» de la referencia (sale por costoBusintProceso, como cualquier proceso) y el tope de piezas es lo que Busint tiene como «SUBLIMACION» del lote en la
+  // planta 1018 (entradaBusintProceso, vía procesoBusintDe) -- NO la cantidad cortada del lote, que no dice cuántas piezas se sublimaron.
+  const esCalandrar = esProcesoCalandrar(proceso);
   const costoAplicaA = costoBusintProceso
     ? { costoFT: Number(costoBusintProceso.cant), _ref: referencia.trim(), _origen: "busint_vivo" }
     : costoProcesoEspecifico
     ? { costoFT: costoProcesoEspecifico.costoFT, _ref: referencia.trim(), _origen: "lote_proceso" }
     : costoRefProceso
     ? { costoFT: costoRefProceso.costoFT, _ref: referencia.trim(), _origen: "ref_proceso" }
-    : costoEntradaBusintPieza
-    ? { costoFT: costoEntradaBusintPieza.costoFT, _ref: referencia.trim(), _origen: "entrada_busint" }
     : costoProcesoGenerico
     ? { costoFT: Number(costoProcesoGenerico.costoTeorico), _ref: referencia.trim(), _origen: "proceso" }
     : null;
@@ -14349,14 +14345,20 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   const cantCortadaEsPorProceso = !!(entradaBusintProceso && Number(entradaBusintProceso.total) > 0);
   const cantCortadaLote = cantCortadaEsPorProceso
     ? Number(entradaBusintProceso.total)
+    : esCalandrar
+    ? 0 // CALANDRAR: sin piezas de «SUBLIMACION» en Busint no hay tope válido, y la cantidad cortada del lote no sirve (no dice cuántas piezas se sublimaron)
     : loteAsociado
     ? Number(loteAsociado.cantCortada) || 0
     : 0;
   const etiquetaCantCortada = cantCortadaEsPorProceso
-    ? `lo que Busint tiene registrado para este proceso (${fmtNum(cantCortadaLote)})`
+    ? esCalandrar
+      ? `las piezas que Busint tiene como sublimadas en este lote (${fmtNum(cantCortadaLote)})`
+      : `lo que Busint tiene registrado para este proceso (${fmtNum(cantCortadaLote)})`
     : `lo cortado del lote (${fmtNum(cantCortadaLote)})`;
   const totalRegistradoLoteProceso = otrosRegistrosLoteProceso.reduce((acc, p) => acc + (Number(p.cantidad) || 0), 0);
   const cantidadDisponibleLoteProceso = cantCortadaLote > 0 ? Math.max(0, cantCortadaLote - totalRegistradoLoteProceso) : null;
+  // CALANDRAR sin piezas de «SUBLIMACION» del lote en Busint: no se puede guardar (aún no regresaron, o la planta no las digitó).
+  const faltaPiezasCalandrar = esCalandrar && !entradaBusintProceso;
   const excedeCantidadLote = !!(loteAsociado && proceso && cantCortadaLote > 0 && Number(cantidad) > 0 && (totalRegistradoLoteProceso + Number(cantidad)) > cantCortadaLote);
   // (2026-09-06, a pedido de Fredy) Derivados del "modo reparto" -- ver
   // comentario junto al estado modoReparto/repartoFilas mas arriba.
@@ -14383,7 +14385,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
     : null;
   // Tolerancia de 1 unidad equivalente por redondeos de valores en pesos.
   const excedeCantidadLoteReparto = !!(loteAsociado && proceso && cantCortadaLote > 0 && (totalRegistradoLoteProceso + sumaEquivalenteReparto) > cantCortadaLote + 1);
-  const puedeGuardarReparto = modoReparto && precioMaximoReparto > 0 && repartoFilasValidas.length > 0 && !guardando && !loteBloqueado && !repartoConDuplicado && !excedeCantidadLoteReparto;
+  const puedeGuardarReparto = modoReparto && precioMaximoReparto > 0 && repartoFilasValidas.length > 0 && !guardando && !loteBloqueado && !repartoConDuplicado && !excedeCantidadLoteReparto && !faltaPiezasCalandrar;
   // (2026-09-03, a pedido de Fredy) Aviso de posible duplicado: mismo
   // trabajador + mismo proceso + misma cantidad + mismo total ya
   // registrado en los últimos 7 días -- a diferencia de
@@ -14424,7 +14426,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
     if (s != null && s > 0) setCantidad(String(s));
     if (v && !precioReal && costoAplicaA) setPrecioReal(String(costoAplicaA.costoFT));
   }
-  const puedeGuardar = trabajadorId && proceso && Number(cantidad) > 0 && Number(precioReal) > 0 && !guardando && !excedeCostoTeorico && (esRollo ? !faltaEntradaRollo && !excedeEntradaRollo : !loteBloqueado && !registroPrevio && !excedeCantidadLote);
+  const puedeGuardar = trabajadorId && proceso && Number(cantidad) > 0 && Number(precioReal) > 0 && !guardando && !excedeCostoTeorico && (esRollo ? !faltaEntradaRollo && !excedeEntradaRollo : !loteBloqueado && !registroPrevio && !excedeCantidadLote && !faltaPiezasCalandrar);
   // (2026-08-31) Fredy pidió que cuando un proceso no tenga NINGÚN precio
   // máximo configurado (ni Busint en vivo, ni Excel, ni catálogo), se avise
   // automáticamente por correo al área de Diseño para que lo costeen --
@@ -14434,9 +14436,12 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // de no repetir el aviso para la misma Referencia+Proceso.
   const sinPrecioMaximoAlguno = !!(
     proceso && referencia.trim() &&
-    !costoBusintProceso && !costoProcesoEspecifico && !costoRefProceso && !costoEntradaBusintPieza && !costoProcesoGenerico &&
+    !costoBusintProceso && !costoProcesoEspecifico && !costoRefProceso && !costoProcesoGenerico &&
     !buscandoCosto && !buscandoCostosProcesoBusint &&
-    !(costosProcesoBusint && costosProcesoBusint.error)
+    // (2026-12-01) Solo se avisa cuando ya se consultó la ficha de Busint de ESTA referencia: sin esto el aviso salía a la vez que arrancaba la consulta
+    // (los dos esperan 700 ms) y le llegaba a Diseño un «falta precio» falso aunque la ficha sí lo tuviera (ej. CALANDRAR).
+    costosProcesoBusint && costosProcesoBusint._ref === referencia.trim() &&
+    !costosProcesoBusint.error
   );
   useEffect(() => {
     if (!sinPrecioMaximoAlguno) return;
@@ -14689,10 +14694,6 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
           <div style={{ fontSize: 11, color: C.blue, fontWeight: 700, marginBottom: 4 }}>
             📐 Precio máximo permitido para "{costoRefProceso.proceso}" en esta referencia: {fmtMoney(costoRefProceso.costoFT)}.
           </div>
-        ) : costoEntradaBusintPieza ? (
-          <div style={{ fontSize: 11, color: C.green, fontWeight: 700, marginBottom: 4 }}>
-            🏭 Precio máximo permitido para "{proceso}" en este lote (lo que Busint le pone a la entrada de la planta): {fmtMoney(costoEntradaBusintPieza.costoFT)} por unidad.
-          </div>
         ) : costoProcesoGenerico ? (
           <div style={{ fontSize: 11, color: C.violet, fontWeight: 700, marginBottom: 4 }}>
             ⚙️ Precio máximo permitido para el proceso "{costoProcesoGenerico.proceso}": {fmtMoney(costoProcesoGenerico.costoTeorico)}.
@@ -14755,7 +14756,21 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
             avisa si Busint ya tiene una entrada real hecha para este
             proceso+lote (por fuera de Atlas), para que el usuario verifique
             antes de pagar de nuevo. */}
-        {entradaBusintProceso && !registroPrevio && (
+        {esCalandrar && entradaBusintProceso && (
+          <div style={{ fontSize: 11, color: C.blue, fontWeight: 600, marginBottom: 10, background: C.blueBg, borderRadius: 8, padding: "8px 12px" }}>
+            ℹ️ Busint tiene <b>{fmtNum(entradaBusintProceso.total)} piezas</b> de «SUBLIMACION» para el lote {numLote.trim()} en la planta de sublimación: ese es el tope de CALANDRAR para el lote. Puedes registrar menos si se reparte entre varias personas.
+          </div>
+        )}
+        {faltaPiezasCalandrar && (
+          <div style={{ fontSize: 12, color: "#b91c1c", fontWeight: 700, marginBottom: 10 }}>
+            {loteAsociado && movimientosLoteVigente
+              ? `CALANDRAR se registra con las piezas que Busint tiene como «SUBLIMACION» del lote ${loteAsociado.numLote} y todavía no hay ninguna — no se puede guardar. Pide que la planta de sublimación digite la entrada en Busint.`
+              : loteAsociado
+              ? "Consultando en Busint las piezas sublimadas de este lote…"
+              : "CALANDRAR se registra por lote: busca el lote para ver las piezas que Busint tiene como sublimadas."}
+          </div>
+        )}
+        {entradaBusintProceso && !registroPrevio && !esCalandrar && (
           <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 12, fontWeight: 700, marginBottom: 10 }}>
             ⚠️ Busint ya tiene una entrada registrada para el proceso "{proceso}" del lote {numLote.trim()}: {fmtNum(entradaBusintProceso.total)} unidades ({entradaBusintProceso.filas} movimiento{entradaBusintProceso.filas === 1 ? "" : "s"}). Puede que este trabajo ya se haya pagado por otro medio -- verifícalo antes de guardar.
           </div>

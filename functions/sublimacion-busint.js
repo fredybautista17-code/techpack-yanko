@@ -174,6 +174,20 @@ function asignarRegresados(salidas, metrosRegresadosTotal) {
 const PROCESO_ROLLO = "SUBLIMACION ROLLO";
 const normalizaProceso = (t) => String(t ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
 const esProcesoRollo = (proceso) => normalizaProceso(proceso).startsWith(PROCESO_ROLLO);
+// (2026-12-01, a pedido de Fredy) Sublimación PIEZA A PIEZA: en Nómina el proceso se llama «CALANDRAR» (su precio sale de la ficha técnica) y en Busint las
+// piezas de la planta 1018 vienen como «SUBLIMACION» por lote. Misma lógica y mismo nombre en src/zona-calor-rollo.js; mantener igual si cambia.
+const PROCESO_CALANDRAR = "CALANDRAR";
+const PROCESO_BUSINT_PIEZAS = "SUBLIMACION";
+const esProcesoCalandrar = (proceso) => normalizaProceso(proceso).startsWith(PROCESO_CALANDRAR);
+// A las filas por lote+proceso de Busint les agrega, por cada «SUBLIMACION», una copia llamada «CALANDRAR» (solo cantidad: el valor va en 0 y `soloCantidad`
+// avisa que el valor no se compara, porque el cobro del lote y lo matriculado en la ficha no son el mismo número).
+function conAliasCalandrar(entradas) {
+  const base = Array.isArray(entradas) ? entradas : [];
+  const copias = base
+    .filter((e) => e && normalizaProceso(e.proceso) === PROCESO_BUSINT_PIEZAS)
+    .map((e) => ({ ...e, proceso: PROCESO_CALANDRAR, valorTotal: 0, soloCantidad: true }));
+  return [...base, ...copias];
+}
 const redondear2 = (n) => Math.round((NUM(n) + Number.EPSILON) * 100) / 100;
 
 // Entradas SUBLIMADAS de la planta 1018 (una fila por entrada, con sus metros sumados), de la más nueva a la más vieja. `entradas` = lo que devuelve
@@ -231,4 +245,4 @@ function auditoriaRollo({ entradas, produccion, mes }) {
   return discrepancias;
 }
 
-module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION, PROCESO_ROLLO, esProcesoRollo, entradasParaRegistro, auditoriaRollo };
+module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION, PROCESO_ROLLO, esProcesoRollo, PROCESO_CALANDRAR, PROCESO_BUSINT_PIEZAS, esProcesoCalandrar, conAliasCalandrar, entradasParaRegistro, auditoriaRollo };

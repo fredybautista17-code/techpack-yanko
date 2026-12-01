@@ -21,6 +21,18 @@ export function esProcesoRollo(proceso) {
   return normaliza(proceso).startsWith(PROCESO_SUBLIMACION_ROLLO);
 }
 
+// (2026-12-01, a pedido de Fredy) Sublimación PIEZA A PIEZA: en Nómina el proceso es «CALANDRAR» (su precio máximo sale de la ficha técnica, insumo con ese mismo
+// nombre) y en Busint las piezas de la planta 1018 vienen como «SUBLIMACION» por lote. Misma lógica en functions/sublimacion-busint.js.
+export const PROCESO_CALANDRAR = "CALANDRAR";
+export const PROCESO_BUSINT_PIEZAS = "SUBLIMACION";
+export function esProcesoCalandrar(proceso) {
+  return normaliza(proceso).startsWith(PROCESO_CALANDRAR);
+}
+// Nombre con el que Busint conoce el proceso (para buscar sus piezas por lote). Los demás procesos se llaman igual en los dos lados.
+export function procesoBusintDe(proceso) {
+  return esProcesoCalandrar(proceso) ? PROCESO_BUSINT_PIEZAS : proceso;
+}
+
 // Metros ya registrados por entrada (suma de TODAS las personas y fechas). Solo filas del proceso rollo que traen `entradaBusint`; `excluirId` deja fuera un
 // registro (para validar su edición).
 export function registradoPorEntrada(produccion, excluirId = null) {
