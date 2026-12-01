@@ -64,6 +64,11 @@ export function PanelPiezas({ ctx }) {
         </>
       )}
 
+      {piezas.sinFecha.length > 0 && (
+        <div style={{ marginBottom: 10, padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>
+          Busint trae piezas sublimadas sin una fecha válida, por eso no aparecen en ningún mes: {piezas.sinFecha.map((x) => `lote ${x.numLote}${x.ref ? ` ${x.ref}` : ""} (${num(x.piezas)} pzs)`).join(", ")}.
+        </div>
+      )}
       {piezas.excedidas.length > 0 && (
         <div style={{ marginBottom: 10, padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>
           Hay piezas registradas de más (Busint tiene menos de lo registrado): {piezas.excedidas.map((x) => `lote ${x.numLote} (${num(x.registradas)} de ${num(x.piezas)})`).join(", ")}. Revisa esos registros en Nómina.

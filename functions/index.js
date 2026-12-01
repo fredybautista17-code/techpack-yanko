@@ -18502,12 +18502,14 @@ exports.getPiezasSublimacionBusint = onCallAuth(
     (cabecera || []).forEach((f) => {
       const num = f?.Entrada;
       if (num === undefined || num === null) return;
-      const fecha = fechaISODesdeCampoBusintBD(mejorFechaCabeceraBusintBD(f));
+      // Fecha en que se digitó el documento (la que muestra Busint) y, si no viene válida, FechaFin / FECHAINI: se prueba cada una por separado (la de mejorFechaCabeceraBusintBD
+      // se queda con la primera que EXISTE aunque no sea válida, y esas entradas se perdían).
+      const fecha = [f?.Fecha, f?.FechaFin, f?.FECHAINI].map(fechaISODesdeCampoBusintBD).find(Boolean) || null;
       if (fecha) fechasEntrada.set(String(num), fecha);
       if (f?.Codplanta !== undefined && f?.Codplanta !== null) codplantaPorEntrada.set(String(num), Number(f.Codplanta));
     });
-    const lotes = sub.piezasSublimacionPorLote({ filasRef: filasRef || [], fechasEntrada, codplantaPorEntrada, plantasPropias: CODPLANTAS_PROPIAS });
-    return { generado: new Date().toISOString(), lotes };
+    const { lotes, sinFecha } = sub.piezasSublimacionPorLote({ filasRef: filasRef || [], fechasEntrada, codplantaPorEntrada, plantasPropias: CODPLANTAS_PROPIAS });
+    return { generado: new Date().toISOString(), lotes, sinFecha };
   }
 );
 

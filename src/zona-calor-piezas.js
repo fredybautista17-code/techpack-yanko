@@ -13,7 +13,7 @@ const r2 = (n) => Math.round((NUM(n) + Number.EPSILON) * 100) / 100;
 const claveLote = (v) => String(v ?? "").trim().replace(/\.0+$/, "");
 const primerNombre = (n) => String(n || "").trim().split(/\s+/)[0] || "";
 
-export function piezasDelMes({ lotes, produccion, mm, hastaISO = null }) {
+export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha = [] }) {
   const registros = (produccion || []).filter((p) => p && esProcesoCalandrar(p.proceso));
   const porLote = new Map();
   registros.forEach((p) => {
@@ -70,6 +70,8 @@ export function piezasDelMes({ lotes, produccion, mm, hastaISO = null }) {
   });
   return {
     lista, porReferencia, pendientes,
+    // Lotes con entradas de Busint sin fecha válida: no se pueden ubicar en un mes, se avisan para que no se pierdan en silencio.
+    sinFecha: (sinFecha || []).map((x) => ({ numLote: claveLote(x.numLote), ref: x.ref || "", piezas: r2(x.piezas) })),
     excedidas: lista.filter((x) => x.estado === "excedida"),
     huerfanos: [...huerfanos.entries()].map(([numLote, registradas]) => ({ numLote, registradas })),
     totales: {

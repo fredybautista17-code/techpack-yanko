@@ -5,7 +5,7 @@ const sub = require("../functions/sublimacion-busint");
 
 describe("piezasSublimacionPorLote (Busint)", () => {
   const fechas = new Map([["1", "2026-11-18"], ["2", "2026-11-20"], ["3", "2026-11-21"], ["4", "2026-10-02"], ["5", "2025-12-30"]]);
-  const plantas = new Map([["1", 1018], ["2", 1018], ["3", 1015], ["4", 1018], ["5", 1018]]);
+  const plantas = new Map([["1", 1018], ["2", 1018], ["3", 1015], ["4", 1018], ["5", 1018], ["99", 1018]]);
   const filas = [
     { Entrada: 1, NumLote: 7603, Proceso: "SUBLIMACION", Total: 1000, Costo: 850, Ref: "MANGA" },
     { Entrada: 2, NumLote: "7603", Proceso: "SUBLIMACION", Total: 1040, Costo: 850, Ref: "MANGA" },
@@ -18,12 +18,16 @@ describe("piezasSublimacionPorLote (Busint)", () => {
   ];
   test("suma piezas y valor por lote, solo SUBLIMACION de plantas propias desde 2026, de la entrada más nueva a la más vieja", () => {
     const r = sub.piezasSublimacionPorLote({ filasRef: filas, fechasEntrada: fechas, codplantaPorEntrada: plantas, plantasPropias: new Set([1002, 1021, 1018]) });
-    expect(r).toEqual([
+    expect(r.lotes).toEqual([
       { numLote: "7603", ref: "MANGA", primera: "2026-11-18", fecha: "2026-11-20", piezas: 2040, valor: 1734000, cobro: 850, entradas: 2 },
       { numLote: "7551", ref: "UNI-01", primera: "2026-10-02", fecha: "2026-10-02", piezas: 120, valor: 427200, cobro: 3560, entradas: 1 },
     ]);
   });
-  test("tolera vacío", () => { expect(sub.piezasSublimacionPorLote({ filasRef: null, fechasEntrada: new Map(), codplantaPorEntrada: new Map() })).toEqual([]); });
+  test("las entradas sin fecha válida salen aparte en vez de perderse", () => {
+    const r = sub.piezasSublimacionPorLote({ filasRef: filas, fechasEntrada: fechas, codplantaPorEntrada: plantas, plantasPropias: new Set([1002, 1021, 1018]) });
+    expect(r.sinFecha).toEqual([{ numLote: "7777", ref: "", piezas: 9 }]);
+  });
+  test("tolera vacío", () => { expect(sub.piezasSublimacionPorLote({ filasRef: null, fechasEntrada: new Map(), codplantaPorEntrada: new Map() })).toEqual({ lotes: [], sinFecha: [] }); });
 });
 
 describe("piezasDelMes (Busint vs Nómina CALANDRAR)", () => {
@@ -64,6 +68,9 @@ describe("piezasDelMes (Busint vs Nómina CALANDRAR)", () => {
   test("un registro del mes con un lote que Busint no trae sale como huérfano; el proceso rollo no cuenta", () => {
     const r = piezasDelMes({ lotes, produccion: [reg("9999", 30, 600, "A"), reg("9998", 5, 600, "A", { fecha: "2026-10-01" })], mm: "2026-11" });
     expect(r.huerfanos).toEqual([{ numLote: "9999", registradas: 30 }]);
+  });
+  test("pasa los lotes sin fecha para avisarlos", () => {
+    expect(piezasDelMes({ lotes, produccion, mm: "2026-11", sinFecha: [{ numLote: "7777", ref: "CAMICU", piezas: 50 }] }).sinFecha).toEqual([{ numLote: "7777", ref: "CAMICU", piezas: 50 }]);
   });
   test("hasta una fecha deja fuera los lotes posteriores, y tolera datos vacíos", () => {
     expect(piezasDelMes({ lotes, produccion, mm: "2026-11", hastaISO: "2026-11-20" }).lista.map((x) => x.numLote)).toEqual(["7603"]);

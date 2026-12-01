@@ -145,7 +145,7 @@ export function useZonaCalor(trabajadores, produccion = []) {
     diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo,
   }), [personasConExtras, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
   // Piezas de Busint (pieza a pieza) del mes frente a lo registrado en Nómina como CALANDRAR; `leidas` = ya vinieron de Busint.
-  const piezas = useMemo(() => ({ ...piezasDelMes({ lotes: piezasBusint?.lotes || [], produccion, mm, hastaISO }), leidas: !!piezasBusint }), [piezasBusint, produccion, mm, hastaISO]);
+  const piezas = useMemo(() => ({ ...piezasDelMes({ lotes: piezasBusint?.lotes || [], sinFecha: piezasBusint?.sinFecha || [], produccion, mm, hastaISO }), leidas: !!piezasBusint }), [piezasBusint, produccion, mm, hastaISO]);
   // Entradas de Busint (rollo a rollo) del mes frente a lo que Nómina tiene registrado por entrada; `leidas` = ya vinieron de Busint (la caché vieja no las trae).
   const entradasRollo = useMemo(() => ({ ...saldosEntradasRollo({ entradas: datos?.entradas || [], produccion, mm }), leidas: Array.isArray(datos?.entradas) }), [datos, produccion, mm]);
 
