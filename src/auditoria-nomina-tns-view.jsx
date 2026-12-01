@@ -1,7 +1,7 @@
 // Pantalla «🛡 Auditoría» de Nómina → Administrativo → Comparar con TNS. La lógica está en ./auditoria-nomina-tns.js (con pruebas).
 // Trae el Balance de TNS de uno o varios meses para Yanko e Indutex, lo cruza con lo liquidado en ATLAS y explica cada diferencia
 // (incluida la causa por motivo de ausencia). SOLO LEE: no escribe nada en TNS ni en ATLAS.
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { CONCEPTOS, ITEMS_CHECKLIST, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre, sucursalTNS, ausenciasFiscalesDelMes } from "./auditoria-nomina-tns";
 import { MOTIVOS_FISCALES } from "./ausencias-dashboard";
 
@@ -87,6 +87,9 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
   const [filtro, setFiltro] = useState("revisar");
   const [buscar, setBuscar] = useState("");
   const [abiertos, setAbiertos] = useState({});
+  const [itemSel, setItemSel] = useState(null); // ítem del checklist pulsado: la lista de abajo muestra ATLAS | TNS | Diferencia de ese ítem
+  const [itemTodos, setItemTodos] = useState(false);
+  const listaRef = useRef(null);
 
   const tol = Number(tolerancia) || 0;
   const meses = mesesEntre(desde, hasta, 6);
@@ -124,6 +127,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
     setSel((s) => (s && nuevo[s] ? s : primero));
     setFiltro(nuevo[primero]?.comp?.nCuentas === 0 ? "todos" : "revisar");
     setAbiertos({});
+    setItemSel(null);
   }
 
   // Ausencias fiscales de cada trabajador en el mes (para explicar las diferencias).
@@ -147,11 +151,14 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
 
   const actual = sel ? resumenes[sel] : null;
   const [selEmp, selMes] = sel ? sel.split("|") : ["", ""];
+  const itemActivo = itemSel ? ITEMS_CHECKLIST.find((i) => i.key === itemSel) : null;
   const filasVista = actual && !actual.error
     ? actual.filas
-      .filter((f) => filtro === "todos" || f.diag.estado === filtro)
+      .filter((f) => (itemActivo ? ["ok", "mal"].includes(f.diag.items?.[itemActivo.key]) && (itemTodos || f.diag.items[itemActivo.key] === "mal") : filtro === "todos" || f.diag.estado === filtro))
       .filter((f) => !buscar.trim() || f.nombre.toLowerCase().includes(buscar.trim().toLowerCase()) || String(f.cedula).includes(buscar.trim()))
-      .sort((a, b) => (a.diag.estado === "cuadra") - (b.diag.estado === "cuadra") || difItems(b) - difItems(a) || a.nombre.localeCompare(b.nombre, "es"))
+      .sort((a, b) => (itemActivo
+        ? Math.abs(b.difs[itemActivo.key].d) - Math.abs(a.difs[itemActivo.key].d)
+        : (a.diag.estado === "cuadra") - (b.diag.estado === "cuadra") || difItems(b) - difItems(a)) || a.nombre.localeCompare(b.nombre, "es"))
     : [];
 
   function exportar() {
@@ -164,10 +171,25 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
   }
 
   const hayResultados = Object.keys(crudos).length > 0;
-  const kpi = (label, valor, color, bg, sub) => (
-    <div style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 130 }}>
+  const irALista = () => setTimeout(() => listaRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }), 60);
+  const verItem = (key) => {
+    if (itemSel === key) { setItemSel(null); return; }
+    setItemSel(key); setItemTodos(false); setBuscar(""); setAbiertos({}); irALista();
+  };
+  const verGrupo = (g) => {
+    if (!itemSel && filtro === g) { setFiltro("todos"); return; }
+    setItemSel(null); setFiltro(g); setBuscar(""); setAbiertos({}); irALista();
+  };
+  const pulsable = (onClick, activo, color) => (onClick ? {
+    role: "button", tabIndex: 0, "aria-pressed": !!activo, onClick,
+    onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } },
+    style: { cursor: "pointer", outline: activo ? `2px solid ${color}` : "none", outlineOffset: 1 },
+  } : { style: {} });
+  const kpi = (label, valor, color, bg, sub, onClick, activo) => (
+    <div {...pulsable(onClick, activo, color)} style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 130, ...pulsable(onClick, activo, color).style }}>
       <div style={{ fontSize: 22, fontWeight: 900, color, lineHeight: 1 }}>{valor}</div>
       <div style={{ fontSize: 11, color: K.slate, marginTop: 4, fontWeight: 600 }}>{label}</div>
+      {onClick && <div style={{ fontSize: 10.5, color: K.slate, marginTop: 3 }}>{activo ? "▾ Viendo abajo" : "Pulsa para ver"}</div>}
       {sub && <div style={{ fontSize: 11, color, fontWeight: 700, marginTop: 2 }}>{sub}</div>}
     </div>
   );
@@ -213,7 +235,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
             if (!r) return null;
             const on = sel === k;
             return (
-              <button key={k} type="button" onClick={() => { setSel(k); setFiltro(r.sinDatosTns ? "todos" : "revisar"); setAbiertos({}); }} style={{ textAlign: "left", fontFamily: "inherit", color: K.ink, background: K.white, border: `1px solid ${on ? K.seam : K.border}`, boxShadow: on ? `0 0 0 2px ${K.seam}` : "none", borderRadius: 14, padding: "14px 16px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
+              <button key={k} type="button" onClick={() => { setSel(k); setFiltro(r.sinDatosTns ? "todos" : "revisar"); setAbiertos({}); setItemSel(null); }} style={{ textAlign: "left", fontFamily: "inherit", color: K.ink, background: K.white, border: `1px solid ${on ? K.seam : K.border}`, boxShadow: on ? `0 0 0 2px ${K.seam}` : "none", borderRadius: 14, padding: "14px 16px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <b style={{ fontSize: 14 }}>{etiquetaEmp}</b><span style={{ fontSize: 12, color: K.slate }}>{nombreMes(mes)}</span>
                 </div>
@@ -252,10 +274,10 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
               </>
             ) : (
               <>
-                {kpi("Cuadran", actual.cuadran, K.green, K.greenBg)}
-                {kpi("Por revisar", actual.revisar, K.amber, K.amberBg)}
-                {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg)}
-                {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg)}
+                {kpi("Cuadran", actual.cuadran, K.green, K.greenBg, null, actual.cuadran ? () => verGrupo("cuadra") : null, !itemSel && filtro === "cuadra")}
+                {kpi("Por revisar", actual.revisar, K.amber, K.amberBg, null, actual.revisar ? () => verGrupo("revisar") : null, !itemSel && filtro === "revisar")}
+                {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg, null, actual.soloTns ? () => verGrupo("soloTns") : null, !itemSel && filtro === "soloTns")}
+                {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg, null, actual.soloAtlas ? () => verGrupo("soloAtlas") : null, !itemSel && filtro === "soloAtlas")}
                 {kpi("Diferencia total (sin intereses)", money(actual.difDecisiva), Math.abs(actual.difDecisiva) > tol ? K.red : K.green, Math.abs(actual.difDecisiva) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.atlasDecisivo)} · TNS ${money(actual.tnsDecisivo)}`)}
               </>
             )}
@@ -270,8 +292,9 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                 const todoOk = comparables > 0 && c.mal === 0;
                 const color = actual.sinDatosTns || !comparables ? K.slate : todoOk ? K.green : K.amber;
                 const bg = actual.sinDatosTns || !comparables ? K.canvas : todoOk ? K.greenBg : K.amberBg;
+                const pz = pulsable(!actual.sinDatosTns && comparables ? () => verItem(c.key) : null, itemSel === c.key, color);
                 return (
-                  <div key={c.key} style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px" }}>
+                  <div key={c.key} {...pz} style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px", ...pz.style }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                       <b style={{ fontSize: 13.5, color: K.ink }}>{c.label}</b>
                       <span style={{ fontSize: 16, color }}>{actual.sinDatosTns || !comparables ? "—" : todoOk ? "✔" : "⚠"}</span>
@@ -280,6 +303,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       <>
                         <div style={{ fontSize: 20, fontWeight: 900, color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{c.ok} <span style={{ fontSize: 12, fontWeight: 700, color: K.slate }}>de {comparables} cuadran</span></div>
                         <div style={{ height: 6, borderRadius: 4, background: K.track, marginTop: 6, overflow: "hidden" }}><div style={{ width: `${(c.ok / comparables) * 100}%`, height: "100%", background: K.green }} /></div>
+                        <div style={{ fontSize: 11, color: K.slate, marginTop: 5 }}>{itemSel === c.key ? "▾ Viendo abajo" : "Pulsa para ver el detalle"}</div>
                         {c.mal > 0 && (c.informativo ? <div style={{ fontSize: 11.5, color: K.amber, fontWeight: 700, marginTop: 5 }}>Diferencia de método con TNS · no cuenta en «por revisar»</div> : <div style={{ fontSize: 11.5, color: K.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>)}
                       </>
                     )}
@@ -330,19 +354,31 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
             </div>
           </div>
 
-          <div style={panel}>
+          <div style={{ ...panel, scrollMarginTop: 12 }} ref={listaRef}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
               <div style={{ fontWeight: 800, fontSize: 15, marginRight: 6 }}>Por trabajador</div>
               <div style={{ display: "inline-flex", background: K.white, border: `1px solid ${K.border}`, borderRadius: 10, padding: 3, gap: 2, flexWrap: "wrap" }}>
                 {[["revisar", `Por revisar (${actual.revisar})`], ["soloTns", `Solo TNS (${actual.soloTns})`], ["soloAtlas", `Solo ATLAS (${actual.soloAtlas})`], ["cuadra", `Cuadran (${actual.cuadran})`], ["todos", `Todos (${actual.total})`]].map(([v, l]) => (
-                  <button key={v} type="button" onClick={() => setFiltro(v)} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, padding: "6px 11px", borderRadius: 8, background: filtro === v ? K.ink : "transparent", color: filtro === v ? "#fff" : K.slate }}>{l}</button>
+                  <button key={v} type="button" onClick={() => { setItemSel(null); setFiltro(v); }} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, padding: "6px 11px", borderRadius: 8, background: !itemSel && filtro === v ? K.ink : "transparent", color: !itemSel && filtro === v ? "#fff" : K.slate }}>{l}</button>
                 ))}
               </div>
               <input value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Buscar trabajador o cédula…" style={{ ...campo, marginLeft: "auto", minWidth: 220 }} aria-label="Buscar trabajador o cédula" />
             </div>
+            {itemActivo && (
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, background: K.canvas, border: `1px solid ${K.border}`, borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>
+                <b style={{ fontSize: 13 }}>Viendo: {itemActivo.label}{itemActivo.informativo ? " (informativo)" : ""}</b>
+                <span style={{ fontSize: 12, color: K.slate }}>{filasVista.length} {filasVista.length === 1 ? "trabajador" : "trabajadores"}{itemActivo.informativo ? " · diferencia de método con TNS (ATLAS: cesantías del mes × 12 %; TNS sobre el acumulado)" : ""}</span>
+                <span style={{ display: "inline-flex", border: `1px solid ${K.border}`, borderRadius: 8, overflow: "hidden", marginLeft: "auto" }}>
+                  {[[false, "Solo los que no cuadran"], [true, "Todos"]].map(([v, t]) => (
+                    <button key={t} type="button" onClick={() => setItemTodos(v)} aria-pressed={itemTodos === v} style={{ border: "none", padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: itemTodos === v ? K.ink : K.white, color: itemTodos === v ? "#fff" : K.slate }}>{t}</button>
+                  ))}
+                </span>
+                <button type="button" onClick={() => setItemSel(null)} style={{ border: `1px solid ${K.border}`, background: K.white, borderRadius: 8, padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 12, color: K.ink }}>✕ Quitar</button>
+              </div>
+            )}
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-                <thead><tr style={{ background: K.ink }}>{["Estado", "Trabajador", ...ITEMS_CHECKLIST.map((i) => i.label), "Causa probable"].map((c, i) => <th key={c} style={{ ...th, textAlign: i >= 2 && i < 2 + ITEMS_CHECKLIST.length ? "center" : "left" }}>{c}</th>)}</tr></thead>
+                <thead><tr style={{ background: K.ink }}>{(itemActivo ? ["Estado", "Trabajador", "ATLAS", "TNS", "Diferencia", "Causa probable"] : ["Estado", "Trabajador", ...ITEMS_CHECKLIST.map((i) => i.label), "Causa probable"]).map((c, i) => <th key={c} style={{ ...th, textAlign: itemActivo ? (i >= 2 && i <= 4 ? "right" : "left") : (i >= 2 && i < 2 + ITEMS_CHECKLIST.length ? "center" : "left") }}>{c}</th>)}</tr></thead>
                 <tbody>
                   {filasVista.map((f) => {
                     const abierto = !!abiertos[f.id];
@@ -352,11 +388,18 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                         <tr onClick={() => setAbiertos({ ...abiertos, [f.id]: !abierto })} style={{ cursor: "pointer", background: abierto ? "#EFE6D8" : "transparent" }}>
                           <td style={td}><ChipEstado estado={f.diag.estado} /></td>
                           <td style={td}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ color: K.slate, width: 12 }}>{abierto ? "▾" : "▸"}</span><span><b>{f.nombre}</b><span style={{ display: "block", fontSize: 11.5, color: K.slate }}>{f.cedula || "sin cédula"}</span></span></span></td>
-                          {ITEMS_CHECKLIST.map((i) => <td key={i.key} style={{ ...td, textAlign: "center" }}><Casilla fila={f} k={i.key} sinDatosTns={actual.sinDatosTns} tol={tol} /></td>)}
+                          {itemActivo ? (() => {
+                            const x = f.difs[itemActivo.key];
+                            return (<>
+                              <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money(x.a)}</td>
+                              <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money(x.t)}</td>
+                              <td style={{ ...td, textAlign: "right" }}><Casilla fila={f} k={itemActivo.key} sinDatosTns={actual.sinDatosTns} tol={tol} /></td>
+                            </>);
+                          })() : ITEMS_CHECKLIST.map((i) => <td key={i.key} style={{ ...td, textAlign: "center" }}><Casilla fila={f} k={i.key} sinDatosTns={actual.sinDatosTns} tol={tol} /></td>)}
                           <td style={{ ...td, maxWidth: 360 }}>{actual.sinDatosTns ? <span style={{ fontSize: 12, color: K.slate }}>TNS aún no contabiliza este mes: valores de ATLAS.</span> : principal ? <span style={{ fontSize: 12, color: NIVEL[principal.nivel].fg }}>{principal.texto}</span> : <span style={{ color: K.slate }}>—</span>}</td>
                         </tr>
                         {abierto && (
-                          <tr><td colSpan={2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
+                          <tr><td colSpan={itemActivo ? 6 : 2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
                             {f.diag.causas.length > 1 && f.diag.causas.slice(1).map((c) => <div key={c.codigo} style={{ fontSize: 12, color: NIVEL[c.nivel].fg, background: NIVEL[c.nivel].bg, borderRadius: 8, padding: "6px 10px", marginBottom: 6 }}>{c.texto}</div>)}
                             {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).length > 0 && (
                               <div style={{ fontSize: 12, color: K.ink, margin: "6px 0 10px" }}><b>Ausencias del mes en ATLAS:</b> {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).map((a) => `${a.motivo} · ${a.desde}${a.hasta !== a.desde ? ` → ${a.hasta}` : ""} · ${a.dias} ${a.dias === 1 ? "día" : "días"}`).join("  |  ")}</div>
@@ -377,7 +420,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       </React.Fragment>
                     );
                   })}
-                  {!filasVista.length && <tr><td colSpan={2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, textAlign: "center", color: K.slate, padding: 30 }}>{filtro === "revisar" ? "No hay trabajadores por revisar con esta tolerancia. 🎉" : "Nadie coincide con el filtro."}</td></tr>}
+                  {!filasVista.length && <tr><td colSpan={itemActivo ? 6 : 2 + ITEMS_CHECKLIST.length + 1} style={{ ...td, textAlign: "center", color: K.slate, padding: 30 }}>{itemActivo ? "Todos cuadran en este ítem ✔" : filtro === "revisar" ? "No hay trabajadores por revisar con esta tolerancia. 🎉" : "Nadie coincide con el filtro."}</td></tr>}
                 </tbody>
               </table>
             </div>
