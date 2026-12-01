@@ -7,7 +7,10 @@ const clave = (v) => String(v ?? "").trim().replace(/\.0+$/, "");
 const col = (fila, re) => Object.keys(fila || {}).find((k) => re.test(k));
 const PLANTA = "1018";
 // Columnas que podrían identificar el lote / la orden / el cliente / la referencia (se detectan por nombre porque no se vieron en vivo).
-const RE_CANDIDATA = /lote|orden|^op$|\bop\b|ref|cliente|pedido|prenda|consec|prod|obs|nota|descrip|numoc|centro|cc/i;
+const RE_CANDIDATA = /lote|orden|^op$|\bop\b|ref|cliente|pedido|prenda|consec|prod|obs|nota|descrip|numoc|centro|cc|operari|emplead|responsab|usuari|trabaj|tercero|persona|asign|elabor|digit|nit\b/i;
+// (2026-12-01) Columnas que podrían decir QUIÉN hizo el trabajo (la encargada asigna la entrada a una persona).
+const RE_PERSONA = /operari|emplead|responsab|usuari|trabaj|tercero|persona|asign|elabor|digit|nit\b/i;
+const RE_LOTE = /lote|orden|^op$|\bop\b|ref|cliente|pedido|consec/i;
 
 function fechaISO(v) {
   if (!v) return "";
@@ -88,10 +91,20 @@ function analizarLoteEnSalidas({ cabSalidas, detSalidas, cabEntradas, nombresCom
   const candCab = resumenCandidatas(cabDesde);
   const candLin = resumenCandidatas(lineasPlanta);
   const llenas = (r) => r.filter((x) => x.conValor > 0 && x.valoresDistintos > 0);
-  const posibles = [
+  // Cabecera de la ENTRADA de la planta (lo que regresa sublimado), para ver si trae a la persona asignada.
+  const cabEPlanta = (cabEntradas || []).filter((f) => {
+    const cP = col(f, /^codplanta$/i);
+    const cF = col(f, /^fecha$/i) || col(f, /^fecha/i);
+    return cP && clave(f[cP]) === PLANTA && (!cF || (fechaISO(f[cF]) || "9999") >= desde);
+  });
+  const candEntCab = resumenCandidatas(cabEPlanta);
+  const todas = [
     ...llenas(candCab).map((x) => ({ donde: "cabecera de la salida", ...x })),
     ...llenas(candLin).map((x) => ({ donde: "líneas de la salida", ...x })),
-  ].filter((x) => /lote|orden|^op$|\bop\b|ref|cliente|pedido|consec/i.test(x.columna));
+    ...llenas(candEntCab).map((x) => ({ donde: "cabecera de la entrada", ...x })),
+  ];
+  const posibles = todas.filter((x) => RE_LOTE.test(x.columna));
+  const posiblesPersona = todas.filter((x) => RE_PERSONA.test(x.columna));
 
   return {
     planta: PLANTA,
@@ -101,11 +114,68 @@ function analizarLoteEnSalidas({ cabSalidas, detSalidas, cabEntradas, nombresCom
     columnasCabeceraEntrada: (cabEntradas || []).length ? Object.keys(cabEntradas[0]) : [],
     candidatasEnCabecera: candCab,
     candidatasEnLineas: candLin,
+    candidatasEnCabeceraEntrada: candEntCab,
+    entradasDeLaPlantaDesde: cabEPlanta.length,
     posiblesCamposDeLote: posibles,
     traeLote: posibles.length > 0,
+    posiblesCamposDePersona: posiblesPersona,
+    traePersona: posiblesPersona.length > 0,
     ultimasSalidas,
     avisos,
   };
 }
 
-module.exports = { analizarLoteEnSalidas, resumenCandidatas, compacta, lleno, PLANTA };
+// (2026-12-01) Las tablas «... plantaproc ref» (detalle por referencia/proceso) traen NumLote, Proceso, Total y Costo por línea; es lo que usa la auditoría
+// Busint vs Nómina. Para la planta 1018 sirve para ver el LOTE y el NOMBRE EXACTO DEL PROCESO con el que Busint registra la sublimación (el proceso de Nómina y
+// el de «Procesos que cuentan para Centro de Costo» deben llamarse igual), sus metros (Total) y el valor que Busint les pone (Costo).
+// filasRef = detalle («… ref»); cabeceras = cabecera con Codplanta y Fecha; reNumero = columna del número (/^entrada$/i o /^salida$/i).
+function analizarReferenciaPlanta({ filasRef, cabeceras, reNumero, planta = PLANTA, desde = "2026-01-01", ultimas = 15 }) {
+  const avisos = [];
+  const porNumero = new Map();
+  (cabeceras || []).forEach((f) => {
+    const cN = col(f, reNumero);
+    const cP = col(f, /^codplanta$/i);
+    if (!cN || !cP || clave(f[cP]) !== planta) return;
+    const cF = col(f, /^fecha$/i) || col(f, /^fecha/i);
+    porNumero.set(clave(f[cN]), fechaISO(f[cF]));
+  });
+  if (!(cabeceras || []).length) avisos.push("No se pudo leer la cabecera.");
+  if (!(filasRef || []).length) avisos.push("La tabla «ref» vino vacía o no se pudo leer.");
+  const cNumRef = (filasRef || []).length ? col(filasRef[0], reNumero) : null;
+  if ((filasRef || []).length && !cNumRef) avisos.push("La tabla «ref» no trae la columna del número de documento.");
+  const filas = [];
+  (filasRef || []).forEach((f) => {
+    if (!cNumRef) return;
+    const k = clave(f[cNumRef]);
+    if (!porNumero.has(k)) return;
+    const fecha = porNumero.get(k);
+    if (fecha && fecha < desde) return;
+    filas.push({ ...compacta(f), _fecha: fecha });
+  });
+  const porProceso = new Map();
+  filas.forEach((f) => {
+    const nombre = String(f.Proceso ?? f.proceso ?? "(sin proceso)").trim();
+    const r = porProceso.get(nombre) || { proceso: nombre, filas: 0, total: 0, valorTotal: 0, lotes: new Set(), ultimaFecha: "" };
+    const total = Number(f.Total ?? f.total ?? f.Cant ?? 0) || 0;
+    r.filas += 1;
+    r.total += total;
+    r.valorTotal += total * (Number(f.Costo ?? f.costo ?? 0) || 0);
+    const lote = f.NumLote ?? f.numLote ?? f.Numlote;
+    if (lleno(lote)) r.lotes.add(String(lote).trim());
+    if (f._fecha && f._fecha > r.ultimaFecha) r.ultimaFecha = f._fecha;
+    porProceso.set(nombre, r);
+  });
+  const procesos = [...porProceso.values()].map((r) => ({
+    proceso: r.proceso, filas: r.filas, total: Math.round(r.total * 100) / 100, valorTotal: Math.round(r.valorTotal), lotes: r.lotes.size, ejemplosDeLote: [...r.lotes].slice(0, 6), ultimaFecha: r.ultimaFecha,
+  })).sort((a, b) => b.filas - a.filas);
+  return {
+    planta,
+    columnas: (filasRef || []).length ? Object.keys(filasRef[0]) : [],
+    filasDeLaPlantaDesde: filas.length,
+    procesos,
+    ultimas: [...filas].sort((a, b) => String(b._fecha || "").localeCompare(String(a._fecha || ""))).slice(0, ultimas),
+    avisos,
+  };
+}
+
+module.exports = { analizarLoteEnSalidas, analizarReferenciaPlanta, resumenCandidatas, compacta, lleno, PLANTA };

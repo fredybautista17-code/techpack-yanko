@@ -17362,6 +17362,8 @@ function BusintCatalogoTestView() {
           <div style={{ display: "flex", gap: 16, marginBottom: 12, fontSize: 13, color: T.slate, flexWrap: "wrap" }}>
             <span>salidas de la planta 1018 este año: <strong style={{ color: T.ink }}>{diagLote.salidasDeLaPlantaDesde}</strong></span>
             <span>¿traen lote u orden?: <strong style={{ color: diagLote.traeLote ? T.jade : T.amber }}>{diagLote.traeLote ? "Sí, hay columnas posibles" : "No se encontró"}</strong></span>
+            <span>¿traen a la persona?: <strong style={{ color: diagLote.traePersona ? T.jade : T.amber }}>{diagLote.traePersona ? "Sí, hay columnas posibles" : "No se encontró"}</strong></span>
+            <span>procesos de la 1018 en Busint: <strong style={{ color: T.ink }}>{(diagLote.refEntradasPlanta1018?.procesos || []).map((x) => x.proceso).join(", ") || "—"}</strong></span>
           </div>
           {(diagLote.avisos || []).length > 0 && (
             <div style={{ padding: "8px 12px", background: T.amberBg, color: T.amber, borderRadius: 8, fontSize: 12, fontWeight: 600, marginBottom: 12 }}>

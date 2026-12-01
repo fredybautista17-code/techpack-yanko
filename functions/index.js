@@ -18602,11 +18602,13 @@ exports.getDiagnosticoLoteSublimacionBusint = onCallAuth(
     const seguro = async (nombre, fn) => {
       try { return await fn(); } catch (err) { advertencias.push(`${nombre}: ${String(err?.message || err).slice(0, 160)}`); return null; }
     };
-    const T = { cabE: "bmp - entrada plantaproc", cabS: "bmp - salida plantaproc", detS: "bmp - salida plantaproc comp" };
-    const [cabE, cabS, detS, comps, tablas] = await Promise.all([
+    const T = { cabE: "bmp - entrada plantaproc", cabS: "bmp - salida plantaproc", detS: "bmp - salida plantaproc comp", refE: "bmp - entrada plantaproc ref", refS: "bmp - salida plantaproc ref" };
+    const [cabE, cabS, detS, refE, refS, comps, tablas] = await Promise.all([
       seguro(`leer "${T.cabE}"`, () => consultarTablaBusintBDCompleta(T.cabE)),
       seguro(`leer "${T.cabS}"`, () => consultarTablaBusintBDCompleta(T.cabS)),
       seguro(`leer "${T.detS}"`, () => consultarTablaBusintBDCompleta(T.detS)),
+      seguro(`leer "${T.refE}"`, () => consultarTablaBusintBDCompleta(T.refE)),
+      seguro(`leer "${T.refS}"`, () => consultarTablaBusintBDCompleta(T.refS)),
       seguro('leer "estandar componentes prod"', () => consultarTablaBusintBDCompleta("estandar componentes prod")),
       seguro("lista de tablas", async () => {
         const resp = await fetch("https://api-yanko-bd.busint.info/swagger/v1/swagger.json");
@@ -18620,11 +18622,16 @@ exports.getDiagnosticoLoteSublimacionBusint = onCallAuth(
       if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
     });
     const r = dl.analizarLoteEnSalidas({ cabSalidas: cabS || [], detSalidas: detS || [], cabEntradas: cabE || [], nombresComp });
+    // Tablas «ref»: lote (NumLote), nombre exacto del proceso, metros (Total) y valor (Costo) de la planta 1018. Es lo que usa la auditoría Busint vs Nómina.
+    const refEntradas = dl.analizarReferenciaPlanta({ filasRef: refE || [], cabeceras: cabE || [], reNumero: /^entrada$/i });
+    const refSalidas = dl.analizarReferenciaPlanta({ filasRef: refS || [], cabeceras: cabS || [], reNumero: /^salida$/i });
     return {
       generado: new Date().toISOString(),
       ...r,
+      refEntradasPlanta1018: refEntradas,
+      refSalidasPlanta1018: refSalidas,
       tablasDeLotesYOrdenes: (tablas || []).filter((t) => /lote|orden.*prod|ordenes? de prod|pedido|referencia|op\b/i.test(t)).slice(0, 40),
-      avisos: [...advertencias, ...r.avisos],
+      avisos: [...advertencias, ...r.avisos, ...refEntradas.avisos.map((a) => `ref entradas: ${a}`), ...refSalidas.avisos.map((a) => `ref salidas: ${a}`)],
     };
   }
 );

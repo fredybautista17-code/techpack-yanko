@@ -75,3 +75,58 @@ describe("analizarLoteEnSalidas", () => {
     expect(x.ultimasSalidas).toEqual([]);
   });
 });
+
+// ---- (2026-12-01) persona asignada y proceso/lote de las tablas «ref» ----
+const { analizarReferenciaPlanta } = require("../functions/sublimacion-lote-diagnostico");
+
+describe("analizarLoteEnSalidas — persona asignada", () => {
+  test("detecta una columna de operario en la cabecera de la entrada de la planta 1018", () => {
+    const r = analizarLoteEnSalidas({
+      cabSalidas: [{ salida: 1, Fecha: "2026-11-01", Codplanta: 1018 }],
+      detSalidas: [],
+      cabEntradas: [
+        { Entrada: 10, Fecha: "2026-11-02", Codplanta: 1018, Operario: "VICTOR PORRAS" },
+        { Entrada: 11, Fecha: "2026-11-03", Codplanta: 1018, Operario: "" },
+        { Entrada: 12, Fecha: "2026-11-03", Codplanta: 1002, Operario: "OTRO" },
+      ],
+      nombresComp: nombres,
+    });
+    expect(r.entradasDeLaPlantaDesde).toBe(2);
+    expect(r.traePersona).toBe(true);
+    expect(r.posiblesCamposDePersona[0]).toMatchObject({ donde: "cabecera de la entrada", columna: "Operario", conValor: 1, de: 2, ejemplos: ["VICTOR PORRAS"] });
+  });
+  test("sin columna de persona → traePersona falso", () => {
+    const r = analizarLoteEnSalidas({ cabSalidas: [], detSalidas: [], cabEntradas: [{ Entrada: 10, Fecha: "2026-11-02", Codplanta: 1018, NumOC: 5 }], nombresComp: nombres });
+    expect(r.traePersona).toBe(false);
+  });
+});
+
+describe("analizarReferenciaPlanta", () => {
+  const cabeceras = [
+    { Entrada: 100, Fecha: "2026-11-20", Codplanta: 1018 },
+    { Entrada: 101, Fecha: "2026-11-25", Codplanta: 1018 },
+    { Entrada: 102, Fecha: "2026-11-26", Codplanta: 1002 },
+    { Entrada: 90, Fecha: "2025-01-01", Codplanta: 1018 },
+  ];
+  const filasRef = [
+    { Entrada: 100, NumLote: 7568, Proceso: "SUBLIMACION", Total: 15, Costo: 3500 },
+    { Entrada: 101, NumLote: 7568, Proceso: "SUBLIMACION", Total: 20, Costo: 3500 },
+    { Entrada: 101, NumLote: 7570, Proceso: "SUBLIMACION", Total: 5, Costo: 3500 },
+    { Entrada: 102, NumLote: 1, Proceso: "TERMINACION", Total: 288, Costo: 215 },
+    { Entrada: 90, NumLote: 2, Proceso: "SUBLIMACION", Total: 99, Costo: 1 },
+  ];
+  const r = analizarReferenciaPlanta({ filasRef, cabeceras, reNumero: /^entrada$/i });
+  test("solo la planta 1018 y del año", () => { expect(r.filasDeLaPlantaDesde).toBe(3); });
+  test("agrupa por el nombre exacto del proceso con metros, valor y lotes", () => {
+    expect(r.procesos).toEqual([{ proceso: "SUBLIMACION", filas: 3, total: 40, valorTotal: 140000, lotes: 2, ejemplosDeLote: ["7568", "7570"], ultimaFecha: "2026-11-25" }]);
+  });
+  test("lista las últimas líneas con su fecha, de la más nueva a la más vieja", () => {
+    expect(r.ultimas.map((x) => x.Entrada)).toEqual([101, 101, 100]);
+    expect(r.columnas).toEqual(["Entrada", "NumLote", "Proceso", "Total", "Costo"]);
+  });
+  test("avisa si las tablas vienen vacías", () => {
+    const x = analizarReferenciaPlanta({ filasRef: [], cabeceras: [], reNumero: /^entrada$/i });
+    expect(x.avisos.length).toBe(2);
+    expect(x.procesos).toEqual([]);
+  });
+});
