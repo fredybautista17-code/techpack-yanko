@@ -125,6 +125,11 @@ function InicioInventario({ ctx }) {
 
 function CuadreInsumos({ ctx }) {
   const q = ctx.cuadre;
+  // El papel de pieza a pieza sale de las piezas de Busint × los metros de la ficha: hay que traerlas para que el cuadre las cuente.
+  const { piezasBusint, cargandoPiezas, piezasError, cargarPiezas } = ctx;
+  useEffect(() => {
+    if (!piezasBusint && !cargandoPiezas && !piezasError) cargarPiezas();
+  }, [piezasBusint, cargandoPiezas, piezasError, cargarPiezas]);
   const fila = q.filas.find((f) => f.mes === ctx.mm);
   const th = (h, i) => <th key={h} style={{ padding: "8px 10px", textAlign: i === 0 ? "left" : "right", fontSize: 11.5, whiteSpace: "nowrap" }}>{h}</th>;
   return (
@@ -171,7 +176,7 @@ function CuadreInsumos({ ctx }) {
       )}
       {ctx.datos && q.avisos.map((a) => <div key={a.texto} style={{ marginTop: 8, padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>✖ {a.texto}</div>)}
       {ctx.datos && q.mesesAlcanza && <div style={{ marginTop: 8, fontSize: 12.5, color: C.slate }}>Al ritmo de gasto de los meses con trabajo, el papel que debería haber alcanza para unos <b>{fmt1(q.mesesAlcanza)} meses</b>.</div>}
-      {ctx.datos && fila && <div style={{ marginTop: 6, fontSize: 12, color: C.slate }}>Cuando vuelvas a contar físicamente, si queda menos de lo que dice «existencia», la diferencia es gasto que la regla no explica (limpieza, purgas, desperdicio); registra ese conteo como un inventario inicial nuevo. {ctx.hayPapelBusint ? "El papel gastado sale de las salidas de papel a la planta 1018 en Busint." : "Busint no trajo líneas de papel en las salidas; se usaron los metros sublimados."}</div>}
+      {ctx.datos && fila && <div style={{ marginTop: 6, fontSize: 12, color: C.slate }}>Cuando vuelvas a contar físicamente, si queda menos de lo que dice «existencia», la diferencia es gasto que la regla no explica (limpieza, purgas, desperdicio); registra ese conteo como un inventario inicial nuevo. {ctx.hayPapelBusint ? "El papel gastado sale de las salidas de papel a la planta 1018 en Busint." : "Busint no trajo líneas de papel en las salidas; se usaron los metros sublimados."} {ctx.piezasBusint ? (ctx.papelPiezasMes > 0 ? <>Incluye <b>{fmt1(ctx.papelPiezasMes)} m</b> de pieza a pieza (piezas × metros de la ficha de Busint, por la fecha de la última entrada del lote).</> : "En pieza a pieza no hay papel este mes (o las referencias no traen papel en la ficha).") : "Falta traer las piezas de Busint para sumar el papel de pieza a pieza."}</div>}
       {ctx.datos && q.filas.length > 1 && (
         <div style={{ marginTop: 12, overflowX: "auto", border: `1px solid ${C.border}`, borderRadius: 10 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 640 }}>

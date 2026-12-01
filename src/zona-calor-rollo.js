@@ -92,3 +92,12 @@ export function saldosEntradasRollo({ entradas, produccion, mm = null }) {
     },
   };
 }
+
+// (2026-12-01, a pedido de Fredy) Registros AUTOMÁTICOS de Nómina (functions/sublimacion-automatica.js): llevan `origenAutomatico` y `claveAuto`. Si un administrador borra uno,
+// queda una exclusión (colección nomina_auto_exclusiones) con la clave y la cantidad para que la función diaria no vuelva a generar esa cantidad. Misma lógica y mismo nombre
+// de origen en el servidor; mantener igual si cambia. null si el registro no es automático.
+export const ORIGEN_SUBLIMACION_AUTOMATICA = "sublimacion_busint";
+export function exclusionDeRegistroAutomatico(r) {
+  if (!r || r.origenAutomatico !== ORIGEN_SUBLIMACION_AUTOMATICA || !r.claveAuto) return null;
+  return { id: String(r.id), clave: String(r.claveAuto), cantidad: NUM(r.cantidad), proceso: r.proceso || "", fecha: r.fecha || "" };
+}

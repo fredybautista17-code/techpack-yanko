@@ -6,6 +6,8 @@
 export const CAMPOS_REGLAS = [
   { k: "precioCobro", grupo: "cobro", nombre: "Precio que se cobra por metro", desc: "Valor P que Busint usa en la salida a planta. Es lo que «produce» cada metro sublimado.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "manoObraMetro", grupo: "estandar", nombre: "Mano de obra del operador por metro", desc: "Parte del precio que corresponde al operador (Excel de costos). Con ella se mide cuánto «vale» su trabajo frente a su sueldo.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
+  { k: "manoObraMetroPieza", grupo: "pieza", nombre: "Mano de obra del operador por metro (pieza a pieza)", desc: "En pieza a pieza el operador imprime y plancha cada pieza, por eso vale más que en rollo. La mano de obra de cada pieza = metros de papel de la ficha × este valor; es lo que Nómina acredita automáticamente.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
+  { k: "otrosMetroPieza", grupo: "pieza", nombre: "Otros costos fijos por metro (pieza a pieza)", desc: "Luz de impresión + papel marrón + diseño + luz de sublimación de pieza a pieza, por metro de papel (Excel de costos). Con papel y tinta reales da el costo real de la pieza.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "luzImpresion", grupo: "estandar", nombre: "Luz de impresión", desc: "Energía de la impresora por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "papelMarron", grupo: "estandar", nombre: "Papel de reciclaje (marrón)", desc: "Papel de reciclaje (marrón) que protege la tela en la calandra, por metro. No viene en la factura de ESS.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
   { k: "diseno", grupo: "estandar", nombre: "Diseño", desc: "Costo de diseño por metro.", unidad: "$/m", min: 0, max: 100000, decimales: 0 },
@@ -19,6 +21,7 @@ export const CAMPOS_REGLAS = [
 export const GRUPOS_REGLAS = [
   { id: "cobro", titulo: "Lo que se cobra" },
   { id: "estandar", titulo: "Costo estándar por metro (Excel de costos)" },
+  { id: "pieza", titulo: "Pieza a pieza (por metro de papel de la ficha)" },
   { id: "insumos", titulo: "Consumo de insumos" },
   { id: "alertas", titulo: "Alertas" },
 ];
@@ -26,6 +29,8 @@ export const GRUPOS_REGLAS = [
 export const REGLAS_BASE = {
   precioCobro: 3500,
   manoObraMetro: 700,
+  manoObraMetroPieza: 1400,
+  otrosMetroPieza: 1000,
   luzImpresion: 200,
   papelMarron: 10,
   diseno: 100,

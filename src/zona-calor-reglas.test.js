@@ -131,3 +131,17 @@ describe("copia del servidor (functions/zona-calor-reglas.js)", () => {
     expect(servidor.desdeDeMes(undefined)).toBeNull();
   });
 });
+
+describe("reglas de pieza a pieza y reglasDeMes del servidor", () => {
+  test("las dos reglas nuevas existen en cliente y servidor con su valor inicial del Excel", () => {
+    expect(REGLAS_BASE.manoObraMetroPieza).toBe(1400);
+    expect(REGLAS_BASE.otrosMetroPieza).toBe(1000);
+    expect(servidor.REGLAS_BASE.manoObraMetroPieza).toBe(1400);
+  });
+  test("reglasDeMes del servidor da lo mismo que la de la pantalla", () => {
+    const hist = [{ desde: "2026-12-01", reglas: { manoObraMetroPieza: 1500, precioCobro: 3600 } }, { desde: "2027-02-01", reglas: { manoObraMetro: 900 } }];
+    ["2026-11", "2026-12", "2027-01", "2027-02", "2026-12-15"].forEach((mm) => {
+      expect(servidor.reglasDeMes(hist, mm)).toEqual(reglasDeMes(hist, mm).reglas);
+    });
+  });
+});

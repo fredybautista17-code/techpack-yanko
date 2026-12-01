@@ -1,5 +1,6 @@
 // Sublimación pieza a pieza: piezas de Busint por lote (functions/sublimacion-busint.js) frente a lo registrado en Nómina como CALANDRAR (zona-calor-piezas.js).
-import { piezasDelMes } from "./zona-calor-piezas";
+import { piezasDelMes, papelPiezasPorDia } from "./zona-calor-piezas";
+import { exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 
 const sub = require("../functions/sublimacion-busint");
 
@@ -75,5 +76,42 @@ describe("piezasDelMes (Busint vs Nómina CALANDRAR)", () => {
   test("hasta una fecha deja fuera los lotes posteriores, y tolera datos vacíos", () => {
     expect(piezasDelMes({ lotes, produccion, mm: "2026-11", hastaISO: "2026-11-20" }).lista.map((x) => x.numLote)).toEqual(["7603"]);
     expect(piezasDelMes({ mm: "2026-11" })).toMatchObject({ lista: [], totales: { lotes: 0, piezas: 0, faltan: 0 } });
+  });
+});
+
+describe("papel y costo real de pieza a pieza (metros de la ficha de Busint)", () => {
+  const lotes = [
+    { numLote: "7630", ref: "CAMICU", fecha: "2026-12-02", piezas: 100, valor: 335000, cobro: 3350, metrosPorPieza: 0.7, metrosPapel: 70 },
+    { numLote: "7603", ref: "MANGA", fecha: "2026-12-04", piezas: 200, valor: 170000, cobro: 850, metrosPorPieza: 0.18, metrosPapel: 36 },
+    { numLote: "7700", ref: "ZZ99", fecha: "2026-12-04", piezas: 50, valor: 50000, cobro: 1000, metrosPorPieza: null, metrosPapel: null },
+  ];
+  const reglas = { manoObraMetroPieza: 1400 };
+  test("mano de obra y costo real por pieza = metros × tarifa; el margen sale contra lo que cobra Busint", () => {
+    const r = piezasDelMes({ lotes, produccion: [], mm: "2026-12", reglas, costoMetroPieza: 4786 });
+    const camicu = r.lista.find((x) => x.numLote === "7630");
+    expect(camicu).toMatchObject({ metrosPorPieza: 0.7, metrosPapel: 70, manoObraPieza: 980, costoRealPieza: 3350, costoReal: 335000, margen: 0 });
+    expect(r.lista.find((x) => x.numLote === "7603")).toMatchObject({ manoObraPieza: 252, costoRealPieza: 861 });
+    expect(r.totales.metrosPapel).toBe(106);
+    expect(r.totales.manoObraFicha).toBe(980 * 100 + 252 * 200);
+    expect(r.totales.lotesSinFicha).toBe(1);
+  });
+  test("sin facturas no hay costo real, pero sí papel y mano de obra", () => {
+    const r = piezasDelMes({ lotes, produccion: [], mm: "2026-12", reglas, costoMetroPieza: null });
+    expect(r.lista[0]).toMatchObject({ metrosPapel: expect.any(Number), costoRealPieza: null, costoReal: null, margen: null });
+    expect(r.totales.lotesSinCosto).toBe(2);
+    expect(r.totales.costoReal).toBe(0);
+  });
+  test("papelPiezasPorDia suma los metros por la fecha del lote y salta los lotes sin ficha", () => {
+    expect(papelPiezasPorDia(lotes)).toEqual({ "2026-12-02": 70, "2026-12-04": 36 });
+    expect(papelPiezasPorDia(null)).toEqual({});
+  });
+});
+
+describe("exclusionDeRegistroAutomatico", () => {
+  test("solo un registro automático deja exclusión, igual que en el servidor", () => {
+    const auto = { id: "auto_rollo_5100_18050", origenAutomatico: "sublimacion_busint", claveAuto: "rollo_5100", cantidad: 180.5, proceso: "SUBLIMACION ROLLO", fecha: "2026-12-03" };
+    expect(exclusionDeRegistroAutomatico(auto)).toEqual({ id: "auto_rollo_5100_18050", clave: "rollo_5100", cantidad: 180.5, proceso: "SUBLIMACION ROLLO", fecha: "2026-12-03" });
+    expect(exclusionDeRegistroAutomatico({ id: "x", proceso: "CALANDRAR", cantidad: 3 })).toBeNull();
+    expect(require("../functions/sublimacion-automatica").exclusionDeRegistro(auto)).toEqual(exclusionDeRegistroAutomatico(auto));
   });
 });

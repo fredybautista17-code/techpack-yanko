@@ -18454,31 +18454,60 @@ exports.getSublimacionBusint = onCallAuth(
   }
 );
 
+// (2026-12-01) Lecturas de Busint compartidas por las pantallas de Sublimación y por el registro automático en Nómina (solo lectura).
+// Entradas de tela sublimada (rollo a rollo) de la planta 1018, una fila por entrada con sus metros.
+async function leerEntradasRolloBusint() {
+  const sub = require("./sublimacion-busint");
+  let cabE, detE, comps;
+  try {
+    [cabE, detE, comps] = await Promise.all([
+      consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
+      consultarTablaBusintBDCompleta("bmp - entrada plantaproc comp"),
+      consultarTablaBusintBDCompleta("estandar componentes prod"),
+    ]);
+  } catch (err) {
+    throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
+  }
+  const nombresComp = new Map();
+  (comps || []).forEach((c) => {
+    const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
+    if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+  });
+  const r = sub.calcularSublimacion({ cabEntradas: cabE || [], detEntradas: detE || [], cabSalidas: [], detSalidas: [], nombresComp });
+  return sub.entradasParaRegistro(r.entradas);
+}
+// Piezas de la sublimación pieza a pieza por lote (proceso «SUBLIMACION» de las plantas propias): { lotes, sinFecha }.
+async function leerLotesPiezasBusint() {
+  const sub = require("./sublimacion-busint");
+  let filasRef, cabecera;
+  try {
+    [filasRef, cabecera] = await Promise.all([
+      consultarTablaBusintBDCompleta("bmp - entrada plantaproc ref"),
+      consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
+    ]);
+  } catch (err) {
+    throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
+  }
+  const fechasEntrada = new Map();
+  const codplantaPorEntrada = new Map();
+  (cabecera || []).forEach((f) => {
+    const num = f?.Entrada;
+    if (num === undefined || num === null) return;
+    // Fecha en que se digitó el documento (la que muestra Busint) y, si no viene válida, FechaFin / FECHAINI: se prueba cada una por separado (la de mejorFechaCabeceraBusintBD
+    // se queda con la primera que EXISTE aunque no sea válida, y esas entradas se perdían).
+    const fecha = [f?.Fecha, f?.FechaFin, f?.FECHAINI].map(fechaISODesdeCampoBusintBD).find(Boolean) || null;
+    if (fecha) fechasEntrada.set(String(num), fecha);
+    if (f?.Codplanta !== undefined && f?.Codplanta !== null) codplantaPorEntrada.set(String(num), Number(f.Codplanta));
+  });
+  return sub.piezasSublimacionPorLote({ filasRef: filasRef || [], fechasEntrada, codplantaPorEntrada, plantasPropias: CODPLANTAS_PROPIAS });
+}
+
 // (2026-12-01, a pedido de Fredy) Entradas de Sublimación rollo a rollo (planta 1018) con sus metros, para Registrar Producción en Nómina: la encargada elige la entrada
 // y no puede registrar más metros de los que Busint trae. Solo lectura. Más liviana que getSublimacionBusint (3 tablas, sin salidas). Cualquier usuario con sesión:
 // la usa quien registra producción, que no necesariamente puede ver los gastos de planta.
 exports.getEntradasSublimacionRollo = onCallAuth(
   { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
-  async () => {
-    const sub = require("./sublimacion-busint");
-    let cabE, detE, comps;
-    try {
-      [cabE, detE, comps] = await Promise.all([
-        consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
-        consultarTablaBusintBDCompleta("bmp - entrada plantaproc comp"),
-        consultarTablaBusintBDCompleta("estandar componentes prod"),
-      ]);
-    } catch (err) {
-      throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
-    }
-    const nombresComp = new Map();
-    (comps || []).forEach((c) => {
-      const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
-      if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
-    });
-    const r = sub.calcularSublimacion({ cabEntradas: cabE || [], detEntradas: detE || [], cabSalidas: [], detSalidas: [], nombresComp });
-    return { generado: new Date().toISOString(), entradas: sub.entradasParaRegistro(r.entradas) };
-  }
+  async () => ({ generado: new Date().toISOString(), entradas: await leerEntradasRolloBusint() })
 );
 
 // (2026-12-01, a pedido de Fredy) Piezas de la Sublimación PIEZA A PIEZA por lote (proceso «SUBLIMACION» de la planta 1018 en Busint): alimentan la pantalla
@@ -18487,29 +18516,130 @@ exports.getEntradasSublimacionRollo = onCallAuth(
 exports.getPiezasSublimacionBusint = onCallAuth(
   { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
   async () => {
-    const sub = require("./sublimacion-busint");
-    let filasRef, cabecera;
+    const auto = require("./sublimacion-automatica");
+    const { lotes, sinFecha } = await leerLotesPiezasBusint();
+    // (2026-12-01) Metros de papel por pieza de la ficha técnica de Busint («insumos dig»): con ellos cada lote trae su papel gastado y la mano de obra de pieza a pieza.
+    // Si la ficha no se puede leer, el resto sigue y `fichaError` lo dice.
+    let metrosRef = null;
+    let fichaError = "";
     try {
-      [filasRef, cabecera] = await Promise.all([
-        consultarTablaBusintBDCompleta("bmp - entrada plantaproc ref"),
-        consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
-      ]);
+      metrosRef = auto.metrosPapelPorReferencia(await consultarTablaBusintBDCompleta("insumos dig"), normalizarRefComparacion);
     } catch (err) {
-      throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
+      fichaError = String(err?.message || err).slice(0, 200);
     }
-    const fechasEntrada = new Map();
-    const codplantaPorEntrada = new Map();
-    (cabecera || []).forEach((f) => {
-      const num = f?.Entrada;
-      if (num === undefined || num === null) return;
-      // Fecha en que se digitó el documento (la que muestra Busint) y, si no viene válida, FechaFin / FECHAINI: se prueba cada una por separado (la de mejorFechaCabeceraBusintBD
-      // se queda con la primera que EXISTE aunque no sea válida, y esas entradas se perdían).
-      const fecha = [f?.Fecha, f?.FechaFin, f?.FECHAINI].map(fechaISODesdeCampoBusintBD).find(Boolean) || null;
-      if (fecha) fechasEntrada.set(String(num), fecha);
-      if (f?.Codplanta !== undefined && f?.Codplanta !== null) codplantaPorEntrada.set(String(num), Number(f.Codplanta));
+    const conMetros = lotes.map((l) => {
+      const m = metrosRef ? metrosRef.get(normalizarRefComparacion(l.ref)) : null;
+      return m ? { ...l, metrosPorPieza: m.metros, metrosPapel: Math.round(l.piezas * m.metros * 100) / 100 } : { ...l, metrosPorPieza: null, metrosPapel: null };
     });
-    const { lotes, sinFecha } = sub.piezasSublimacionPorLote({ filasRef: filasRef || [], fechasEntrada, codplantaPorEntrada, plantasPropias: CODPLANTAS_PROPIAS });
-    return { generado: new Date().toISOString(), lotes, sinFecha };
+    return { generado: new Date().toISOString(), lotes: conMetros, sinFecha, fichaError };
+  }
+);
+
+// (2026-12-01, a pedido de Fredy) REGISTRO AUTOMÁTICO EN NÓMINA de la Sublimación de Busint: acredita solo, a la persona asignada a Sublimación, los metros de cada entrada
+// (rollo a rollo, «SUBLIMACION ROLLO») y las piezas de cada lote (pieza a pieza, «CALANDRAR», con la mano de obra = metros de papel de la ficha × valor por metro de las
+// Reglas y precios). La lógica está en functions/sublimacion-automatica.js (pura, con pruebas); aquí solo se lee Busint y Firestore y se escriben los registros NUEVOS
+// (nunca se modifica ni se borra uno existente: si ya existe el id se salta). Corre solo cada mañana (sublimacionAutomaticaDiaria) y con el botón de la pantalla
+// (generarSublimacionAutomatica, con «simular» para ver antes qué haría). El resultado de la última corrida queda en zona_calor_auto_estado/ultimo.
+async function ejecutarSublimacionAutomatica({ simular = false, desde, origen = "programada", quien = "" }) {
+  const auto = require("./sublimacion-automatica");
+  const reglasMod = require("./zona-calor-reglas");
+  const desdeFecha = /^\d{4}-\d{2}-\d{2}$/.test(String(desde || "")) && String(desde) >= "2026-10-01" && String(desde) <= "2100-01-01" ? String(desde) : auto.DESDE_DEFECTO;
+  const [entradasRollo, piezas, filasInsumos, trabSnap, prodSnap, exclSnap, regSnap] = await Promise.all([
+    leerEntradasRolloBusint(),
+    leerLotesPiezasBusint(),
+    consultarTablaBusintBDCompleta("insumos dig").catch((err) => { throw new HttpsError("unavailable", `No se pudo leer las fichas técnicas de Busint: ${err?.message || String(err)}`); }),
+    db.collection("nomina_trabajadores").get(),
+    db.collection("nomina_produccion").get(),
+    db.collection("nomina_auto_exclusiones").get(),
+    db.collection("zona_calor_reglas").get(),
+  ]);
+  const trabajadores = trabSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const produccion = prodSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const exclusiones = exclSnap.docs.map((d) => d.data());
+  const historial = regSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const metrosRef = auto.metrosPapelPorReferencia(filasInsumos, normalizarRefComparacion);
+  const quienPersona = auto.personaDeSublimacion(trabajadores);
+  const ahoraISO = new Date().toISOString();
+  const plan = auto.planificar({
+    entradasRollo,
+    lotesPiezas: piezas.lotes,
+    metrosDe: (ref) => metrosRef.get(normalizarRefComparacion(ref)) || null,
+    reglasDe: (fecha) => reglasMod.reglasDeMes(historial, fecha),
+    persona: quienPersona.persona,
+    produccion,
+    exclusiones,
+    desde: desdeFecha,
+    ahoraISO,
+  });
+  const resumenCrear = plan.crear.map((r) => ({
+    id: r.id, tipo: r.proceso === auto.PROCESO_ROLLO ? "rollo" : "pieza", fecha: r.fecha, cantidad: r.cantidad, precioUnidad: r.precioUnidad, total: r.total,
+    referencia: r.referencia || "", numLote: r.numLote || "", entradaBusint: r.entradaBusint || "",
+  }));
+  let creados = 0;
+  let yaExistian = 0;
+  if (!simular) {
+    for (const r of plan.crear) {
+      try {
+        await db.collection("nomina_produccion").doc(r.id).create(r);
+        creados += 1;
+      } catch (err) {
+        if (err?.code === 6 || /already exists/i.test(String(err?.message || ""))) yaExistian += 1;
+        else throw err;
+      }
+    }
+  }
+  const avisos = [];
+  if (!quienPersona.persona) {
+    avisos.push(quienPersona.motivo === "varias_personas"
+      ? `Hay varias personas asignadas a Sublimación (${quienPersona.candidatas.join(", ")}): deja solo una en Nómina → Trabajadores → «Proceso de Zona Calor» y no se genera nada hasta entonces.`
+      : "Ninguna persona activa está asignada a Sublimación: en Nómina → Trabajadores edita a la persona de Zona Calor y elige «Proceso de Zona Calor: Sublimación». No se genera nada hasta entonces.");
+  }
+  const sinMetros = plan.omitidos.filter((o) => o.motivo === "sin_metros_papel");
+  if (sinMetros.length) {
+    const refs = [...new Set(sinMetros.map((o) => o.ref).filter(Boolean))];
+    avisos.push(`${sinMetros.length} lote(s) sin generar porque la ficha técnica de Busint no trae el papel de sublimación (referencia${refs.length === 1 ? "" : "s"} ${refs.join(", ")}). Hay que agregar el papel en la ficha.`);
+  }
+  if (piezas.sinFecha?.length) avisos.push(`${piezas.sinFecha.length} lote(s) con entrada sin fecha válida en Busint (${piezas.sinFecha.map((x) => x.numLote).join(", ")}): no se pueden ubicar en el tiempo y no se generan.`);
+  const resultado = {
+    generado: ahoraISO, origen, simular: !!simular, desde: desdeFecha, quien,
+    persona: quienPersona.persona, motivoPersona: quienPersona.motivo, candidatas: quienPersona.candidatas,
+    resumen: { ...plan.resumen, porCrear: plan.crear.length, creados, yaExistian, omitidos: plan.omitidos.length, totalValor: Math.round(plan.crear.reduce((t, r) => t + r.total, 0)) },
+    crear: resumenCrear.slice(0, 300), omitidos: plan.omitidos.slice(0, 300), avisos,
+  };
+  if (!simular) {
+    await db.collection("zona_calor_auto_estado").doc("ultimo").set({ ...resultado, crear: resumenCrear.slice(0, 100), omitidos: plan.omitidos.slice(0, 100), error: "" });
+    logger.info("Sublimación automática", { origen, desde: desdeFecha, creados, omitidos: plan.omitidos.length });
+  }
+  return resultado;
+}
+
+exports.sublimacionAutomaticaDiaria = onSchedule(
+  { schedule: "30 6 * * *", timeZone: "America/Bogota", secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 540, memory: "1GiB" },
+  async () => {
+    try {
+      await ejecutarSublimacionAutomatica({ simular: false, origen: "programada" });
+    } catch (err) {
+      logger.error("sublimacionAutomaticaDiaria falló", { error: String(err) });
+      await db.collection("zona_calor_auto_estado").doc("ultimo").set({ generado: new Date().toISOString(), origen: "programada", error: String(err?.message || err).slice(0, 300) }, { merge: true });
+    }
+  }
+);
+
+// Botón de la pantalla «Sublimación pieza a pieza»: `soloEstado` devuelve lo de la última corrida (sin leer Busint); `simular` calcula lo que crearía sin escribir nada;
+// sin ninguno de los dos genera los registros. `desde` (solo administrador) cambia la fecha de inicio, p. ej. 2026-11-01 para cargar noviembre.
+exports.generarSublimacionAutomatica = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 540, memory: "1GiB" },
+  async (request) => {
+    const usuarioDoc = await verificarLlamadorPuedeTraerGastosPlanta(request);
+    const u = usuarioDoc.data();
+    const d = request.data || {};
+    if (d.soloEstado) {
+      const snap = await db.collection("zona_calor_auto_estado").doc("ultimo").get();
+      return { estado: snap.exists ? snap.data() : null };
+    }
+    const auto = require("./sublimacion-automatica");
+    if (d.desde && String(d.desde) !== auto.DESDE_DEFECTO && !u.isAdmin) throw new HttpsError("permission-denied", "Solo el administrador puede cambiar la fecha de inicio.");
+    return await ejecutarSublimacionAutomatica({ simular: !!d.simular, desde: d.desde, origen: "boton", quien: String(u.name || u.email || "") });
   }
 );
 

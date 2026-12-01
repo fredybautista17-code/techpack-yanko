@@ -19,7 +19,7 @@ import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, 
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
-import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
   authDomain: "techpack-yanko-f37b8.firebaseapp.com",
@@ -18822,7 +18822,12 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       }
     }
   }
-  async function borrarProduccion(id) { await fsDelete("nomina_produccion", id); }
+  // (2026-12-01) Si lo que se borra es un registro AUTOMÁTICO de Sublimación (Busint), primero queda la exclusión para que la función diaria no lo vuelva a generar.
+  async function borrarProduccion(id) {
+    const ex = exclusionDeRegistroAutomatico((produccion || []).find((x) => x.id === id));
+    if (ex) await fsSave("nomina_auto_exclusiones", ex.id, { ...ex, borradoPor: currentUser?.name || currentUser?.username || "", borradoEn: new Date().toISOString() });
+    await fsDelete("nomina_produccion", id);
+  }
   async function guardarHoras(h) { await fsSave("nomina_horas", h.id, h); }
   async function borrarHoras(id) { await fsDelete("nomina_horas", id); }
   // (2026-09-19, a pedido de Fredy) "Horas Extras" -- aparte de Horas

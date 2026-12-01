@@ -8,7 +8,7 @@ import { personasDeProceso, sueldoDiaDe, diaADia, verificarSalidas, preciosDeIns
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, saldosEntradasRollo } from "./zona-calor-rollo";
-import { piezasDelMes } from "./zona-calor-piezas";
+import { piezasDelMes, papelPiezasPorDia } from "./zona-calor-piezas";
 import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
 
 export const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
@@ -122,7 +122,15 @@ export function useZonaCalor(trabajadores, produccion = []) {
   }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios, reglas, repuestos]);
 
   const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy, reglas.diasAlertaSinRegresar), [datos, hoy, reglas]);
-  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDia, mm, reglas]);
+  // Papel que se gastó en pieza a pieza (piezas × metros de la ficha): Busint no lo trae en las salidas, así que se suma al cuadre mensual de insumos.
+  const papelPiezas = useMemo(() => papelPiezasPorDia(piezasBusint?.lotes || []), [piezasBusint]);
+  const papelPiezasMes = useMemo(() => Object.entries(papelPiezas).reduce((t, [f, v]) => (f.slice(0, 7) === mm && (!hastaISO || f <= hastaISO) ? t + v : t), 0), [papelPiezas, mm, hastaISO]);
+  const papelPorDiaCuadre = useMemo(() => {
+    const m = { ...papelPorDia };
+    Object.entries(papelPiezas).forEach(([f, v]) => { m[f] = (Number(m[f]) || 0) + v; });
+    return m;
+  }, [papelPorDia, papelPiezas]);
+  const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia: papelPorDiaCuadre, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDiaCuadre, mm, reglas]);
   const estandar = useMemo(() => costoEstandarMetro(reglas, precios), [reglas, precios]);
   // Lo que produjo cada persona del proceso en el mes: sublimación al estándar de mano de obra + los otros procesos que Nómina le registró (Registrar Producción).
   // (2026-12-01) La encargada puede asignar la entrada a CUALQUIER persona: quien tenga registros de sublimación rollo a rollo en el mes y no esté asignado a Sublimación
@@ -145,13 +153,17 @@ export function useZonaCalor(trabajadores, produccion = []) {
     diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo,
   }), [personasConExtras, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
   // Piezas de Busint (pieza a pieza) del mes frente a lo registrado en Nómina como CALANDRAR; `leidas` = ya vinieron de Busint.
-  const piezas = useMemo(() => ({ ...piezasDelMes({ lotes: piezasBusint?.lotes || [], sinFecha: piezasBusint?.sinFecha || [], produccion, mm, hastaISO }), leidas: !!piezasBusint }), [piezasBusint, produccion, mm, hastaISO]);
+  // (2026-12-01) Costo real de un metro de papel en pieza a pieza: papel + tinta con los precios de las facturas + otros fijos + mano de obra del operador; null si faltan facturas.
+  const costoMetroPieza = useMemo(() => (precios?.papel && precios?.tinta
+    ? Number(precios.papel.precio) + Number(precios.tinta.precio) * Number(reglas.litrosTintaPorMetro) + Number(reglas.otrosMetroPieza) + Number(reglas.manoObraMetroPieza)
+    : null), [precios, reglas]);
+  const piezas = useMemo(() => ({ ...piezasDelMes({ lotes: piezasBusint?.lotes || [], sinFecha: piezasBusint?.sinFecha || [], produccion, mm, hastaISO, reglas, costoMetroPieza }), leidas: !!piezasBusint, fichaError: piezasBusint?.fichaError || "" }), [piezasBusint, produccion, mm, hastaISO, reglas, costoMetroPieza]);
   // Entradas de Busint (rollo a rollo) del mes frente a lo que Nómina tiene registrado por entrada; `leidas` = ya vinieron de Busint (la caché vieja no las trae).
   const entradasRollo = useMemo(() => ({ ...saldosEntradasRollo({ entradas: datos?.entradas || [], produccion, mm }), leidas: Array.isArray(datos?.entradas) }), [datos, produccion, mm]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, piezasBusint, cargandoPiezas, piezasError, cargarPiezas,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, piezasBusint, cargandoPiezas, piezasError, cargarPiezas, papelPiezasMes,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

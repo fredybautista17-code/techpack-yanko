@@ -13,7 +13,21 @@ const r2 = (n) => Math.round((NUM(n) + Number.EPSILON) * 100) / 100;
 const claveLote = (v) => String(v ?? "").trim().replace(/\.0+$/, "");
 const primerNombre = (n) => String(n || "").trim().split(/\s+/)[0] || "";
 
-export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha = [] }) {
+// (2026-12-01) Metros de papel gastados por día en pieza a pieza (piezas × metros por pieza de la ficha de Busint), por la fecha de la última entrada del lote. Busint no trae
+// papel en las salidas de pieza a pieza, así que este es el papel que el cuadre mensual de insumos debe sumar. { "AAAA-MM-DD": metros }. Lotes sin ficha no suman.
+export function papelPiezasPorDia(lotes) {
+  const m = {};
+  (lotes || []).forEach((l) => {
+    const f = String(l?.fecha || "");
+    if (!f || !(NUM(l?.metrosPapel) > 0)) return;
+    m[f] = r2((m[f] || 0) + NUM(l.metrosPapel));
+  });
+  return m;
+}
+
+// reglas: las del mes (manoObraMetroPieza = mano de obra del operador por metro de papel). costoMetroPieza: costo real de un metro de papel en pieza a pieza (papel + tinta
+// con los precios de las facturas + otros fijos + mano de obra), o null si faltan facturas.
+export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha = [], reglas = null, costoMetroPieza = null }) {
   const registros = (produccion || []).filter((p) => p && esProcesoCalandrar(p.proceso));
   const porLote = new Map();
   registros.forEach((p) => {
@@ -34,9 +48,15 @@ export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha 
       const registradas = r2(reg.cantidad);
       const faltan = r2(NUM(l.piezas) - registradas);
       const estado = registradas <= 0 ? "sin_registrar" : faltan > 0.005 ? "parcial" : faltan < -0.005 ? "excedida" : "completa";
+      const metrosPorPieza = NUM(l.metrosPorPieza) > 0 ? NUM(l.metrosPorPieza) : null;
+      const metrosPapel = metrosPorPieza ? r2(NUM(l.piezas) * metrosPorPieza) : null;
+      const manoObraPieza = metrosPorPieza && NUM(reglas?.manoObraMetroPieza) > 0 ? Math.round(metrosPorPieza * NUM(reglas.manoObraMetroPieza)) : null;
+      const costoRealPieza = metrosPorPieza && costoMetroPieza !== null && costoMetroPieza !== undefined ? Math.round(metrosPorPieza * NUM(costoMetroPieza)) : null;
+      const costoReal = costoRealPieza === null ? null : Math.round(costoRealPieza * NUM(l.piezas));
       return {
         numLote: claveLote(l.numLote), ref: l.ref || "", fecha: l.fecha || "", piezas: r2(l.piezas), valorBusint: Math.round(NUM(l.valor)), cobro: NUM(l.cobro),
         registradas, faltan, valorNomina: Math.round(reg.valor), precioRegistrado: registradas > 0 ? r2(reg.valor / registradas) : null, quienes: [...reg.quienes], estado,
+        metrosPorPieza, metrosPapel, manoObraPieza, costoRealPieza, costoReal, margen: costoReal === null ? null : Math.round(NUM(l.valor)) - costoReal,
       };
     });
   // Por referencia: lo que cobra Busint por pieza frente al valor por pieza con el que se registró en Nómina (promedio ponderado).
@@ -83,6 +103,13 @@ export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha 
       faltan: r2(pendientes.reduce((s, x) => s + x.faltan, 0)),
       valorPendiente: Math.round(valorPendiente),
       pendientesSinPrecio: sinPrecio,
+      // Papel y costo real (con los metros de la ficha de Busint). `lotesSinFicha` = lotes cuya referencia no trae papel en la ficha: no suman a estos totales.
+      metrosPapel: r2(lista.reduce((s, x) => s + NUM(x.metrosPapel), 0)),
+      manoObraFicha: lista.reduce((s, x) => s + (x.manoObraPieza === null ? 0 : x.manoObraPieza * x.piezas), 0),
+      costoReal: lista.reduce((s, x) => s + NUM(x.costoReal), 0),
+      valorBusintConCosto: lista.reduce((s, x) => s + (x.costoReal === null ? 0 : x.valorBusint), 0),
+      lotesSinFicha: lista.filter((x) => x.metrosPorPieza === null).length,
+      lotesSinCosto: lista.filter((x) => x.metrosPorPieza !== null && x.costoReal === null).length,
     },
   };
 }

@@ -6,6 +6,8 @@
 const CAMPOS = {
   precioCobro: { min: 0, max: 100000, decimales: 0, nombre: "Precio que se cobra por metro" },
   manoObraMetro: { min: 0, max: 100000, decimales: 0, nombre: "Mano de obra del operador por metro" },
+  manoObraMetroPieza: { min: 0, max: 100000, decimales: 0, nombre: "Mano de obra del operador por metro (pieza a pieza)" },
+  otrosMetroPieza: { min: 0, max: 100000, decimales: 0, nombre: "Otros costos fijos por metro (pieza a pieza)" },
   luzImpresion: { min: 0, max: 100000, decimales: 0, nombre: "Luz de impresión por metro" },
   papelMarron: { min: 0, max: 100000, decimales: 0, nombre: "Papel marrón por metro" },
   diseno: { min: 0, max: 100000, decimales: 0, nombre: "Diseño por metro" },
@@ -19,6 +21,8 @@ const CAMPOS = {
 const REGLAS_BASE = {
   precioCobro: 3500,
   manoObraMetro: 700,
+  manoObraMetroPieza: 1400,
+  otrosMetroPieza: 1000,
   luzImpresion: 200,
   papelMarron: 10,
   diseno: 100,
@@ -50,4 +54,15 @@ function desdeDeMes(mes) {
   return `${m}-01`;
 }
 
-module.exports = { CAMPOS, REGLAS_BASE, validarReglas, desdeDeMes };
+// Reglas que rigen un mes ("AAAA-MM" o fecha AAAA-MM-DD): las del último cambio con vigencia hasta ese mes; sin cambios, las iniciales. historial = [{ desde: "AAAA-MM-01", reglas }].
+// Misma lógica que reglasDeMes de src/zona-calor-reglas.js (la usa el registro automático de Nómina; mantener igual si cambia).
+function reglasDeMes(historial, mm) {
+  const tope = `${String(mm).slice(0, 7)}-01`;
+  const lista = (historial || []).filter((h) => h && /^\d{4}-\d{2}-\d{2}$/.test(String(h.desde || "")) && h.reglas && h.desde <= tope).sort((a, b) => b.desde.localeCompare(a.desde));
+  const h = lista[0] || null;
+  const reglas = { ...REGLAS_BASE };
+  if (h) Object.keys(CAMPOS).forEach((k) => { const v = Number(h.reglas[k]); if (Number.isFinite(v)) reglas[k] = v; });
+  return reglas;
+}
+
+module.exports = { CAMPOS, REGLAS_BASE, validarReglas, desdeDeMes, reglasDeMes };
