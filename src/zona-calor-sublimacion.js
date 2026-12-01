@@ -6,6 +6,7 @@
 import { esDiaDeTrabajoISO, diasDeTrabajoDelMes } from "./dias-habiles";
 import { PROCESO_SUBLIMACION, procesoDeTrabajador } from "./zona-calor-procesos";
 import { prepararLineas, resumenPorTipo } from "./insumos-factura";
+import { esProcesoRollo } from "./zona-calor-rollo";
 
 export const PRECIO_REFERENCIA_METRO = 3500; // valor P que Busint usa en la salida; por confirmar con Fredy
 export const DIAS_ALERTA_SIN_REGRESAR = 30;
@@ -217,7 +218,9 @@ export { finDeMesISO, sumaMes };
 // si no, los metros que regresaron en Busint (repartidos entre las personas del proceso según su sueldo del día).
 // personas: de personasDeProceso (id, nombre, sueldoDia). produccion: filas de nomina_produccion (trabajadorId, fecha, proceso, cantidad, precioReal, total).
 const sinTildes = (t) => String(t ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-const esSublimacion = (p) => /sublim/.test(sinTildes(p?.proceso));
+// (2026-12-01) Solo la sublimación ROLLO A ROLLO (metros, $700/m) cuenta como metros de Sublimación. «SUBLIMACION» a secas es la de PIEZAS (por lote, valor de Busint por pieza):
+// va en «otros procesos» a su valor, no entra a los metros ni a la meta de metros por día.
+const esSublimacion = (p) => esProcesoRollo(p?.proceso);
 const valorRegistro = (p) => (NUM(p?.total) > 0 ? NUM(p.total) : NUM(p?.cantidad) * NUM(p?.precioReal));
 
 export function produccionDePersonas({ personas, produccion, mm, hastaISO = null, metrosBusint = 0, manoEstandarMetro = 0, diasMes = 0, diasPasados = 0 }) {
@@ -253,7 +256,7 @@ export function produccionDePersonas({ personas, produccion, mm, hastaISO = null
     const necesarios = estandar > 0 ? Math.max(0, sueldoMes - otrosTotal) / estandar : null;
     const faltan = necesarios === null ? null : Math.max(0, necesarios - metros);
     return {
-      id: per.id, nombre: per.nombre || "", sueldoDia: NUM(per.sueldoDia), sueldoPeriodo, sueldoMes,
+      id: per.id, nombre: per.nombre || "", extra: !!per.extra, sueldoDia: NUM(per.sueldoDia), sueldoPeriodo, sueldoMes,
       fuenteSublimacion: usaRegistros ? "registros" : "busint",
       sublimacion: { metros: Math.round(metros * 100) / 100, valor: Math.round(valorSublimacion) },
       metrosBusint: Math.round(metrosBusintPersona * 100) / 100,

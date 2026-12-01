@@ -4,9 +4,10 @@ import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
-import { personasDeProceso, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
+import { personasDeProceso, sueldoDiaDe, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
+import { esProcesoRollo, saldosEntradasRollo } from "./zona-calor-rollo";
 import { traerDatosZonaCalor, leerCacheZonaCalor, actualizarFacturasCache, actualizarReglasCache, traerGuardadosZonaCalor } from "./zona-calor-datos";
 
 export const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
@@ -107,14 +108,31 @@ export function useZonaCalor(trabajadores, produccion = []) {
   const cuadre = useMemo(() => cuadreInsumos({ facturas: facturas || [], inicios, papelPorDia, hastaMes: mm, litrosPorMetro: reglas.litrosTintaPorMetro }), [facturas, inicios, papelPorDia, mm, reglas]);
   const estandar = useMemo(() => costoEstandarMetro(reglas, precios), [reglas, precios]);
   // Lo que produjo cada persona del proceso en el mes: sublimación al estándar de mano de obra + los otros procesos que Nómina le registró (Registrar Producción).
+  // (2026-12-01) La encargada puede asignar la entrada a CUALQUIER persona: quien tenga registros de sublimación rollo a rollo en el mes y no esté asignado a Sublimación
+  // en su ficha también sale en la tarjeta (con su sueldo del día de la ficha).
+  const personasConExtras = useMemo(() => {
+    const ya = new Set(personas.map((x) => x.id));
+    const extras = [];
+    const vistos = new Set();
+    (produccion || []).forEach((p) => {
+      if (!p || !esProcesoRollo(p.proceso) || String(p.fecha || "").slice(0, 7) !== mm || (hastaISO && String(p.fecha) > hastaISO)) return;
+      if (ya.has(p.trabajadorId) || vistos.has(p.trabajadorId)) return;
+      vistos.add(p.trabajadorId);
+      const t = (trabajadores || []).find((x) => x.id === p.trabajadorId);
+      extras.push({ id: p.trabajadorId, nombre: t?.nombre || p.trabajadorNombre || "", sueldoDia: t ? sueldoDiaDe(t, anio, mes) : 0, extra: true });
+    });
+    return [...personas, ...extras];
+  }, [personas, produccion, trabajadores, mm, hastaISO, anio, mes]);
   const produccionPersonas = useMemo(() => produccionDePersonas({
-    personas, produccion, mm, hastaISO, metrosBusint: calculo.dd.totales.metros, manoEstandarMetro: reglas.manoObraMetro,
+    personas: personasConExtras, produccion, mm, hastaISO, metrosBusint: calculo.dd.totales.metros, manoEstandarMetro: reglas.manoObraMetro,
     diasMes: diasDeTrabajoDelMes(anio, mes) || 0, diasPasados: calculo.dd.totales.diasDeTrabajo,
-  }), [personas, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
+  }), [personasConExtras, produccion, mm, hastaISO, calculo, reglas, anio, mes]);
+  // Entradas de Busint (rollo a rollo) del mes frente a lo que Nómina tiene registrado por entrada; `leidas` = ya vinieron de Busint (la caché vieja no las trae).
+  const entradasRollo = useMemo(() => ({ ...saldosEntradasRollo({ entradas: datos?.entradas || [], produccion, mm }), leidas: Array.isArray(datos?.entradas) }), [datos, produccion, mm]);
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, repuestos,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,

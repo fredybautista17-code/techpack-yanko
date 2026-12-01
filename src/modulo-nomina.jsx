@@ -19,6 +19,7 @@ import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, 
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
+import { esProcesoRollo, saldoDeEntrada, registradoPorEntrada } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
   authDomain: "techpack-yanko-f37b8.firebaseapp.com",
@@ -14088,6 +14089,18 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   const [modalEditar, setModalEditar] = useState(null);
   const [formEditar, setFormEditar] = useState(null);
   const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  // (2026-12-01, a pedido de Fredy) Sublimación ROLLO A ROLLO: las entradas de tela de la planta 1018 no traen lote, así que se registra POR ENTRADA de Busint y
+  // la suma registrada de una entrada nunca puede pasar de sus metros. La lista de entradas (con sus metros) se trae una sola vez, al elegir ese proceso.
+  const [entradaRollo, setEntradaRollo] = useState("");
+  const [entradasRollo, setEntradasRollo] = useState(null); // { cargando, error, lista: [{ entrada, fecha, salida, metros }] }
+  useEffect(() => {
+    const necesita = esProcesoRollo(proceso) || !!(modalEditar && esProcesoRollo(modalEditar.proceso));
+    if (!necesita || entradasRollo) return;
+    setEntradasRollo({ cargando: true, error: "", lista: [] });
+    httpsCallable(functionsClient, "getEntradasSublimacionRollo")({})
+      .then((r) => setEntradasRollo({ cargando: false, error: "", lista: r.data?.entradas || [] }))
+      .catch((err) => setEntradasRollo({ cargando: false, error: err?.message || String(err), lista: [] }));
+  }, [proceso, modalEditar, entradasRollo]);
   // (2026-09-06, a pedido de Fredy) Buscar por N° de Lote en "Últimos
   // registros" -- para poder ubicar y borrar un registro duplicado aunque
   // no esté entre los 15 más recientes (que es lo que se muestra por
@@ -14280,12 +14293,20 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // cascada de costoAplicaA. Prioridad real del tope (2026-08-30): Busint
   // en vivo (Referencia+Proceso) > Lote+Proceso (Excel) > Referencia+
   // Proceso (Excel) > Proceso (catálogo).
+  // (2026-12-01) Sublimación PIEZA A PIEZA («SUBLIMACION», por lote): el precio máximo es el que Busint le pone a la entrada de la planta (Total × Costo ÷ Total, ej. CAMICU
+  // $3.350). Va después del precio por referencia y antes del catálogo genérico.
+  const esProcesoPiezasSublimacion = normalizarProceso(proceso).normalize("NFD").replace(/[\u0300-\u036f]/g, "") === "SUBLIMACION";
+  const costoEntradaBusintPieza = esProcesoPiezasSublimacion && entradaBusintProceso && Number(entradaBusintProceso.total) > 0 && Number(entradaBusintProceso.valorTotal) > 0
+    ? { proceso, costoFT: Math.round((Number(entradaBusintProceso.valorTotal) / Number(entradaBusintProceso.total)) * 100) / 100 }
+    : null;
   const costoAplicaA = costoBusintProceso
     ? { costoFT: Number(costoBusintProceso.cant), _ref: referencia.trim(), _origen: "busint_vivo" }
     : costoProcesoEspecifico
     ? { costoFT: costoProcesoEspecifico.costoFT, _ref: referencia.trim(), _origen: "lote_proceso" }
     : costoRefProceso
     ? { costoFT: costoRefProceso.costoFT, _ref: referencia.trim(), _origen: "ref_proceso" }
+    : costoEntradaBusintPieza
+    ? { costoFT: costoEntradaBusintPieza.costoFT, _ref: referencia.trim(), _origen: "entrada_busint" }
     : costoProcesoGenerico
     ? { costoFT: Number(costoProcesoGenerico.costoTeorico), _ref: referencia.trim(), _origen: "proceso" }
     : null;
@@ -14382,7 +14403,28 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         p.fecha && fecha && diasEntre(p.fecha, fecha) <= 7
       )
     : null;
-  const puedeGuardar = trabajadorId && proceso && Number(cantidad) > 0 && Number(precioReal) > 0 && !guardando && !excedeCostoTeorico && !loteBloqueado && !registroPrevio && !excedeCantidadLote;
+  // (2026-12-01) Sublimación rollo a rollo: entrada de Busint obligatoria y lo registrado en ella (todas las personas) no puede pasar de sus metros. Ese proceso no usa
+  // lote, así que no le aplican los bloqueos por lote (ya registrado / excede lo cortado).
+  const esRollo = esProcesoRollo(proceso);
+  const listaEntradasRollo = entradasRollo?.lista || [];
+  const entradaRolloSel = esRollo && entradaRollo ? listaEntradasRollo.find((e) => String(e.entrada) === String(entradaRollo)) : null;
+  const saldoRolloSel = entradaRolloSel ? saldoDeEntrada(listaEntradasRollo, entradaRollo, produccionCompleta) : null;
+  const excedeEntradaRollo = !!(entradaRolloSel && Number(cantidad) > 0 && Number(cantidad) > saldoRolloSel + 0.001);
+  const faltaEntradaRollo = esRollo && !entradaRollo;
+  const registradoRollo = esRollo ? registradoPorEntrada(produccionCompleta) : null;
+  const hoyRollo = today();
+  const opcionesEntradasRollo = esRollo
+    ? listaEntradasRollo
+        .filter((e) => String(e.entrada) === String(entradaRollo) || ((registradoRollo.get(String(e.entrada)) || 0) < Number(e.metros) - 0.005 && diasEntre(e.fecha, hoyRollo) <= 60))
+        .map((e) => ({ value: String(e.entrada), label: `Entrada ${e.entrada} · ${fmtFechaISO(e.fecha)} · ${fmtNum(e.metros)} m · quedan ${fmtNum(Math.max(0, Math.round((Number(e.metros) - (registradoRollo.get(String(e.entrada)) || 0)) * 100) / 100))} m` }))
+    : [];
+  function elegirEntradaRollo(v) {
+    setEntradaRollo(v);
+    const s = v ? saldoDeEntrada(listaEntradasRollo, v, produccionCompleta) : null;
+    if (s != null && s > 0) setCantidad(String(s));
+    if (v && !precioReal && costoAplicaA) setPrecioReal(String(costoAplicaA.costoFT));
+  }
+  const puedeGuardar = trabajadorId && proceso && Number(cantidad) > 0 && Number(precioReal) > 0 && !guardando && !excedeCostoTeorico && (esRollo ? !faltaEntradaRollo && !excedeEntradaRollo : !loteBloqueado && !registroPrevio && !excedeCantidadLote);
   // (2026-08-31) Fredy pidió que cuando un proceso no tenga NINGÚN precio
   // máximo configurado (ni Busint en vivo, ni Excel, ni catálogo), se avise
   // automáticamente por correo al área de Diseño para que lo costeen --
@@ -14392,7 +14434,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // de no repetir el aviso para la misma Referencia+Proceso.
   const sinPrecioMaximoAlguno = !!(
     proceso && referencia.trim() &&
-    !costoBusintProceso && !costoProcesoEspecifico && !costoRefProceso && !costoProcesoGenerico &&
+    !costoBusintProceso && !costoProcesoEspecifico && !costoRefProceso && !costoEntradaBusintPieza && !costoProcesoGenerico &&
     !buscandoCosto && !buscandoCostosProcesoBusint &&
     !(costosProcesoBusint && costosProcesoBusint.error)
   );
@@ -14442,9 +14484,14 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
       precioReal: f.precioUnidad != null ? String(f.precioUnidad) : "",
     });
   }
+  // (2026-12-01) Al editar un registro de sublimación rollo a rollo, la cantidad tampoco puede pasar del saldo de su entrada (sin contar este mismo registro).
+  const saldoEdicionRollo = modalEditar && formEditar && esProcesoRollo(formEditar.proceso) && modalEditar.entradaBusint
+    ? saldoDeEntrada(entradasRollo?.lista || [], modalEditar.entradaBusint, produccionCompleta, modalEditar.id)
+    : null;
+  const excedeEdicionRollo = saldoEdicionRollo != null && Number(formEditar.cantidad) > saldoEdicionRollo + 0.001;
   const puedeGuardarEdicion = !!(
     formEditar && formEditar.trabajadorId && formEditar.proceso &&
-    Number(formEditar.cantidad) > 0 && Number(formEditar.precioReal) > 0 && !guardandoEdicion
+    Number(formEditar.cantidad) > 0 && Number(formEditar.precioReal) > 0 && !guardandoEdicion && !excedeEdicionRollo
   );
   async function guardarEdicion() {
     if (!puedeGuardarEdicion || !modalEditar) return;
@@ -14485,8 +14532,10 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         fecha,
         proceso,
         referencia: referencia.trim(),
-        numLote: loteInfo?.encontrada && loteInfo.referencia === referencia.trim() ? loteInfo.numLote : null,
-        numPedido: loteInfo?.encontrada && loteInfo.referencia === referencia.trim() ? loteInfo.numPedido : null,
+        numLote: !esRollo && loteInfo?.encontrada && loteInfo.referencia === referencia.trim() ? loteInfo.numLote : null,
+        numPedido: !esRollo && loteInfo?.encontrada && loteInfo.referencia === referencia.trim() ? loteInfo.numPedido : null,
+        // Sublimación rollo a rollo: N.º de la entrada de Busint (planta 1018) a la que corresponde el registro.
+        ...(esRollo ? { entradaBusint: String(entradaRollo) } : {}),
         cantidad: Number(cantidad) || 0,
         precioUnidad: Number(precioReal) || 0,
         total,
@@ -14499,6 +14548,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
       setCostoTeorico(null);
       setNumLote("");
       setLoteInfo(null);
+      setEntradaRollo("");
     } finally {
       setGuardando(false);
     }
@@ -14583,7 +14633,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         )}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <Field label="Proceso">
-            <FSel value={proceso} onChange={setProceso} options={precios.map((p) => ({ value: p.proceso, label: p.proceso }))} />
+            <FSel value={proceso} onChange={(v) => { setProceso(v); setEntradaRollo(""); if (esProcesoRollo(v)) { setModoReparto(false); setRepartoFilas([]); } }} options={precios.map((p) => ({ value: p.proceso, label: p.proceso }))} />
           </Field>
           <Field label="Referencia (opcional)">
             <div style={{ display: "flex", gap: 6 }}>
@@ -14592,6 +14642,35 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
             </div>
           </Field>
         </div>
+        {/* (2026-12-01) Sublimación ROLLO A ROLLO: se registra por ENTRADA de Busint; la suma registrada nunca pasa de sus metros. */}
+        {esRollo && (
+          <div style={{ padding: "10px 14px", background: C.blueBg, borderRadius: 8, marginBottom: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: C.blue, marginBottom: 6 }}>Sublimación rollo a rollo: elige la entrada de Busint (planta de sublimación). No lleva lote.</div>
+            {entradasRollo?.cargando && <div style={{ fontSize: 12, color: C.slate, marginBottom: 6 }}>Consultando las entradas en Busint… (puede tardar un momento)</div>}
+            {entradasRollo?.error && (
+              <div style={{ fontSize: 12, color: "#b91c1c", fontWeight: 700, marginBottom: 6 }}>
+                No se pudieron traer las entradas de Busint: {entradasRollo.error}{" "}
+                <span onClick={() => setEntradasRollo(null)} style={{ cursor: "pointer", color: C.blue, textDecoration: "underline" }}>Reintentar</span>
+              </div>
+            )}
+            {entradasRollo && !entradasRollo.cargando && !entradasRollo.error && (
+              <Field label="Entrada de Busint">
+                <FSel value={entradaRollo} onChange={elegirEntradaRollo} options={opcionesEntradasRollo} placeholder={opcionesEntradasRollo.length ? "Selecciona la entrada" : "No hay entradas con metros por registrar"} />
+              </Field>
+            )}
+            {entradaRolloSel && (
+              <div style={{ fontSize: 12, color: C.slate, fontWeight: 600 }}>
+                La entrada {entradaRolloSel.entrada} trae {fmtNum(entradaRolloSel.metros)} m; ya hay {fmtNum(Math.round((entradaRolloSel.metros - saldoRolloSel) * 100) / 100)} m registrados y quedan <b>{fmtNum(Math.max(0, saldoRolloSel))} m</b>. Puedes registrar menos si se reparte entre varias personas.
+              </div>
+            )}
+            {excedeEntradaRollo && (
+              <div style={{ fontSize: 12, color: "#b91c1c", fontWeight: 700, marginTop: 6 }}>
+                {fmtNum(Number(cantidad))} m es más de lo que queda en la entrada {entradaRolloSel.entrada} ({fmtNum(Math.max(0, saldoRolloSel))} m): no se puede guardar.
+              </div>
+            )}
+            {faltaEntradaRollo && !entradasRollo?.cargando && !entradasRollo?.error && <div style={{ fontSize: 11, color: C.amber, fontWeight: 600, marginTop: 4 }}>Sin entrada de Busint no se puede registrar.</div>}
+          </div>
+        )}
         {/* Tope aplicable a ESTE proceso — se busca solo apenas hay
             referencia, sin necesidad de darle clic al botón. Prioridad:
             Lote+Proceso > Referencia+Proceso (Costos Teóricos) > Proceso
@@ -14609,6 +14688,10 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         ) : costoRefProceso ? (
           <div style={{ fontSize: 11, color: C.blue, fontWeight: 700, marginBottom: 4 }}>
             📐 Precio máximo permitido para "{costoRefProceso.proceso}" en esta referencia: {fmtMoney(costoRefProceso.costoFT)}.
+          </div>
+        ) : costoEntradaBusintPieza ? (
+          <div style={{ fontSize: 11, color: C.green, fontWeight: 700, marginBottom: 4 }}>
+            🏭 Precio máximo permitido para "{proceso}" en este lote (lo que Busint le pone a la entrada de la planta): {fmtMoney(costoEntradaBusintPieza.costoFT)} por unidad.
           </div>
         ) : costoProcesoGenerico ? (
           <div style={{ fontSize: 11, color: C.violet, fontWeight: 700, marginBottom: 4 }}>
@@ -14688,7 +14771,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         {movimientosLote?.error && (
           <div style={{ fontSize: 11, color: C.amber, fontWeight: 600, marginBottom: 10 }}>No se pudo verificar contra Busint si ya hay una entrada de este proceso: {movimientosLote.error}</div>
         )}
-        {proceso && (
+        {proceso && !esRollo && (
           <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 12, color: C.ink, fontWeight: 600, marginBottom: 10 }}>
             <input type="checkbox" checked={modoReparto} onChange={(e) => { setModoReparto(e.target.checked); setRepartoFilas([]); }} />
             Este proceso se repartió entre varios trabajadores (distintos materiales/precios)
@@ -14783,7 +14866,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
           { key: "fecha", label: "Fecha", render: (f) => fmtFechaISO(f.fecha) },
           { key: "trabajadorNombre", label: "Trabajador" },
           { key: "proceso", label: "Proceso" },
-          { key: "numLote", label: "Lote", render: (f) => f.numLote || "—" },
+          { key: "numLote", label: "Lote", render: (f) => (f.entradaBusint ? `Entrada ${f.entradaBusint}` : f.numLote || "—") },
           { key: "referencia", label: "Referencia", render: (f) => f.referencia || "—" },
           { key: "cantidad", label: "Cantidad", align: "right", render: (f) => fmtNum(f.cantidad) },
           { key: "precioUnidad", label: "Precio/Und", align: "right", render: (f) => fmtMoney(f.precioUnidad) },
@@ -14870,6 +14953,11 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
             <Field label="Precio real (por unidad)"><FInput type="number" value={formEditar.precioReal} onChange={(v) => setFormEditar((s) => ({ ...s, precioReal: v }))} /></Field>
           </div>
           <div style={{ fontSize: 12, color: C.slate, fontWeight: 700, marginBottom: 14 }}>Nuevo total: {fmtMoney((Number(formEditar.cantidad) || 0) * (Number(formEditar.precioReal) || 0))}</div>
+          {excedeEdicionRollo && (
+            <div style={{ fontSize: 12, color: "#b91c1c", fontWeight: 700, marginBottom: 10 }}>
+              La entrada {modalEditar.entradaBusint} solo tiene {fmtNum(saldoEdicionRollo)} m disponibles para este registro (Busint dice cuántos metros regresaron): no se puede guardar más.
+            </div>
+          )}
           <Btn onClick={guardarEdicion} disabled={!puedeGuardarEdicion}>{guardandoEdicion ? "Guardando..." : "Guardar cambios"}</Btn>
         </Modal>
       )}

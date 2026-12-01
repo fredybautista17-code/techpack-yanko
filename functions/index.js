@@ -6983,9 +6983,11 @@ async function entradasLoteBusintBD(numLote) {
     const porProceso = new Map();
     filas.forEach((f) => {
       const proceso = String(f?.Proceso || "(sin proceso)");
-      if (!porProceso.has(proceso)) porProceso.set(proceso, { proceso, total: 0, filas: 0, numeros: [] });
+      if (!porProceso.has(proceso)) porProceso.set(proceso, { proceso, total: 0, valorTotal: 0, filas: 0, numeros: [] });
       const p = porProceso.get(proceso);
       p.total += Number(f?.Total) || 0;
+      // (2026-12-01) Valor que Busint le pone a la entrada (Total × Costo): da el precio por unidad (ej. Sublimación pieza a pieza: CAMICU $3.350).
+      p.valorTotal += (Number(f?.Total) || 0) * (Number(f?.Costo) || 0);
       p.filas += 1;
       const num = f?.Entrada;
       if (num !== undefined && num !== null && num !== "") p.numeros.push(num);
@@ -7331,6 +7333,29 @@ async function correrAuditoriaBusintVsNomina({ inmediato = false, sinNotificar =
   });
   const entradas = resumenMovimientosPorLoteProceso(entradasDelMes, fechasEntrada, "Entrada");
 
+  // (2026-12-01, a pedido de Fredy) Sublimación ROLLO A ROLLO: sus entradas no traen lote, así que se audita aparte, POR ENTRADA y solo en metros. Solo se lee
+  // lo extra de Busint si alguna de las áreas auditadas tiene marcado el proceso «SUBLIMACION ROLLO» en «Procesos que cuentan para Centro de Costo».
+  const subRollo = require("./sublimacion-busint");
+  let discrepanciasRollo = null;
+  const hayAreaConRollo = areas.some((a) => AREAS_AUDITORIA_BUSINT.includes(a.nombre) && (a.procesosCentroCosto || []).some((p) => subRollo.esProcesoRollo(p)));
+  if (hayAreaConRollo) {
+    try {
+      const [detEntradasRollo, compsRollo] = await Promise.all([
+        consultarTablaBusintBDCompleta("bmp - entrada plantaproc comp"),
+        consultarTablaBusintBDCompleta("estandar componentes prod"),
+      ]);
+      const nombresRollo = new Map();
+      (compsRollo || []).forEach((c) => {
+        const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
+        if (k) nombresRollo.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+      });
+      const calcRollo = subRollo.calcularSublimacion({ cabEntradas: cabeceraEntradas, detEntradas: detEntradasRollo || [], cabSalidas: [], detSalidas: [], nombresComp: nombresRollo });
+      discrepanciasRollo = subRollo.auditoriaRollo({ entradas: subRollo.entradasParaRegistro(calcRollo.entradas), produccion, mes: mesActualISO });
+    } catch (err) {
+      logger.error("Auditoria Busint vs Nomina: no se pudo auditar la sublimacion rollo a rollo", { error: String(err) });
+    }
+  }
+
   const resultados = [];
   for (const nombreArea of AREAS_AUDITORIA_BUSINT) {
     const area = areas.find((a) => a.nombre === nombreArea);
@@ -7445,6 +7470,8 @@ async function correrAuditoriaBusintVsNomina({ inmediato = false, sinNotificar =
         ultimaEntrada: busint?.ultima || registrado.ultima || null,
       });
     });
+    // Sublimación rollo a rollo (por entrada, solo metros): solo en el área que tiene ese proceso marcado.
+    if (discrepanciasRollo && [...procesosArea].some((p) => subRollo.esProcesoRollo(p))) discrepancias.push(...discrepanciasRollo.map((d) => ({ ...d })));
     discrepancias.sort((a, b) => (Math.abs(b.diferencia) - Math.abs(a.diferencia)) || (Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor)));
 
     await db.collection("centro_costo_auditoria_busint").doc(`${idNormalizado(nombreArea)}__${hoy}`).set({
@@ -18417,10 +18444,39 @@ exports.getSublimacionBusint = onCallAuth(
       metrosPorDia,
       papelPorDia,
       salidas: r.salidas.filter((x) => x.fecha >= "2026-01-01"),
+      // (2026-12-01) Entradas sublimadas (rollo a rollo) con sus metros: Registrar Producción las usa como tope y la auditoría las compara con Nómina.
+      entradas: sub.entradasParaRegistro(r.entradas),
       mapeo: r.mapeo,
       avisos: [...avisos, ...r.avisos],
       tablas: [resumenTabla(TABLAS.cabE, fCabE), resumenTabla(TABLAS.detE, fDetE), resumenTabla(TABLAS.cabS, fCabS), resumenTabla(TABLAS.detS, fDetS)],
     };
+  }
+);
+
+// (2026-12-01, a pedido de Fredy) Entradas de Sublimación rollo a rollo (planta 1018) con sus metros, para Registrar Producción en Nómina: la encargada elige la entrada
+// y no puede registrar más metros de los que Busint trae. Solo lectura. Más liviana que getSublimacionBusint (3 tablas, sin salidas). Cualquier usuario con sesión:
+// la usa quien registra producción, que no necesariamente puede ver los gastos de planta.
+exports.getEntradasSublimacionRollo = onCallAuth(
+  { secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY], timeoutSeconds: 300, memory: "1GiB" },
+  async () => {
+    const sub = require("./sublimacion-busint");
+    let cabE, detE, comps;
+    try {
+      [cabE, detE, comps] = await Promise.all([
+        consultarTablaBusintBDCompleta("bmp - entrada plantaproc"),
+        consultarTablaBusintBDCompleta("bmp - entrada plantaproc comp"),
+        consultarTablaBusintBDCompleta("estandar componentes prod"),
+      ]);
+    } catch (err) {
+      throw new HttpsError("unavailable", `No se pudo consultar Busint: ${err?.message || String(err)}`);
+    }
+    const nombresComp = new Map();
+    (comps || []).forEach((c) => {
+      const k = String(c?.Codcomp ?? "").trim().replace(/\.0+$/, "");
+      if (k) nombresComp.set(k, `${String(c.Componente || "").trim()} ${String(c.Color || "").trim()}`.trim());
+    });
+    const r = sub.calcularSublimacion({ cabEntradas: cabE || [], detEntradas: detE || [], cabSalidas: [], detSalidas: [], nombresComp });
+    return { generado: new Date().toISOString(), entradas: sub.entradasParaRegistro(r.entradas) };
   }
 );
 

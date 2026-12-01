@@ -239,8 +239,8 @@ describe("producción de cada persona (sublimación a mano de obra estándar + o
   });
   test("con registros de sublimación en Nómina se usan esos y no los de Busint", () => {
     const produccion = [
-      { trabajadorId: "v", fecha: "2026-11-03", proceso: "SUBLIMACIÓN", cantidad: 15, precioReal: 700, total: 10500 },
-      { trabajadorId: "v", fecha: "2026-11-04", proceso: "SUBLIMACION", cantidad: 20, precioReal: 700, total: 14000 },
+      { trabajadorId: "v", fecha: "2026-11-03", proceso: "SUBLIMACIÓN ROLLO", cantidad: 15, precioReal: 700, total: 10500 },
+      { trabajadorId: "v", fecha: "2026-11-04", proceso: "SUBLIMACION ROLLO", cantidad: 20, precioReal: 700, total: 14000 },
     ];
     const [p] = produccionDePersonas({ ...base, produccion });
     expect(p.fuenteSublimacion).toBe("registros");

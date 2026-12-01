@@ -82,7 +82,7 @@ function ProduccionDePersona({ p, ctx }) {
   const notaSub = p.fuenteSublimacion === "registros" ? "metros registrados en Nómina" : "metros que regresaron en Busint (aún no se registran en Nómina)";
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Producción de {nombre}</div>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Producción de {nombre}{p.extra && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>asignada por la encargada · no está en Sublimación en su ficha</span>}</div>
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 8 }}>
         {p.diasPasados} de {p.diasMes} días de trabajo · sueldo del día <b style={{ color: C.ink }}>{fmt(p.sueldoDia)}</b> · lleva <b style={{ color: C.ink }}>{fmt1(p.ritmoActual)} m por día</b> de sublimación
         {p.metrosPorDiaEstandar ? <> (la meta al estándar es <b style={{ color: C.ink }}>{fmt1(p.metrosPorDiaEstandar)} m por día</b>)</> : null}.
@@ -103,9 +103,6 @@ function ProduccionDePersona({ p, ctx }) {
           </tfoot>
         </table>
       </div>
-      {p.fuenteSublimacion === "registros" && p.metrosBusint - sub.metros > 0.5 && (
-        <div style={{ marginTop: 8, fontSize: 12, color: C.amber, fontWeight: 600 }}>Busint tiene {fmt1(p.metrosBusint)} m regresados y en Nómina hay {fmt1(sub.metros)} m registrados: faltan <b>{fmt1(p.metrosBusint - sub.metros)} m</b> por registrar.</div>
-      )}
       <div style={{ marginTop: 10, padding: "9px 12px", background: p.cumple ? C.greenBg : C.amberBg, color: p.cumple ? C.green : C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
         {p.sueldoPeriodo <= 0
           ? "Esta persona no tiene sueldo en su ficha, no se puede comparar."
@@ -131,6 +128,55 @@ function TarjetaProduccion({ ctx }) {
     <div style={caja}>
       {lista.map((p) => <ProduccionDePersona key={p.id} p={p} ctx={ctx} />)}
       <div style={{ fontSize: 11.5, color: C.slate }}>Cuenta todo lo que la encargada le registró en Registrar Producción este mes. La capacidad no usada es de la persona y no se le carga al lote.</div>
+    </div>
+  );
+}
+
+// (2026-12-01) Entradas de tela de la planta 1018 del mes frente a lo que la encargada ya registró en Nómina (Registrar Producción → «SUBLIMACION ROLLO»).
+// Lo registrado en una entrada nunca puede pasar de sus metros; si Busint la baja por debajo de lo registrado, aquí sale «Registrada de más».
+const ESTADO_ENTRADA = { sin_registrar: ["Sin registrar", C.redBg, C.red], parcial: ["Parcial", C.amberBg, C.amber], completa: ["Completa", C.greenBg, C.green], excedida: ["Registrada de más", C.redBg, C.red] };
+function EntradasPorRegistrar({ ctx }) {
+  const er = ctx.entradasRollo;
+  if (!er) return null;
+  if (!er.leidas) {
+    return <div style={{ ...caja, marginBottom: 16 }}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Entradas por registrar en Nómina</div><div style={{ fontSize: 12.5, color: C.slate }}>Pulsa «Actualizar de Busint» para ver las entradas del mes y cuántos metros faltan por registrar.</div></div>;
+  }
+  const t = er.totales;
+  return (
+    <div style={{ ...caja, marginBottom: 16 }}>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Entradas por registrar en Nómina</div>
+      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 8 }}>
+        {er.lista.length === 0
+          ? "Busint no trae entradas de sublimación este mes."
+          : <>De <b style={{ color: C.ink }}>{fmt1(t.metros)} m</b> que regresaron en {er.lista.length} entrada{er.lista.length === 1 ? "" : "s"}, la encargada registró <b style={{ color: C.ink }}>{fmt1(t.registrado)} m</b>
+            {t.pendiente > 0.005 ? <> y faltan <b style={{ color: C.amber }}>{fmt1(t.pendiente)} m</b> en {er.pendientes.length} entrada{er.pendientes.length === 1 ? "" : "s"}.</> : <>: todo está registrado.</>}</>}
+      </div>
+      {er.excedidas.length > 0 && <div style={{ marginBottom: 8, padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>Hay metros registrados de más: {er.excedidas.map((x) => `entrada ${x.entrada} (${fmt1(x.registrado)} m registrados, Busint dice ${fmt1(x.metros)} m)`).join(" · ")}. Corrige el registro en Nómina.</div>}
+      {er.huerfanos.length > 0 && <div style={{ marginBottom: 8, padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>Registros de Nómina con una entrada que Busint no trae: {er.huerfanos.map((x) => `entrada ${x.entrada} (${fmt1(x.registrado)} m)`).join(" · ")}.</div>}
+      {er.lista.length > 0 && (
+        <div style={{ overflow: "auto", maxHeight: 280, border: `1px solid ${C.border}`, borderRadius: 10 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 520 }}>
+            <thead><tr style={{ color: C.slate, fontSize: 11.5, background: C.canvas }}>{["Entrada", "Fecha", "Salida", "Metros", "Registrado", "Falta", "Estado"].map((h, i) => <th key={h} style={{ textAlign: i < 3 || i === 6 ? "left" : "right", padding: "6px 8px" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {er.lista.map((x) => {
+                const [txt, bg, col] = ESTADO_ENTRADA[x.estado];
+                return (
+                  <tr key={x.entrada} style={{ borderTop: `1px solid ${C.border}` }}>
+                    <td style={{ padding: "6px 8px", fontWeight: 700 }}>{x.entrada}</td>
+                    <td style={{ padding: "6px 8px" }}>{fmtFecha(x.fecha)}</td>
+                    <td style={{ padding: "6px 8px", color: C.slate }}>{x.salida || "—"}</td>
+                    <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmt1(x.metros)}</td>
+                    <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmt1(x.registrado)}</td>
+                    <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700 }}>{x.saldo > 0.005 ? fmt1(x.saldo) : "—"}</td>
+                    <td style={{ padding: "6px 8px" }}><span style={pill(bg, col)}>{txt}</span></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ fontSize: 11.5, color: C.slate, marginTop: 8 }}>Se registra en Nómina → Registrar Producción, proceso «SUBLIMACION ROLLO»: eliges la entrada y la persona; no deja pasar de los metros de la entrada.</div>
     </div>
   );
 }
@@ -255,6 +301,7 @@ export function PanelSublimacion({ ctx }) {
             <TarjetaProduccion ctx={ctx} />
             <TarjetaEstandar ctx={ctx} />
           </div>
+          <EntradasPorRegistrar ctx={ctx} />
 
           <div style={{ fontWeight: 700, fontSize: 13, color: C.ink, marginBottom: 6 }}>Día a día</div>
           <div style={{ overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>

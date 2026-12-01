@@ -167,4 +167,68 @@ function asignarRegresados(salidas, metrosRegresadosTotal) {
     });
 }
 
-module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION };
+// ─── ROLLO A ROLLO REGISTRADO EN NÓMINA POR ENTRADA (2026-12-01, a pedido de Fredy) ──────────────────────────────────────────────────────
+// Las entradas de tela de la planta 1018 no traen lote ni persona, así que la encargada registra la sublimación a mano en Registrar Producción eligiendo la
+// ENTRADA (proceso «SUBLIMACION ROLLO», $700/m, campo `entradaBusint` en nomina_produccion). Tope duro: lo registrado en una entrada no pasa de sus metros.
+// Misma lógica y mismo nombre que src/zona-calor-rollo.js (pantalla); mantener igual si cambia.
+const PROCESO_ROLLO = "SUBLIMACION ROLLO";
+const normalizaProceso = (t) => String(t ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+const esProcesoRollo = (proceso) => normalizaProceso(proceso).startsWith(PROCESO_ROLLO);
+const redondear2 = (n) => Math.round((NUM(n) + Number.EPSILON) * 100) / 100;
+
+// Entradas SUBLIMADAS de la planta 1018 (una fila por entrada, con sus metros sumados), de la más nueva a la más vieja. `entradas` = lo que devuelve
+// calcularSublimacion(...).entradas. Sin fecha en la cabecera no se puede ubicar la entrada y se deja fuera.
+function entradasParaRegistro(entradas, desde = "2026-10-01") {
+  const porNumero = new Map();
+  (entradas || []).forEach((e) => {
+    if (!e || !e.sublimada || !(NUM(e.metros) > 0) || !e.fecha || String(e.fecha) < desde) return;
+    const k = clave(e.numero);
+    const x = porNumero.get(k) || { entrada: k, fecha: e.fecha, salida: e.salida && e.salida !== "0" ? clave(e.salida) : "", metros: 0 };
+    x.metros += NUM(e.metros);
+    porNumero.set(k, x);
+  });
+  return [...porNumero.values()]
+    .map((x) => ({ ...x, metros: redondear2(x.metros) }))
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.entrada) - Number(a.entrada));
+}
+
+// Auditoría Busint vs Nómina de la sublimación rollo a rollo, POR ENTRADA y solo en METROS (el valor no se compara: Busint carga $3.500/m al lote y Nómina
+// $700/m a la persona). `entradas` = salida de entradasParaRegistro; `produccion` = filas de nomina_produccion; `mes` = "AAAA-MM".
+// Devuelve discrepancias con la misma forma que la auditoría por lote (numLote = «Entrada N», valores en 0) y `soloMetros: true`.
+function auditoriaRollo({ entradas, produccion, mes }) {
+  const busint = new Map((entradas || []).map((e) => [clave(e.entrada), e]));
+  const registrado = new Map();
+  const delMes = new Set();
+  (produccion || []).forEach((p) => {
+    if (!p || !esProcesoRollo(p.proceso)) return;
+    const k = clave(p.entradaBusint);
+    if (!k) return;
+    const x = registrado.get(k) || { cantidad: 0, ultima: null };
+    x.cantidad += NUM(p.cantidad);
+    const f = String(p.fecha || "");
+    if (f && (!x.ultima || f > x.ultima)) x.ultima = f;
+    registrado.set(k, x);
+    if (f.slice(0, 7) === mes) delMes.add(k);
+  });
+  (entradas || []).forEach((e) => { if (String(e.fecha || "").slice(0, 7) === mes) delMes.add(clave(e.entrada)); });
+  const discrepancias = [];
+  [...delMes].forEach((k) => {
+    const b = busint.get(k);
+    const r = registrado.get(k) || { cantidad: 0, ultima: null };
+    const entradaBusint = b ? NUM(b.metros) : 0;
+    const diferencia = redondear2(entradaBusint - r.cantidad);
+    let tipo = null;
+    if (!b && r.cantidad > 0) tipo = "sin_entrada_busint";
+    else if (diferencia > 0) tipo = "falta_registrar";
+    else if (diferencia < 0) tipo = "sobre_registrado";
+    if (!tipo) return;
+    discrepancias.push({
+      numLote: `Entrada ${k}`, proceso: PROCESO_ROLLO, entradaBusint, entradaBusintValor: 0, registradoNomina: redondear2(r.cantidad), registradoNominaValor: 0,
+      diferencia, diferenciaValor: 0, tipo, ultimaEntrada: (b && b.fecha) || r.ultima || null, soloMetros: true,
+    });
+  });
+  discrepancias.sort((a, b) => Math.abs(b.diferencia) - Math.abs(a.diferencia));
+  return discrepancias;
+}
+
+module.exports = { esPapelSublimacion, calcularSublimacion, asignarRegresados, fechaISO, cabecerasPorNumero, PLANTA_SUBLIMACION, PROCESO_ROLLO, esProcesoRollo, entradasParaRegistro, auditoriaRollo };
