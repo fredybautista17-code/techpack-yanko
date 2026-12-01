@@ -108,3 +108,54 @@ export async function validarCodigoPrecio(c, codigo, precio) {
 
 // Autorizaciones vigentes (sin usar y sin vencer), para avisar en pantalla.
 export const autorizacionesVigentes = (c) => (c?.autorizacionesPrecio || []).filter((a) => !a.usado && new Date(a.vence).getTime() > Date.now());
+
+// ─── PRECIO SIN IVA (2026-12-01, a pedido de Fredy) ─────────────────────────────
+// La cotización guarda el precio vendido CON IVA, pero a la referencia / prototipo (y de ahí al pedido y a la factura de
+// Busint) debe llevarse SIN IVA: CAMICU se facturó a $14.280 «sin IVA» cuando debía ser $12.000 + IVA. Estas funciones
+// convierten con la tasa de IVA de la propia versión (ficha del cliente): 0 % = cliente que no lleva IVA.
+export const IVA_POR_DEFECTO = 0.19;
+const tasaIva = (iva) => { const t = Number(iva); return iva !== null && iva !== undefined && iva !== "" && Number.isFinite(t) && t >= 0 ? t : IVA_POR_DEFECTO; };
+// Tasa de IVA de los costos de una versión (`version.v`); 19 % si no está.
+export const ivaDeCostos = (v) => tasaIva(v?.tasas?.iva);
+// Precio sin IVA a partir del precio con IVA, redondeado al peso.
+export const precioSinIva = (conIva, iva = IVA_POR_DEFECTO) => Math.round((Number(conIva) || 0) / (1 + tasaIva(iva)));
+
+// Dado por Cumplido: ¿el precio facturado (sin IVA, tal como viene de Busint) es el que debía ser?
+//  - "ok": coincide con el precio de la cotización sin IVA.
+//  - "con_iva_como_sin_iva": se facturó el precio CON IVA como si fuera sin IVA (el IVA quedó sin facturar).
+//  - "distinto": otro precio.
+// Devuelve null si falta algún precio.
+export function revisarPrecioFacturado({ vendidoConIva, iva, facturado, tolerancia = 1 }) {
+  const vendido = redondeaPrecio(vendidoConIva);
+  const fac = Number(facturado) || 0;
+  if (!(vendido > 0) || !(fac > 0)) return null;
+  const tasa = tasaIva(iva);
+  const esperado = precioSinIva(vendido, tasa);
+  if (Math.abs(fac - esperado) <= tolerancia) return { estado: "ok", esperadoSinIva: esperado, vendidoConIva: vendido, iva: tasa };
+  if (tasa > 0 && Math.abs(fac - vendido) <= tolerancia) return { estado: "con_iva_como_sin_iva", esperadoSinIva: esperado, vendidoConIva: vendido, iva: tasa };
+  return { estado: "distinto", esperadoSinIva: esperado, vendidoConIva: vendido, iva: tasa };
+}
+
+// Referencias a las que ya se aplicó un precio CON IVA (antes de este cambio): la lista para corregirlas a sin IVA.
+// `actual(destino)` devuelve el precioCotizacion que tiene hoy el prototipo/referencia (o null si no se encuentra).
+export function planCorregirPreciosAplicados(cotizaciones, actual) {
+  const filas = [];
+  (cotizaciones || []).forEach((c) => {
+    const pa = c?.precioAplicado;
+    if (!pa || !c.vinculo || c.eliminado) return;
+    if (pa.valorSinIva != null || pa.sinIvaCorregido) return; // ya se aplicó sin IVA
+    const conIva = redondeaPrecio(pa.valor);
+    if (!(conIva > 0)) return;
+    const ver = (c.versiones || []).find((v) => Number(v.numero) === Number(pa.version)) || (c.versiones || []).filter((v) => v.estado === "aprobada").slice(-1)[0];
+    const iva = ivaDeCostos(ver?.v);
+    const sinIva = precioSinIva(conIva, iva);
+    const hoy = actual ? actual(c.vinculo) : null;
+    let estado = "corregir"; // sigue con el precio con IVA en la referencia
+    if (hoy === null || hoy === undefined) estado = "no_encontrada";
+    else if (sinIva === conIva) estado = "sin_cambio"; // cliente con IVA 0 %: ya está bien
+    else if (Math.abs(Number(hoy) - sinIva) <= 1) estado = "ya_sin_iva";
+    else if (Math.abs(Number(hoy) - conIva) > 1) estado = "otro_precio"; // alguien lo cambió a mano después
+    filas.push({ cot: c, destino: c.vinculo, conIva, sinIva, iva, hoy, estado });
+  });
+  return filas.sort((a, b) => String(a.cot.referencia || "").localeCompare(String(b.cot.referencia || ""), "es"));
+}

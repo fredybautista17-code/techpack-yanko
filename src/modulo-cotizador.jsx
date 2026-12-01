@@ -9,7 +9,7 @@ import {
 } from "./cotizador-calculo";
 import { descargarCotizacionesExcel, excelLibroBase64, CARPETA_DISENO } from "./cotizador-excel";
 import TraerRealesBusintModal from "./costos-reales-busint-vista";
-import { precioVendidoDe, versionVendidaDe, cambiaPrecioVendido, precioDistintoAlVendido, crearAutorizacionPrecio, validarCodigoPrecio, autorizacionesVigentes, normalizaCodigo, redondeaPrecio, HORAS_VIGENCIA_CODIGO } from "./precio-vendido";
+import { precioVendidoDe, versionVendidaDe, cambiaPrecioVendido, precioDistintoAlVendido, crearAutorizacionPrecio, validarCodigoPrecio, autorizacionesVigentes, normalizaCodigo, redondeaPrecio, HORAS_VIGENCIA_CODIGO, ivaDeCostos, precioSinIva, planCorregirPreciosAplicados } from "./precio-vendido";
 import {
   FILAS_VINILO, IMPREVISTOS_PCT, filasViniloVacias, calcularVinilo, aplicarInsumoAFila,
   tituloVinilo, mesLargo, descargarViniloExcel, baseVigente, aplicarBases, normalizarFilas, grupoFila,
@@ -775,10 +775,13 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
       setSubiendoDropbox(false);
     }
   }
-  // Aprueba la versión activa y, si hay destino, aplica el precio con IVA a ese prototipo / referencia.
+  // Aprueba la versión activa y, si hay destino, aplica el precio SIN IVA a ese prototipo / referencia (2026-12-01, a pedido de Fredy:
+  // la cotización guarda el precio vendido CON IVA, pero a la referencia —de donde sale el precio del pedido y de la factura— va sin IVA).
   async function aprobarYAplicar(destino, aut = null, codigoTxt = "") {
     const valor = calc.precioAplicar;
     if (!(valor > 0)) { notify?.("El precio es 0 — completa los costos primero"); return; }
+    const ivaCot = ivaDeCostos(ver.v);
+    const valorRef = precioSinIva(valor, ivaCot); // lo que se lleva a la referencia / prototipo (sin IVA)
     // (2026-11-14, a pedido de Fredy) El precio vendido está bloqueado: una versión con otro precio solo se aprueba con un código de autorización válido.
     const previo = precioVendidoDe(cot);
     const cambia = cambiaPrecioVendido(cot, valor);
@@ -797,24 +800,24 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
     if (aut) n.autorizacionesPrecio = (n.autorizacionesPrecio || []).map((a) => (a.id === aut.id ? { ...a, usado: { por: usuario || "", fecha: ahora, version: vv.numero } } : a));
     if (destino) {
       n.vinculo = destino;
-      n.precioAplicado = { valor, fecha: hoyISO(), version: vv.numero, destino: destino.label };
+      n.precioAplicado = { valor, valorSinIva: valorRef, iva: ivaCot, fecha: hoyISO(), version: vv.numero, destino: destino.label };
     }
     const extra = cambia
       ? ` · cambio de precio autorizado con el código ${codigoTxt}: ${fmtCOP(previo.valor)} → ${fmtCOP(valor)}${aut.acordadoCon ? `, acordado con ${aut.acordadoCon}` : ""}${aut.motivo ? `. Motivo: ${aut.motivo}` : ""}`
       : corrigio ? ` (lo propuesto era ${fmtCOP(propuesto)} y se aprobó ${fmtCOP(valor)})` : "";
-    conEvento(n, (destino ? `aprobó la V${vv.numero} y aplicó ${fmtCOP(valor)} a ${destino.label}` : `aprobó la V${vv.numero} (${fmtCOP(valor)}, sin destino para aplicar)`) + extra);
+    conEvento(n, (destino ? `aprobó la V${vv.numero} y aplicó ${fmtCOP(valorRef)} (sin IVA; ${fmtCOP(valor)} con IVA) a ${destino.label}` : `aprobó la V${vv.numero} (${fmtCOP(valor)}, sin destino para aplicar)`) + extra);
     await onGuardar(n);
-    if (destino) await onAplicar(destino, valor);
+    if (destino) await onAplicar(destino, valorRef);
     setCot(n);
     setSucio(false);
     setVincular(false);
     setModalCodigo(null);
-    notify?.(destino ? `${fmtCOP(valor)} (con IVA) aprobado y aplicado a ${destino.label}` : `V${vv.numero} aprobada`);
+    notify?.(destino ? `${fmtCOP(valor)} (con IVA) aprobado; ${fmtCOP(valorRef)} (sin IVA) aplicado a ${destino.label}` : `V${vv.numero} aprobada`);
     await enviarDropbox(n); // la cotización aprobada queda guardada en Dropbox
   }
   function pedirAprobar(destino) {
     if (cambiaPrecioVendido(cot, calc.precioAplicar)) { setVincular(false); setModalCodigo({ destino }); return; } // pide el código de autorización
-    const txt = destino ? `¿Aprobar la V${ver.numero} y aplicar ${fmtCOP(calc.precioAplicar)} (con IVA) a ${destino.label}?` : `¿Aprobar la V${ver.numero} sin aplicar el precio a ningún prototipo?`;
+    const txt = destino ? `¿Aprobar la V${ver.numero} (${fmtCOP(calc.precioAplicar)} con IVA) y aplicar ${fmtCOP(precioSinIva(calc.precioAplicar, ivaDeCostos(ver.v)))} (sin IVA) a ${destino.label}?` : `¿Aprobar la V${ver.numero} sin aplicar el precio a ningún prototipo?`;
     const aviso = !(calc.telasTotal > 0) ? "\n\nOjo: esta versión no tiene costo de telas cargado." : "";
     if (window.confirm(txt + aviso)) aprobarYAplicar(destino);
   }
@@ -918,10 +921,12 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
     if (!window.confirm(`¿Dejar ${fmtCOP(difVig.vendido)} (V${difVig.versionVendida}) como el precio vendido${dest ? ` y volver a aplicarlo a ${dest.label}` : ""}? La V${difVig.versionVigente} sigue aprobada, pero ya no es la del precio vendido.`)) return;
     const n = limpio(cot);
     n.precioVendido = { valor: difVig.vendido, version: difVig.versionVendida, fecha: new Date().toISOString(), por: usuario || "", confirmado: true };
-    if (dest) n.precioAplicado = { valor: difVig.vendido, fecha: hoyISO(), version: difVig.versionVendida, destino: dest.label };
+    const ivaVend = ivaDeCostos((cot.versiones || []).find((x) => Number(x.numero) === Number(difVig.versionVendida))?.v);
+    const vendidoSinIva = precioSinIva(difVig.vendido, ivaVend);
+    if (dest) n.precioAplicado = { valor: difVig.vendido, valorSinIva: vendidoSinIva, iva: ivaVend, fecha: hoyISO(), version: difVig.versionVendida, destino: dest.label };
     conEvento(n, `volvió al precio vendido ${fmtCOP(difVig.vendido)} (V${difVig.versionVendida})${dest ? ` y lo aplicó de nuevo a ${dest.label}` : ""}; el vigente era ${fmtCOP(difVig.vigente)} (V${difVig.versionVigente})`);
     await onGuardar(n);
-    if (dest) await onAplicar(dest, difVig.vendido);
+    if (dest) await onAplicar(dest, vendidoSinIva);
     setCot(n); setSucio(false);
     notify?.("Volviste al precio vendido");
     await enviarDropbox(n); // el libro de Dropbox marca la hoja vendida
@@ -1391,7 +1396,10 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
               )
             )}
             {cot.precioAplicado && (
-              <div style={{ fontSize: 11, marginTop: 10, opacity: 0.75 }}>Último aplicado: {fmtCOP(cot.precioAplicado.valor)} (V{cot.precioAplicado.version}) a {cot.precioAplicado.destino} el {fmtFecha(cot.precioAplicado.fecha)}</div>
+              <div style={{ fontSize: 11, marginTop: 10, opacity: 0.75 }}>Último aplicado: {fmtCOP(cot.precioAplicado.valor)} (V{cot.precioAplicado.version}) a {cot.precioAplicado.destino} el {fmtFecha(cot.precioAplicado.fecha)}{cot.precioAplicado.valorSinIva != null ? ` · en la referencia: ${fmtCOP(cot.precioAplicado.valorSinIva)} sin IVA` : ""}</div>
+            )}
+            {cot.precioAplicado && cot.precioAplicado.valorSinIva == null && !cot.precioAplicado.sinIvaCorregido && (
+              <div style={{ fontSize: 11, marginTop: 6, padding: "6px 8px", borderRadius: 6, background: "rgba(196,124,26,.3)" }}>⚠ Este precio se aplicó a la referencia CON IVA. Corrígelo en el listado: «💲 Precios aplicados con IVA».</div>
             )}
           </div>
           )}
@@ -1582,6 +1590,70 @@ function ModalActualizarTodas({ plan, aplicando, progreso, onAplicar, onClose })
           {aplicando && <span style={{ fontSize: 12, color: C.slate }}>Guardando {progreso} de {con.length}…</span>}
           <button disabled={aplicando} onClick={onClose} style={btn(C.white, C.slate, C.border)}>Cancelar</button>
           <button disabled={aplicando || !con.length} onClick={onAplicar} style={{ ...btn(C.green, C.white), opacity: aplicando || !con.length ? 0.5 : 1 }}>Actualizar {con.length} cotizaciones</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// (2026-12-01, a pedido de Fredy) Referencias a las que ya se les aplicó el precio CON IVA: se corrigen a sin IVA (precio de la
+// referencia = precio de la cotización ÷ (1 + IVA de su ficha)). Solo se tocan las que marques; nada se cambia solo.
+const TEXTO_ESTADO_IVA = {
+  corregir: ["Sigue con IVA", "amber"],
+  ya_sin_iva: ["Ya está sin IVA (solo se marca)", "green"],
+  sin_cambio: ["Cliente sin IVA (0 %): ya está bien", "green"],
+  otro_precio: ["Hoy tiene otro precio: alguien lo cambió, no se toca", "slate"],
+  no_encontrada: ["No se encontró la referencia / prototipo", "slate"],
+};
+function ModalPreciosConIva({ filas, sel, setSel, aplicando, progreso, onAplicar, onClose }) {
+  const tocables = filas.filter((f) => ["corregir", "ya_sin_iva", "sin_cambio"].includes(f.estado));
+  const aCorregir = filas.filter((f) => f.estado === "corregir");
+  const marcadas = tocables.filter((f) => sel[f.cot.id]);
+  const nCambian = marcadas.filter((f) => f.estado === "corregir").length;
+  return (
+    <div onClick={aplicando ? undefined : onClose} style={{ position: "fixed", inset: 0, background: "rgba(26,26,46,.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, borderRadius: 14, width: "min(900px, 100%)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "16px 18px", borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ fontWeight: 800, fontSize: 16 }}>Precios aplicados con IVA a las referencias</div>
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 4 }}>Antes de este cambio, «Aprobar y aplicar» llevaba a la referencia el precio CON IVA, y de ahí se tomaba para el pedido y la factura. Marca las que quieres pasar a SIN IVA (precio ÷ 1 + IVA de la ficha del cliente). Las cotizaciones no cambian de precio vendido; las facturas ya emitidas se corrigen en Busint.</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+            <Pastilla bg={C.amberBg} color={C.amber}>{aCorregir.length} siguen con IVA</Pastilla>
+            <Pastilla bg={C.greenBg} color={C.green}>{filas.length - aCorregir.length - filas.filter((f) => ["otro_precio", "no_encontrada"].includes(f.estado)).length} ya estaban bien</Pastilla>
+            <Pastilla bg={C.canvas} color={C.slate}>{filas.filter((f) => ["otro_precio", "no_encontrada"].includes(f.estado)).length} no se tocan</Pastilla>
+            <span style={{ flex: 1 }} />
+            <button type="button" disabled={aplicando || !aCorregir.length} onClick={() => setSel(Object.fromEntries(tocables.map((f) => [f.cot.id, true])))} style={{ ...btn(C.white, C.blue, C.blue), padding: "4px 10px", fontSize: 12 }}>Marcar todas</button>
+            <button type="button" disabled={aplicando} onClick={() => setSel({})} style={{ ...btn(C.white, C.slate, C.border), padding: "4px 10px", fontSize: 12 }}>Quitar marcas</button>
+          </div>
+        </div>
+        <div style={{ overflowY: "auto", padding: 8 }}>
+          {filas.length === 0 && <div style={{ padding: 24, textAlign: "center", color: C.slate, fontSize: 13 }}>No hay referencias con precio aplicado con IVA. ✔</div>}
+          {filas.length > 0 && (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr><th style={th} /><th style={th}>Referencia</th><th style={th}>Cliente</th><th style={{ ...th, textAlign: "right" }}>Con IVA (cotización)</th><th style={{ ...th, textAlign: "right" }}>Hoy en la referencia</th><th style={{ ...th, textAlign: "right" }}>Quedaría sin IVA</th><th style={th}>Estado</th></tr></thead>
+              <tbody>
+                {filas.map((f) => {
+                  const puede = tocables.includes(f);
+                  const [txt, col] = TEXTO_ESTADO_IVA[f.estado] || ["", "slate"];
+                  return (
+                    <tr key={f.cot.id} style={{ borderTop: `1px solid ${C.border}`, opacity: puede ? 1 : 0.6 }}>
+                      <td style={{ padding: "8px 6px" }}><input type="checkbox" disabled={!puede || aplicando} checked={!!sel[f.cot.id]} onChange={(e) => setSel({ ...sel, [f.cot.id]: e.target.checked })} aria-label={`Corregir ${f.cot.referencia}`} /></td>
+                      <td style={{ padding: "8px 6px", fontWeight: 800, fontSize: 13 }}>{f.cot.referencia}</td>
+                      <td style={{ ...td, fontSize: 12 }}>{f.cot.cliente || "—"}</td>
+                      <td style={{ ...td, fontSize: 12, textAlign: "right" }}>{fmtCOP(f.conIva)}</td>
+                      <td style={{ ...td, fontSize: 12, textAlign: "right" }}>{f.hoy === null || f.hoy === undefined ? "—" : fmtCOP(f.hoy)}</td>
+                      <td style={{ ...td, fontSize: 12, textAlign: "right", fontWeight: 800 }}>{fmtCOP(f.sinIva)}</td>
+                      <td style={{ ...td, fontSize: 12, color: col === "amber" ? C.amber : col === "green" ? C.green : C.slate, fontWeight: 700 }}>{txt}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <div style={{ padding: 12, borderTop: `1px solid ${C.border}`, display: "flex", gap: 10, alignItems: "center", justifyContent: "flex-end" }}>
+          {aplicando && <span style={{ fontSize: 12, color: C.slate }}>Guardando {progreso} de {marcadas.length}…</span>}
+          <button disabled={aplicando} onClick={onClose} style={btn(C.white, C.slate, C.border)}>Cerrar</button>
+          <button disabled={aplicando || !marcadas.length} onClick={() => onAplicar(marcadas)} style={{ ...btn(C.green, C.white), opacity: aplicando || !marcadas.length ? 0.5 : 1 }}>{nCambian ? `Pasar ${nCambian} a sin IVA` : "Marcar como revisadas"}{marcadas.length > nCambian && nCambian ? ` (+${marcadas.length - nCambian} ya estaban bien)` : ""}</button>
         </div>
       </div>
     </div>
@@ -2686,6 +2758,10 @@ export default function CotizadorView({ currentUser, config, protos, capsulas, i
   const [masivo, setMasivo] = useState(null); // { filas, alDia, sinCoincidencia } al preparar «Actualizar datos de todas»
   const [masivoAplicando, setMasivoAplicando] = useState(false);
   const [masivoProgreso, setMasivoProgreso] = useState(0);
+  const [corregirIva, setCorregirIva] = useState(null); // filas de «Precios aplicados con IVA» al abrir el modal
+  const [corregirSel, setCorregirSel] = useState({});
+  const [corrigiendo, setCorrigiendo] = useState(false);
+  const [corrigiendoProgreso, setCorrigiendoProgreso] = useState(0);
   const [masivoBuscando, setMasivoBuscando] = useState(false);
   const [miniAbrir, setMiniAbrir] = useState(null); // hoja de Vinilo / DTF que se abre desde el historial {id, n}
 
@@ -2789,6 +2865,41 @@ export default function CotizadorView({ currentUser, config, protos, capsulas, i
     setMasivoAplicando(false);
     setMasivo(null);
     notify?.(`${ok} cotizaciones actualizadas${fallo ? ` · ${fallo} no se pudieron guardar` : ""}.`);
+  }
+
+  // (2026-12-01) Precio que tiene hoy el prototipo / referencia al que se aplicó la cotización (null si no se encuentra).
+  const precioEnDestino = (d) => {
+    if (!d) return null;
+    if (d.kind === "proto") { const p = (protos || []).find((x) => x.id === d.id); return p ? Number(p.precioCotizacion) || 0 : null; }
+    const cap = (capsulas || []).find((x) => x.id === d.capsulaId);
+    const r = cap && (cap.referencias || []).find((x) => x.id === d.id);
+    return r ? Number(r.precioCotizacion) || 0 : null;
+  };
+  const planPreciosConIva = useMemo(() => (esCliente ? [] : planCorregirPreciosAplicados(cotizaciones, precioEnDestino)), [cotizaciones, protos, capsulas, esCliente]); // eslint-disable-line
+  const nPreciosConIva = planPreciosConIva.filter((f) => f.estado === "corregir").length;
+  async function aplicarCorreccionIva(marcadas) {
+    const cambian = marcadas.filter((f) => f.estado === "corregir");
+    if (cambian.length && !window.confirm(`Se cambiará el precio de ${cambian.length} referencia(s) / prototipo(s) a SIN IVA:\n\n${cambian.slice(0, 8).map((f) => `${f.cot.referencia}: ${fmtCOP(f.conIva)} → ${fmtCOP(f.sinIva)}`).join("\n")}${cambian.length > 8 ? `\n… y ${cambian.length - 8} más` : ""}\n\nLas cotizaciones y sus precios vendidos no cambian. ¿Continuar?`)) return;
+    setCorrigiendo(true);
+    setCorrigiendoProgreso(0);
+    let ok = 0, fallo = 0;
+    for (const f of marcadas) {
+      try {
+        if (f.estado === "corregir") await onAplicarPrecio(f.destino, f.sinIva);
+        const n = limpio(f.cot);
+        const ahora = new Date().toISOString();
+        n.precioAplicado = { ...n.precioAplicado, valorSinIva: f.sinIva, iva: f.iva, sinIvaCorregido: { por: currentUser?.name || "", fecha: ahora } };
+        n.historial = [...(n.historial || []), { fecha: ahora, quien: currentUser?.name || "—", v: n.precioAplicado.version, txt: f.estado === "corregir" ? `pasó el precio de ${n.precioAplicado.destino} de ${fmtCOP(f.conIva)} (con IVA) a ${fmtCOP(f.sinIva)} (sin IVA)` : `marcó el precio de ${n.precioAplicado.destino} como ya sin IVA (${fmtCOP(f.sinIva)})` }];
+        const { existe, ...datos } = n;
+        await fsSet("cotizaciones", n.id, { ...datos, actualizadoPor: currentUser?.name || "", actualizado: ahora });
+        ok += 1;
+      } catch (e) { fallo += 1; }
+      setCorrigiendoProgreso((x) => x + 1);
+    }
+    setCorrigiendo(false);
+    setCorregirIva(null);
+    setCorregirSel({});
+    notify?.(`${ok} precio(s) corregido(s) a sin IVA${fallo ? ` · ${fallo} no se pudieron guardar` : ""}.`);
   }
 
   // Va a la Papelera: se conserva todo el documento (versiones, costos reales, historial) y se puede restaurar.
@@ -2965,6 +3076,7 @@ export default function CotizadorView({ currentUser, config, protos, capsulas, i
             {tab === "cotizaciones" && <>
             {puedeEditar && <button onClick={() => setImportar(true)} style={btn(C.white, C.blue, C.blue)}>📥 Importar Excel</button>}
             {puedeEditar && <button onClick={prepararMasivo} disabled={masivoBuscando || !cotizaciones.length} title="Busca cada referencia en TechPack y Busint y llena el cliente, el nombre y el vínculo vacíos de todas las cotizaciones" style={{ ...btn(C.white, C.green, C.green), opacity: masivoBuscando || !cotizaciones.length ? 0.5 : 1 }}>{masivoBuscando ? "Buscando…" : "🔄 Actualizar datos de todas"}</button>}
+            {puedeAprobar && !esCliente && nPreciosConIva > 0 && <button onClick={() => { setCorregirSel({}); setCorregirIva(planPreciosConIva); }} title="Referencias a las que se aplicó el precio CON IVA: pásalas a sin IVA" style={btn(C.amberBg, C.amber, C.amber)}>💲 Precios aplicados con IVA ({nPreciosConIva})</button>}
             <button disabled={!filtradas.length} onClick={() => descargarExcel(filtradas, `Cotizaciones ${hoyISO()}.xlsx`, null, notify)} style={{ ...btn(C.white, C.blue, C.blue), opacity: filtradas.length ? 1 : 0.4 }}>📤 Descargar Excel ({filtradas.length})</button>
             {puedeEditar && <button onClick={() => setEdit(cotNueva())} style={btn(C.green, C.white)}>+ Nueva cotización</button>}
             </>}
@@ -2987,7 +3099,7 @@ export default function CotizadorView({ currentUser, config, protos, capsulas, i
                       <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{r ? fmtCOP(r.precioAplicar) : "—"}</td>
                       <td style={td}>{(() => { const e = estadoCotizacion(c); const fz = facturacionDe(c); return <><Pastilla bg={e.bg} color={e.color}>{e.txt}</Pastilla>{fz?.estado === "facturada" && <div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>{tipoFactTxt(fz.tipo)} N° {fz.numero}</div>}</>; })()}</td>
                       <td style={{ ...td, fontSize: 12 }}>
-                        {c.precioAplicado ? <span style={{ color: C.green, fontWeight: 700 }}>{fmtCOP(c.precioAplicado.valor)} → {c.precioAplicado.destino}</span> : c.vinculo ? <span style={{ color: C.slate }}>Vinculado: {etiquetaVinculo(c.vinculo, protos, capsulas)}</span> : <span style={{ color: C.slate }}>—</span>}
+                        {c.precioAplicado ? <span style={{ color: C.green, fontWeight: 700 }}>{fmtCOP(c.precioAplicado.valor)} → {c.precioAplicado.destino}{c.precioAplicado.valorSinIva != null ? <span style={{ fontWeight: 500, color: C.slate }}> · {fmtCOP(c.precioAplicado.valorSinIva)} sin IVA en la ref.</span> : c.precioAplicado.sinIvaCorregido ? null : <span style={{ fontWeight: 700, color: C.amber }}> · con IVA en la ref.</span>}</span> : c.vinculo ? <span style={{ color: C.slate }}>Vinculado: {etiquetaVinculo(c.vinculo, protos, capsulas)}</span> : <span style={{ color: C.slate }}>—</span>}
                       </td>
                       <td style={{ ...td, paddingRight: 12 }}><AccionesCotizacion c={c} onEditar={(x) => setEdit({ ...limpio(x), existe: true })} onBorrar={pedirBorrar} puedeBorrar={puedeBorrar} /></td>
                     </tr>
@@ -2998,6 +3110,7 @@ export default function CotizadorView({ currentUser, config, protos, capsulas, i
           </div>
         </div>
       )}
+      {corregirIva && <ModalPreciosConIva filas={corregirIva} sel={corregirSel} setSel={setCorregirSel} aplicando={corrigiendo} progreso={corrigiendoProgreso} onAplicar={aplicarCorreccionIva} onClose={() => setCorregirIva(null)} />}
       {masivo && <ModalActualizarTodas plan={masivo} aplicando={masivoAplicando} progreso={masivoProgreso} onAplicar={aplicarMasivo} onClose={() => setMasivo(null)} />}
       {importar && <ModalImportar cotizaciones={cotizaciones} parametros={parametros} clientes={clientesApp} onImportar={importarHojas} onClose={() => setImportar(false)} />}
       </>

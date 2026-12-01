@@ -16,7 +16,7 @@ import { rangoMeses, rangoSugerido, gruposDesdeBusint, nombresConocidos } from "
 import OrdenesCompraView from "./contabilidad-ordenes-compra";
 const CostosMuestrasContabilidad = lazy(() => import("./costos-muestras-contabilidad")); // (2026-11-26) antes era la pestaña «💲 Costos» del Cronograma de Muestras
 import { DevolucionesFacturacionView } from "./devoluciones-cliente";
-import { precioVendidoDe, versionVendidaDe, redondeaPrecio } from "./precio-vendido";
+import { precioVendidoDe, versionVendidaDe, redondeaPrecio, ivaDeCostos, revisarPrecioFacturado } from "./precio-vendido";
 import DadoPorCumplidoTablero from "./dado-por-cumplido-tablero";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
@@ -3299,7 +3299,7 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
         if (c.eliminado) return;
         const pv = precioVendidoDe(c);
         if (!pv || !(c.versiones || []).some((v) => v.estado === "aprobada")) return;
-        [c.referencia, c.vinculo?.reference].map(normalizarRefComparacion).filter(Boolean).forEach((k) => { if (!m[k]) m[k] = { valor: pv.valor, version: pv.version }; });
+        [c.referencia, c.vinculo?.reference].map(normalizarRefComparacion).filter(Boolean).forEach((k) => { if (!m[k]) m[k] = { valor: pv.valor, version: pv.version, iva: ivaDeCostos(versionVendidaDe(c)?.v) }; });
       });
       setPreciosVendidos(m);
     }).catch(() => {});
@@ -4150,12 +4150,29 @@ function DadoPorCumplidoView({ currentUser, puedeAdministrarBases, puedeSincroni
                       </div>
                     </div>
                     {(() => {
+                      // (2026-12-01, a pedido de Fredy) El precio de la cotización se guarda CON IVA y el de la factura de Busint viene SIN IVA:
+                      // se compara contra el de la cotización sin IVA (con la tasa de IVA de su ficha; 0 % = cliente sin IVA).
                       const pvc = preciosVendidos[normalizarRefComparacion(l.referencia)];
                       const pb = Number(l.precioVentaUnitario) || 0;
-                      if (!pvc || !(pb > 0) || Math.abs(redondeaPrecio(pb) - redondeaPrecio(pvc.valor)) <= 1) return null;
+                      const rev = pvc && pb > 0 ? revisarPrecioFacturado({ vendidoConIva: pvc.valor, iva: pvc.iva, facturado: pb }) : null;
+                      if (!rev || rev.estado === "ok") return null;
+                      const money = (n) => `$${redondeaPrecio(n).toLocaleString("es-CO")}`;
+                      if (rev.estado === "con_iva_como_sin_iva") {
+                        const aCorrecto = calcularDadoPorCumplidoPreview({
+                          costoRealTotal: l.costoRealTotal, cantCortada: l.cantCortada, cantDespachada: despachadaMostrada, precioVentaUnitario: rev.esperadoSinIva,
+                          baseValor: baseElegida?.valor, porcentajeSobreCosto: config.porcentajeSobreCosto, porcentajeSobreVenta: config.porcentajeSobreVenta,
+                          costoDefinitivoManual: l.costoDefinitivoManual ? l.costoDefinitivo : null,
+                        });
+                        const sinIvaFacturado = (pb - rev.esperadoSinIva) * despachadaMostrada;
+                        return (
+                          <div style={{ fontSize: 11, color: C.red, fontWeight: 700, marginBottom: 10, lineHeight: 1.5 }}>
+                            ⚠ Se facturó {money(pb)} sin IVA, que es el precio CON IVA de la cotización (V{pvc.version}). Debía ser {money(rev.esperadoSinIva)} + IVA ({Math.round(rev.iva * 100)} %): los {money(pb - rev.esperadoSinIva)} por prenda serían IVA sin facturar ({money(sinIvaFacturado)} en el lote). A {money(rev.esperadoSinIva)} la ganancia de este lote sería {money(aCorrecto.ganancia)} ({(aCorrecto.gananciaPctLote * 100).toFixed(2).replace(".", ",")} %). Si a este cliente no se le cobra IVA, ponle IVA 0 % en su ficha del Cotizador.
+                          </div>
+                        );
+                      }
                       return (
                         <div style={{ fontSize: 11, color: C.amber, fontWeight: 700, marginBottom: 10 }}>
-                          🔒 El precio vendido de la cotización (V{pvc.version}) es ${redondeaPrecio(pvc.valor).toLocaleString("es-CO")} y aquí el Precio Venta U. es ${redondeaPrecio(pb).toLocaleString("es-CO")}. Revisa si se facturó mal o si hubo un acuerdo con el cliente sin código de autorización.
+                          🔒 El precio vendido de la cotización (V{pvc.version}) es {money(rev.vendidoConIva)} con IVA ({money(rev.esperadoSinIva)} sin IVA) y aquí el Precio Venta U. es {money(pb)}. Revisa si se facturó mal o si hubo un acuerdo con el cliente sin código de autorización.
                         </div>
                       );
                     })()}
