@@ -44,9 +44,17 @@ function Casillas({ fila }) {
   );
 }
 
-function Kpi({ label, valor, color, bg, sub }) {
+// Zona pulsable: tarjeta o ficha que abre el detalle (Enter/Espacio también).
+const pulsable = (onClick, activo, color) => (onClick ? {
+  role: "button", tabIndex: 0, "aria-pressed": !!activo, onClick,
+  onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } },
+  style: { cursor: "pointer", outline: activo ? `2px solid ${color}` : "none", outlineOffset: 1 },
+} : { style: {} });
+
+function Kpi({ label, valor, color, bg, sub, onClick, activo }) {
+  const pz = pulsable(onClick, activo, color);
   return (
-    <div style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 120, flex: "1 1 120px" }}>
+    <div {...pz} style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 120, flex: "1 1 120px", ...pz.style }}>
       <div style={{ fontSize: 22, fontWeight: 900, color, lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{valor}</div>
       <div style={{ fontSize: 11, color: C.slate, marginTop: 4, fontWeight: 600 }}>{label}</div>
       {sub && <div style={{ fontSize: 11, color, fontWeight: 700, marginTop: 2 }}>{sub}</div>}
@@ -54,14 +62,15 @@ function Kpi({ label, valor, color, bg, sub }) {
   );
 }
 
-function TarjetaChecklist({ c }) {
+function TarjetaChecklist({ c, onClick, activo }) {
   const comparables = c.ok + c.mal;
   const sin = !comparables;
   const todoOk = !sin && c.mal === 0;
   const color = sin ? C.slate : todoOk ? C.green : C.amber;
   const bg = sin ? C.canvas : todoOk ? C.greenBg : C.amberBg;
+  const pz = pulsable(comparables ? onClick : null, activo, color);
   return (
-    <div style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px" }}>
+    <div {...pz} style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px", ...pz.style }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
         <b style={{ fontSize: 13.5, color: C.ink }}>{c.label}</b>
         <span style={{ fontSize: 16, color }}>{sin ? "—" : todoOk ? "✔" : "⚠"}</span>
@@ -70,6 +79,7 @@ function TarjetaChecklist({ c }) {
         <>
           <div style={{ fontSize: 20, fontWeight: 900, color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{c.ok} <span style={{ fontSize: 12, fontWeight: 700, color: C.slate }}>de {comparables} cuadran</span></div>
           <div style={{ height: 6, borderRadius: 4, background: "#EFEAE1", marginTop: 6, overflow: "hidden" }}><div style={{ width: `${(c.ok / comparables) * 100}%`, height: "100%", background: C.green }} /></div>
+          {comparables > 0 && <div style={{ fontSize: 11, color: C.slate, marginTop: 5 }}>{activo ? "▾ Viendo el detalle" : "Pulsa para ver el detalle"}</div>}
           {c.mal > 0 && (c.informativo
             ? <div style={{ fontSize: 11.5, color: C.amber, fontWeight: 700, marginTop: 5 }}>Diferencia de método con TNS · no cuenta en «por revisar»</div>
             : <div style={{ fontSize: 11.5, color: C.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>)}
@@ -79,8 +89,101 @@ function TarjetaChecklist({ c }) {
   );
 }
 
+const GRUPOS = {
+  cuadra: { titulo: "Cuadran", color: C.green, bg: C.greenBg },
+  revisar: { titulo: "Por revisar", color: C.amber, bg: C.amberBg },
+  soloTns: { titulo: "Solo TNS", color: C.violet, bg: C.violetBg },
+  soloAtlas: { titulo: "Solo ATLAS", color: C.blue, bg: C.blueBg },
+};
+
+// Detalle que se abre al pulsar una tarjeta del checklist (un ítem) o una ficha de resumen (un grupo de trabajadores).
+function Detalle({ sel, r, sinDatosTns, onCerrar }) {
+  const [todos, setTodos] = useState(false);
+  const item = sel.tipo === "item" ? ITEMS_CHECKLIST.find((i) => i.key === sel.key) : null;
+  const grupo = sel.tipo === "grupo" ? GRUPOS[sel.g] : null;
+  const color = item ? C.ink : grupo.color;
+  let filas;
+  if (item) {
+    filas = r.filas.filter((f) => ["ok", "mal"].includes(f.diag.items?.[item.key]));
+    if (!todos) filas = filas.filter((f) => f.diag.items[item.key] === "mal");
+  } else {
+    filas = r.filas.filter((f) => f.diag.estado === sel.g);
+  }
+  const titulo = item ? `${item.label}${item.informativo ? " (informativo)" : ""}` : `${grupo.titulo}`;
+  const th = { textAlign: "right", fontSize: 11, color: C.slate, fontWeight: 700, padding: "6px 8px" };
+  const td = { textAlign: "right", padding: "7px 8px", fontVariantNumeric: "tabular-nums", fontSize: 12.5 };
+  return (
+    <div style={{ marginTop: 14, border: `1px solid ${C.border}`, borderRadius: 12, background: C.canvas, padding: "12px 14px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontWeight: 800, fontSize: 14.5, color: C.ink }}>{titulo} <span style={{ fontWeight: 600, fontSize: 12, color: C.slate }}>· {filas.length} {filas.length === 1 ? "trabajador" : "trabajadores"}</span></div>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          {item && (
+            <span style={{ display: "inline-flex", border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
+              {[[false, "Solo los que no cuadran"], [true, "Todos"]].map(([v, t]) => (
+                <button key={t} type="button" onClick={() => setTodos(v)} aria-pressed={todos === v} style={{ border: "none", padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: todos === v ? C.ink : C.white, color: todos === v ? C.white : C.slate }}>{t}</button>
+              ))}
+            </span>
+          )}
+          <button type="button" onClick={onCerrar} aria-label="Cerrar detalle" style={{ border: `1px solid ${C.border}`, background: C.white, borderRadius: 8, padding: "5px 10px", cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 12, color: C.ink }}>✕ Cerrar</button>
+        </div>
+      </div>
+      {item?.informativo && <div style={{ fontSize: 11.5, color: C.amber, fontWeight: 700, marginTop: 6 }}>Diferencia de método con TNS (ATLAS: cesantías del mes × 12 %; TNS sobre el acumulado). No cuenta en «por revisar».</div>}
+      {!filas.length ? (
+        <div style={{ fontSize: 13, color: C.slate, padding: "12px 2px 4px" }}>{item && !todos ? "Todos cuadran en este ítem ✔" : "No hay trabajadores en este grupo."}</div>
+      ) : (
+        <div style={{ overflowX: "auto", marginTop: 6 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: item ? 460 : 360 }}>
+            <thead>
+              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
+                <th style={{ ...th, textAlign: "left" }}>Trabajador</th>
+                {item ? (<><th style={th}>ATLAS</th><th style={th}>TNS</th><th style={th}>Diferencia</th><th style={{ ...th, textAlign: "center" }}> </th></>) : (<><th style={th}>ATLAS</th><th style={th}>TNS</th><th style={{ ...th, textAlign: "left" }}>Qué pasa</th></>)}
+              </tr>
+            </thead>
+            <tbody>
+              {filas.map((f) => {
+                const nom = (
+                  <td style={{ ...td, textAlign: "left", fontFamily: "inherit" }}>
+                    <b style={{ fontSize: 13 }}>{f.nombre}</b> <span style={{ fontSize: 11.5, color: C.slate }}>{f.cedula || "sin cédula"}</span>
+                  </td>
+                );
+                if (item) {
+                  const x = f.difs[item.key];
+                  const mal = f.diag.items[item.key] === "mal";
+                  const col = mal ? (item.informativo ? C.amber : C.red) : C.green;
+                  return (
+                    <tr key={f.id} style={{ borderTop: `1px solid ${C.border}` }}>
+                      {nom}
+                      <td style={td}>{money(x.a)}</td><td style={td}>{money(x.t)}</td>
+                      <td style={{ ...td, color: col, fontWeight: 800 }}>{item.informativo && mal ? "≈ " : ""}{money(x.d)}</td>
+                      <td style={{ ...td, textAlign: "center", color: col }}>{mal ? "⚠" : "✔"}</td>
+                    </tr>
+                  );
+                }
+                const causa = f.diag.causas?.[0];
+                return (
+                  <tr key={f.id} style={{ borderTop: `1px solid ${C.border}` }}>
+                    {nom}
+                    <td style={td}>{f.soloTns ? "—" : money(f.totAtlas)}</td>
+                    <td style={td}>{f.soloAtlas ? "—" : money(f.totTns)}</td>
+                    <td style={{ ...td, textAlign: "left", fontSize: 12, color: causa ? NIVEL[causa.nivel] || C.slate : C.slate, overflowWrap: "anywhere", minWidth: 160 }}>
+                      {f.diag.estado === "cuadra" ? "Cuadra ✔" : <><Casillas fila={f} />{causa ? <div style={{ marginTop: 3 }}>{causa.texto}</div> : null}</>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TarjetaEmpresa({ nombre, mes, r }) {
   const [todos, setTodos] = useState(false);
+  const [sel, setSel] = useState(null);
+  const alternar = (x) => setSel((a) => (a && a.tipo === x.tipo && (a.key || a.g) === (x.key || x.g) ? null : x));
+  const esSel = (x) => !!sel && sel.tipo === x.tipo && (sel.key || sel.g) === (x.key || x.g);
   if (r.error) return <div style={caja}><b>{nombre}</b><div style={{ color: C.red, fontSize: 13, marginTop: 6 }}>❌ {r.error}</div></div>;
   const filas = filasPorRevisar(r);
   const visibles = todos ? filas : filas.slice(0, 8);
@@ -104,17 +207,19 @@ function TarjetaEmpresa({ nombre, mes, r }) {
       ) : (
         <>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
-            <Kpi label="Cuadran" valor={r.cuadran} color={C.green} bg={C.greenBg} />
-            <Kpi label="Por revisar" valor={r.revisar} color={C.amber} bg={C.amberBg} />
-            <Kpi label="Solo TNS" valor={r.soloTns} color={C.violet} bg={C.violetBg} />
-            <Kpi label="Solo ATLAS" valor={r.soloAtlas} color={C.blue} bg={C.blueBg} />
+            {[["cuadra", r.cuadran], ["revisar", r.revisar], ["soloTns", r.soloTns], ["soloAtlas", r.soloAtlas]].map(([g, n]) => {
+              const x = { tipo: "grupo", g };
+              return <Kpi key={g} label={GRUPOS[g].titulo} valor={n} color={GRUPOS[g].color} bg={GRUPOS[g].bg} onClick={n ? () => alternar(x) : null} activo={esSel(x)} />;
+            })}
             <Kpi label="Diferencia total (sin intereses)" valor={money(r.difDecisiva)} color={difMala ? C.red : C.green} bg={difMala ? C.redBg : C.greenBg} sub={`ATLAS ${money(r.atlasDecisivo)} · TNS ${money(r.tnsDecisivo)}`} />
           </div>
 
           <div style={{ fontWeight: 800, fontSize: 14.5, color: C.ink, margin: "16px 0 8px" }}>Checklist por ítem</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10 }}>
-            {r.checklist.map((c) => <TarjetaChecklist key={c.key} c={c} />)}
+            {r.checklist.map((c) => { const x = { tipo: "item", key: c.key }; return <TarjetaChecklist key={c.key} c={c} onClick={() => alternar(x)} activo={esSel(x)} />; })}
           </div>
+
+          {sel && <Detalle key={`${sel.tipo}-${sel.key || sel.g}`} sel={sel} r={r} sinDatosTns={r.sinDatosTns} onCerrar={() => setSel(null)} />}
 
           {!filas.length ? (
             <div style={{ background: C.greenBg, color: C.green, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 700, marginTop: 14 }}>Todo cuadra en {nombreMes(mes)} ✔ ({r.cuadran} {r.cuadran === 1 ? "trabajador" : "trabajadores"})</div>
@@ -132,7 +237,7 @@ function TarjetaEmpresa({ nombre, mes, r }) {
                       <span style={{ fontSize: 11.5, color: C.slate }}>{f.cedula || "sin cédula"}</span>
                       {f.diag.estado === "revisar" && <Casillas fila={f} />}
                     </div>
-                    {causa && <div style={{ fontSize: 12, color: NIVEL[causa.nivel] || C.slate, marginTop: 4 }}>{causa.texto}</div>}
+                    {causa && <div style={{ fontSize: 12, color: NIVEL[causa.nivel] || C.slate, marginTop: 4, overflowWrap: "anywhere" }}>{causa.texto}</div>}
                   </div>
                 );
               })}
