@@ -35,13 +35,47 @@ async function leerDatos(db, mes) {
 function Casillas({ fila }) {
   return (
     <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 4 }}>
-      {ITEMS_CHECKLIST.map((i) => {
-        const e = fila.diag.items?.[i.key];
+      {ITEMS_CHECKLIST.filter((i) => !i.informativo).map((i) => {
+        if (fila.diag.items?.[i.key] !== "mal") return null;
         const x = fila.difs?.[i.key];
-        if (e !== "mal") return null;
         return <span key={i.key} title={`ATLAS ${money(x.a)} · TNS ${money(x.t)}`} style={pill(C.redBg, C.red)}>⚠ {i.label} {money(x.d)}</span>;
       })}
     </span>
+  );
+}
+
+function Kpi({ label, valor, color, bg, sub }) {
+  return (
+    <div style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 120, flex: "1 1 120px" }}>
+      <div style={{ fontSize: 22, fontWeight: 900, color, lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{valor}</div>
+      <div style={{ fontSize: 11, color: C.slate, marginTop: 4, fontWeight: 600 }}>{label}</div>
+      {sub && <div style={{ fontSize: 11, color, fontWeight: 700, marginTop: 2 }}>{sub}</div>}
+    </div>
+  );
+}
+
+function TarjetaChecklist({ c }) {
+  const comparables = c.ok + c.mal;
+  const sin = !comparables;
+  const todoOk = !sin && c.mal === 0;
+  const color = sin ? C.slate : todoOk ? C.green : C.amber;
+  const bg = sin ? C.canvas : todoOk ? C.greenBg : C.amberBg;
+  return (
+    <div style={{ background: bg, border: `1px solid ${color}33`, borderRadius: 12, padding: "12px 14px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+        <b style={{ fontSize: 13.5, color: C.ink }}>{c.label}</b>
+        <span style={{ fontSize: 16, color }}>{sin ? "—" : todoOk ? "✔" : "⚠"}</span>
+      </div>
+      {sin ? <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Nada para comparar este mes</div> : (
+        <>
+          <div style={{ fontSize: 20, fontWeight: 900, color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{c.ok} <span style={{ fontSize: 12, fontWeight: 700, color: C.slate }}>de {comparables} cuadran</span></div>
+          <div style={{ height: 6, borderRadius: 4, background: "#EFEAE1", marginTop: 6, overflow: "hidden" }}><div style={{ width: `${(c.ok / comparables) * 100}%`, height: "100%", background: C.green }} /></div>
+          {c.mal > 0 && (c.informativo
+            ? <div style={{ fontSize: 11.5, color: C.amber, fontWeight: 700, marginTop: 5 }}>Diferencia de método con TNS · no cuenta en «por revisar»</div>
+            : <div style={{ fontSize: 11.5, color: C.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>)}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -55,10 +89,11 @@ function TarjetaEmpresa({ nombre, mes, r }) {
     : r.sinLiquidacionesAtlas && !r.soloTns
       ? <span style={pill(C.blueBg, C.blue)}>ATLAS sin quincenas liquidadas</span>
       : filas.length ? <span style={pill(C.amberBg, C.amber)}>{filas.length} por revisar</span> : <span style={pill(C.greenBg, C.green)}>✔ Cuadra</span>;
+  const difMala = Math.abs(r.difDecisiva) > TOLERANCIA;
   return (
     <div style={caja}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 16, fontWeight: 800, color: C.ink }}>{nombre} <span style={{ fontSize: 12, fontWeight: 500, color: C.slate }}>· {nombreMes(mes)}</span></div>
+        <div style={{ fontSize: 17, fontWeight: 800, color: C.ink }}>{nombre} <span style={{ fontSize: 12, fontWeight: 500, color: C.slate }}>· {nombreMes(mes)}</span></div>
         {estadoGeneral}
       </div>
 
@@ -68,23 +103,24 @@ function TarjetaEmpresa({ nombre, mes, r }) {
         </div>
       ) : (
         <>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-            {r.checklist.map((c) => {
-              const comparables = c.ok + c.mal;
-              const bien = comparables > 0 && c.mal === 0;
-              const sin = !comparables;
-              return (
-                <span key={c.key} style={{ ...pill(sin ? C.canvas : bien ? C.greenBg : C.redBg, sin ? C.slate : bien ? C.green : C.red), fontSize: 12.5, padding: "4px 12px" }} title={sin ? "Nada para comparar este mes" : `${c.ok} de ${comparables} cuadran`}>
-                  {sin ? "—" : bien ? "✔" : "⚠"} {c.label}{!sin && !bien ? ` · ${c.mal}` : ""}
-                </span>
-              );
-            })}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+            <Kpi label="Cuadran" valor={r.cuadran} color={C.green} bg={C.greenBg} />
+            <Kpi label="Por revisar" valor={r.revisar} color={C.amber} bg={C.amberBg} />
+            <Kpi label="Solo TNS" valor={r.soloTns} color={C.violet} bg={C.violetBg} />
+            <Kpi label="Solo ATLAS" valor={r.soloAtlas} color={C.blue} bg={C.blueBg} />
+            <Kpi label="Diferencia total (sin intereses)" valor={money(r.difDecisiva)} color={difMala ? C.red : C.green} bg={difMala ? C.redBg : C.greenBg} sub={`ATLAS ${money(r.atlasDecisivo)} · TNS ${money(r.tnsDecisivo)}`} />
+          </div>
+
+          <div style={{ fontWeight: 800, fontSize: 14.5, color: C.ink, margin: "16px 0 8px" }}>Checklist por ítem</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10 }}>
+            {r.checklist.map((c) => <TarjetaChecklist key={c.key} c={c} />)}
           </div>
 
           {!filas.length ? (
-            <div style={{ background: C.greenBg, color: C.green, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 700, marginTop: 12 }}>Todo cuadra en {nombreMes(mes)} ✔ ({r.cuadran} {r.cuadran === 1 ? "trabajador" : "trabajadores"})</div>
+            <div style={{ background: C.greenBg, color: C.green, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 700, marginTop: 14 }}>Todo cuadra en {nombreMes(mes)} ✔ ({r.cuadran} {r.cuadran === 1 ? "trabajador" : "trabajadores"})</div>
           ) : (
-            <div style={{ marginTop: 10 }}>
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontWeight: 800, fontSize: 14.5, color: C.ink, marginBottom: 2 }}>Lo que no cuadra</div>
               {visibles.map((f) => {
                 const [et, bg, fg] = ESTADO[f.diag.estado] || ESTADO.revisar;
                 const causa = f.diag.causas?.[0];
@@ -182,7 +218,7 @@ export default function AuditoriaFiscalMiDia({ db }) {
       )}
 
       {(estado === "cargando" || estado === "listo") && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(380px,1fr))", gap: 14, alignItems: "start" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(520px,1fr))", gap: 14, alignItems: "start" }}>
           {EMPRESAS.map(([k, etiqueta]) => (resultados[k] ? <TarjetaEmpresa key={k} nombre={etiqueta} mes={mesCargado || mes} r={resultados[k]} /> : null))}
         </div>
       )}

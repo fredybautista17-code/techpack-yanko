@@ -236,3 +236,29 @@ describe("filasPorRevisar (Mi Día)", () => {
     expect(filasPorRevisar(null)).toEqual([]);
   });
 });
+
+describe("Intereses informativo (diferencia de método con TNS)", () => {
+  const items = ["sal", "vac", "ces", "int", "inc"];
+  test("si solo difieren los intereses, el trabajador cuadra pero el ítem queda marcado", () => {
+    const cuentasInt = cuentasDe([base("1000000002", "DELGADO KAREN", { sal: 1900000, int: 99999 }), base("1000000003", "PEREZ PEDRO", { int: 50000 })]);
+    const comp = construirComparacion({ cuentas: cuentasInt, empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+    const r = resumir(comp, new Map(), 200, items);
+    const f = r.filas.find((x) => x.nombre.startsWith("Karen"));
+    expect(f.diag.items.int).toBe("mal");
+    expect(f.diag.informativos).toContain("int");
+    expect(f.diag.conceptos).not.toContain("int");
+    expect(r.checklist.find((c) => c.key === "int").informativo).toBe(true);
+    expect(r.checklist.find((c) => c.key === "int").mal).toBeGreaterThan(0);
+  });
+  test("la diferencia decisiva no incluye los intereses", () => {
+    const comp = construirComparacion({ cuentas: cuentasYanko, empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+    const r = resumir(comp, new Map(), 200, items);
+    const sinInt = r.porConcepto.filter((c) => c.key !== "int").reduce((s, c) => s + c.dif, 0);
+    expect(r.difDecisiva).toBe(sinInt);
+  });
+  test("sin items (pantalla vieja) los intereses siguen decidiendo", () => {
+    const comp = construirComparacion({ cuentas: cuentasYanko, empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+    const r = resumir(comp, new Map(), 200);
+    expect(r.porConcepto.every((c) => c.informativo === false)).toBe(true);
+  });
+});

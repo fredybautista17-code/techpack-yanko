@@ -44,6 +44,7 @@ function Casilla({ fila, k, sinDatosTns, tol }) {
   const e = fila.diag.items?.[k] || "sin";
   const x = fila.difs?.[k];
   if (e === "ok") return <span title={`ATLAS ${money(x.a)} · TNS ${money(x.t)}`} style={{ display: "inline-block", minWidth: 26, padding: "2px 8px", borderRadius: 999, background: K.greenBg, color: K.green, fontWeight: 800, fontSize: 13 }}>✔</span>;
+  if (e === "mal" && ITEMS_CHECKLIST.find((i) => i.key === k)?.informativo) return <span title={`Diferencia de método con TNS (no cuenta en «por revisar»). ATLAS ${money(x.a)} · TNS ${money(x.t)}`} style={{ display: "inline-block", padding: "2px 8px", borderRadius: 999, background: K.amberBg, color: K.amber, fontWeight: 800, fontSize: 12, whiteSpace: "nowrap" }}>≈ {money(x.d)}</span>;
   if (e === "mal") return <span title={`ATLAS ${money(x.a)} · TNS ${money(x.t)} · tolerancia ${money(tol)}`} style={{ display: "inline-block", padding: "2px 8px", borderRadius: 999, background: K.redBg, color: K.red, fontWeight: 800, fontSize: 12, whiteSpace: "nowrap" }}>⚠ {money(x.d)}</span>;
   if (e === "sin" && x) {
     const v = sinDatosTns || fila.soloAtlas ? x.a : x.t;
@@ -156,8 +157,9 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
   function exportar() {
     if (!actual || actual.error) return;
     const txt = { ok: "OK", mal: "REVISAR", na: "—", sin: "—" };
+    const txtItem = (f, i) => { const e = f.diag.items?.[i.key] || "sin"; return e === "mal" && i.informativo ? "MÉTODO" : txt[e]; };
     const cab = ["Estado", "Trabajador", "Cédula", ...ITEMS_CHECKLIST.flatMap((i) => [i.label, `Dif. ${i.label}`]), "Causas"];
-    const filas = actual.filas.map((f) => [ESTADO[f.diag.estado].label, f.nombre, f.cedula, ...ITEMS_CHECKLIST.flatMap((i) => [txt[f.diag.items?.[i.key] || "sin"], f.difs?.[i.key] ? f.difs[i.key].d : ""]), f.diag.causas.map((c) => c.texto).join(" | ")]);
+    const filas = actual.filas.map((f) => [ESTADO[f.diag.estado].label, f.nombre, f.cedula, ...ITEMS_CHECKLIST.flatMap((i) => [txtItem(f, i), f.difs?.[i.key] ? f.difs[i.key].d : ""]), f.diag.causas.map((c) => c.texto).join(" | ")]);
     bajar(`auditoria-nomina-${selEmp}-${selMes}.csv`, csvDe([cab, ...filas]));
   }
 
@@ -223,7 +225,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       {r.soloTns > 0 && <Chip bg={ESTADO.soloTns.bg} fg={ESTADO.soloTns.fg}>{r.soloTns} solo TNS</Chip>}
                       {r.soloAtlas > 0 && <Chip bg={ESTADO.soloAtlas.bg} fg={ESTADO.soloAtlas.fg}>{r.soloAtlas} solo ATLAS</Chip>}
                     </div>
-                    <div style={{ fontSize: 12, color: K.slate }}>Diferencia ATLAS − TNS: <b style={{ color: Math.abs(r.difTotal) > tol ? K.red : K.green }}>{money(r.difTotal)}</b></div>
+                    <div style={{ fontSize: 12, color: K.slate }}>Diferencia ATLAS − TNS (sin intereses): <b style={{ color: Math.abs(r.difDecisiva) > tol ? K.red : K.green }}>{money(r.difDecisiva)}</b></div>
                   </>
                 )}
               </button>
@@ -254,7 +256,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                 {kpi("Por revisar", actual.revisar, K.amber, K.amberBg)}
                 {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg)}
                 {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg)}
-                {kpi("Diferencia total", money(actual.difTotal), Math.abs(actual.difTotal) > tol ? K.red : K.green, Math.abs(actual.difTotal) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.totalAtlas)} · TNS ${money(actual.totalTns)}`)}
+                {kpi("Diferencia total (sin intereses)", money(actual.difDecisiva), Math.abs(actual.difDecisiva) > tol ? K.red : K.green, Math.abs(actual.difDecisiva) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.atlasDecisivo)} · TNS ${money(actual.tnsDecisivo)}`)}
               </>
             )}
           </div>
@@ -278,7 +280,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                       <>
                         <div style={{ fontSize: 20, fontWeight: 900, color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{c.ok} <span style={{ fontSize: 12, fontWeight: 700, color: K.slate }}>de {comparables} cuadran</span></div>
                         <div style={{ height: 6, borderRadius: 4, background: K.track, marginTop: 6, overflow: "hidden" }}><div style={{ width: `${(c.ok / comparables) * 100}%`, height: "100%", background: K.green }} /></div>
-                        {c.mal > 0 && <div style={{ fontSize: 11.5, color: K.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>}
+                        {c.mal > 0 && (c.informativo ? <div style={{ fontSize: 11.5, color: K.amber, fontWeight: 700, marginTop: 5 }}>Diferencia de método con TNS · no cuenta en «por revisar»</div> : <div style={{ fontSize: 11.5, color: K.red, fontWeight: 700, marginTop: 5 }}>{c.mal} por revisar</div>)}
                       </>
                     )}
                   </div>
@@ -379,7 +381,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
                 </tbody>
               </table>
             </div>
-            <div style={{ fontSize: 11, color: K.slate, marginTop: 8 }}>✔ cuadra con TNS · ⚠ se aleja más que la tolerancia · — no hay valor que comparar. Prima, auxilio y bonificaciones no se revisan en el checklist. Las provisiones pueden diferir unos pesos: TNS usa fracciones exactas (1/12, 15/360) y los intereses de cesantías los calcula con otro método. Los aportes del empleador se comparan solo en total porque TNS los contabiliza por entidad.</div>
+            <div style={{ fontSize: 11, color: K.slate, marginTop: 8 }}>✔ cuadra con TNS · ⚠ se aleja más que la tolerancia · — no hay valor que comparar. ≈ Intereses: diferencia de método con TNS, no cuenta en «por revisar». Prima, auxilio y bonificaciones no se revisan en el checklist. Las provisiones pueden diferir unos pesos: TNS usa fracciones exactas (1/12, 15/360) y los intereses de cesantías los calcula con otro método. Los aportes del empleador se comparan solo en total porque TNS los contabiliza por entidad.</div>
           </div>
         </div>
       )}
