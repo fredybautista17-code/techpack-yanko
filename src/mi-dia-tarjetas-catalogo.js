@@ -66,7 +66,11 @@ export const GRUPOS_MI_DIA = [
   },
   {
     id: "nomina", titulo: "Nómina",
-    tarjetas: [{ id: "auditoria_nomina", label: "Auditoría Busint vs Nómina (todas las áreas)" }],
+    // (2026-12-01, a pedido de Fredy) Auditoría de Nómina Fiscal contra TNS (Yanko e Indutex): se carga con un botón y muestra solo lo que no cuadra.
+    tarjetas: [
+      { id: "auditoria_nomina", label: "Auditoría Busint vs Nómina (todas las áreas)" },
+      { id: "auditoria_fiscal", label: "Auditoría Nómina Fiscal contra TNS: Sueldo, Vacaciones, Cesantías, Intereses y Ausencias (se carga con un botón; solo lo que no cuadra)" },
+    ],
   },
   {
     // (2026-11-24, a pedido de Fredy) Para Tesorería: solo lo que no cuadra entre Busint y TNS en Cuentas por pagar y en Cartera. Si además

@@ -1,4 +1,4 @@
-import { construirComparacion, diagnosticar, resumir, mesesEntre, numTNS, nitBase, claveNombre, CONCEPTOS, ITEMS_CHECKLIST, estadoItem } from "./auditoria-nomina-tns";
+import { construirComparacion, diagnosticar, resumir, mesesEntre, numTNS, nitBase, claveNombre, CONCEPTOS, ITEMS_CHECKLIST, estadoItem, finDeMes, consultarBalanceTNS, ausenciasFiscalesDelMes, auditarMesEmpresa, sucursalTNS, filasPorRevisar } from "./auditoria-nomina-tns";
 
 const trabajadores = [
   { id: "t1", nombre: "José David Melo Osorio", cedula: "1193480378", empleador: "INDUTEX", tipoNomina: "Fiscal" },
@@ -189,5 +189,50 @@ describe("checklist por ítem", () => {
     const r = resumir(c, new Map(), 200, ITEMS_CHECKLIST.map((i) => i.key));
     expect(r.sinDatosTns).toBe(true);
     r.checklist.forEach((i) => expect(i.ok + i.mal).toBe(0));
+  });
+});
+
+describe("piezas compartidas con Mi Día", () => {
+  const fiscales = ["Incapacidad", "Vacaciones", "Licencia No Remunerada"];
+  test("finDeMes y sucursalTNS", () => {
+    expect(finDeMes("2026-02")).toBe("2026-02-28");
+    expect(finDeMes("2026-10")).toBe("2026-10-31");
+    expect(sucursalTNS("yanko")).toBe("00");
+    expect(sucursalTNS("indutex")).toBe("02");
+  });
+  test("consultarBalanceTNS arma la consulta y devuelve las cuentas", async () => {
+    const llamar = jest.fn(async () => ({ data: { ok: true, data: { data: [{ codigo: "510506.01" }] } } }));
+    const r = await consultarBalanceTNS(llamar, { empresa: "yanko", mes: "2026-10", sucursal: "00", cuentaInicial: "510500", cuentaFinal: "510599" });
+    expect(r).toEqual([{ codigo: "510506.01" }]);
+    expect(llamar).toHaveBeenCalledWith({ empresa: "yanko", fechaInicial: "2026-10-01", fechaFinal: "2026-10-31", cuentaInicial: "510500", cuentaFinal: "510599", codigosucursal: "00" });
+    await expect(consultarBalanceTNS(async () => ({ data: { ok: false, error: "sin mes" } }), { empresa: "yanko", mes: "2026-10", sucursal: "00", cuentaInicial: "1", cuentaFinal: "2" })).rejects.toThrow("sin mes");
+  });
+  test("ausenciasFiscalesDelMes mide solo las fiscales que cruzan el mes", () => {
+    const medir = (a) => ({ diasHabiles: 3, diasCalendario: 5 });
+    const m = ausenciasFiscalesDelMes([
+      { trabajadorId: "t1", motivo: "Incapacidad", fechaInicio: "2026-10-05", fechaFin: "2026-10-09" },
+      { trabajadorId: "t1", motivo: "Vacaciones", fechaInicio: "2026-10-20", fechaFin: "2026-10-24" },
+      { trabajadorId: "t2", motivo: "Cita médica", fechaInicio: "2026-10-05" },
+      { trabajadorId: "t3", motivo: "Incapacidad", fechaInicio: "2026-09-01", fechaFin: "2026-09-10" },
+    ], "2026-10", medir, fiscales);
+    expect([...m.keys()]).toEqual(["t1"]);
+    expect(m.get("t1").map((a) => a.dias)).toEqual([5, 3]);
+  });
+  test("auditarMesEmpresa devuelve el resumen con checklist y solo mira Nómina Fiscal", async () => {
+    const llamar = async () => ({ data: { ok: true, data: { data: cuentasYanko } } });
+    const r = await auditarMesEmpresa({ llamar, empresa: "yanko", mes: "2026-10", trabajadores, liquidacionesF: liquidaciones.F, ausencias: [], medir: () => ({}), motivosFiscales: fiscales });
+    expect(r.checklist.map((c) => c.key)).toEqual(["sal", "vac", "ces", "int", "inc"]);
+    expect(r.filas.every((f) => f.tipoNomina === "Fiscal" || f.soloTns)).toBe(true);
+  });
+});
+
+describe("filasPorRevisar (Mi Día)", () => {
+  test("deja solo lo que no cuadra, la mayor diferencia primero", () => {
+    const comp = construirComparacion({ cuentas: cuentasYanko, empresa: "yanko", mes: "2026-10", trabajadores, liquidaciones });
+    const r = resumir(comp, new Map(), 200, ["sal", "vac", "ces", "int", "inc"]);
+    const lista = filasPorRevisar(r);
+    expect(lista.every((f) => f.diag.estado !== "cuadra")).toBe(true);
+    expect(lista.length).toBe(r.total - r.cuadran);
+    expect(filasPorRevisar(null)).toEqual([]);
   });
 });

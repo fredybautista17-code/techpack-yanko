@@ -20,6 +20,7 @@ import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import DashboardAusenciasView from "./ausencias-dashboard-view";
 import AuditoriaNominaTNSView from "./auditoria-nomina-tns-view";
+import { consultarBalanceTNS } from "./auditoria-nomina-tns";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
@@ -4221,15 +4222,7 @@ function CompararNominaTNSView({ trabajadores, liquidacionesF, liquidacionesFD, 
   const medirAud = useCallback((a, ini, fin) => medirAusenciaEnRango(a, ctxAud, ini, fin), [ctxAud]);
   // Solo Nómina Fiscal: es la única que está en TNS (Fiscal Destajo y Destajo no se auditan).
   const liqAud = useMemo(() => ({ F: liquidacionesF, FD: [], D: [] }), [liquidacionesF]);
-  const consultarBalance = useCallback(async ({ empresa, mes, sucursal, cuentaInicial, cuentaFinal }) => {
-    const [a, m] = mes.split("-").map(Number);
-    const ultimo = new Date(a, m, 0).getDate();
-    const llamar = httpsCallable(functionsClient, "probarBalanceTNS", { timeout: 120000 });
-    const resp = await llamar({ empresa, fechaInicial: `${mes}-01`, fechaFinal: `${mes}-${String(ultimo).padStart(2, "0")}`, cuentaInicial, cuentaFinal, codigosucursal: sucursal });
-    const d = resp.data;
-    if (!d || d.ok === false) throw new Error(d?.error || d?.mensaje || "TNS no devolvió el Balance de ese mes. Revisa la sucursal y que el mes esté cerrado en TNS.");
-    return Array.isArray(d.data?.data) ? d.data.data : [];
-  }, []);
+  const consultarBalance = useCallback((params) => consultarBalanceTNS(httpsCallable(functionsClient, "probarBalanceTNS", { timeout: 120000 }), params), []);
   return (
     <div>
       <div style={{ display: "inline-flex", background: "#fff", border: "1px solid #E8E2DB", borderRadius: 10, padding: 3, gap: 2, marginBottom: 14 }}>
@@ -5235,7 +5228,7 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
 // ─── DASHBOARD DE AUSENCIAS (2026-12-01, a pedido de Fredy) ───
 // Mide una ausencia SOLO dentro de [ini, fin] (una incapacidad que cruza de mes se reparte). Horas con las reglas de siempre
 // (turno, descansos, festivos); las vacaciones nunca cuentan el sábado (arreglo interno de la fábrica, igual que el saldo de vacaciones).
-function medirAusenciaEnRango(a, ctx, ini, fin) {
+export function medirAusenciaEnRango(a, ctx, ini, fin) {
   const desde = a.fechaInicio > ini ? a.fechaInicio : ini;
   const finA = a.fechaFin || a.fechaInicio;
   const hasta = finA < fin ? finA : fin;

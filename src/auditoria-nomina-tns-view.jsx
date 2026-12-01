@@ -2,7 +2,7 @@
 // Trae el Balance de TNS de uno o varios meses para Yanko e Indutex, lo cruza con lo liquidado en ATLAS y explica cada diferencia
 // (incluida la causa por motivo de ausencia). SOLO LEE: no escribe nada en TNS ni en ATLAS.
 import React, { useMemo, useState } from "react";
-import { CONCEPTOS, ITEMS_CHECKLIST, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre } from "./auditoria-nomina-tns";
+import { CONCEPTOS, ITEMS_CHECKLIST, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre, sucursalTNS, ausenciasFiscalesDelMes } from "./auditoria-nomina-tns";
 import { MOTIVOS_FISCALES } from "./ausencias-dashboard";
 
 const K = {
@@ -25,10 +25,6 @@ const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("es-CO");
 const money = (n) => `${Number(n) < 0 ? "-" : ""}$${fmt(Math.abs(Number(n) || 0))}`;
 const mayus = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 const nombreMes = (mes) => mayus(new Date(`${mes}-01T00:00:00`).toLocaleDateString("es-CO", { month: "long", year: "numeric" }).replace(" de ", " "));
-const sucursalDe = (empresa) => {
-  try { const g = window.localStorage.getItem(`tns_sucursal_${empresa}`); if (g) return g; } catch (e) { /* sin almacenamiento */ }
-  return empresa === "indutex" ? "02" : "00";
-};
 const panel = { background: K.white, border: `1px solid ${K.border}`, borderRadius: 14, padding: "16px 18px", minWidth: 0 };
 const th = { padding: "9px 10px", color: K.seam, textAlign: "left", fontWeight: 700, fontSize: 10.5, whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: "0.04em" };
 const td = { padding: "9px 10px", borderBottom: `1px solid ${K.border}`, verticalAlign: "middle", fontSize: 12.5 };
@@ -107,7 +103,7 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
         const k = clave(emp, mes);
         if (!primero) primero = k;
         try {
-          const suc = sucursalDe(emp);
+          const suc = sucursalTNS(emp);
           const cuentas = await consultarBalance({ empresa: emp, mes, sucursal: suc, cuentaInicial: "510500", cuentaFinal: "510599" });
           let cuentasNeto = null;
           let avisoNeto = "";
@@ -133,22 +129,8 @@ export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, au
   const ausenciasDelMes = useMemo(() => {
     const cache = new Map();
     return (mes) => {
-      if (cache.has(mes)) return cache.get(mes);
-      const ini = `${mes}-01`;
-      const fin = `${mes}-${String(new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
-      const m = new Map();
-      (ausencias || []).forEach((a) => {
-        if (!a.trabajadorId || !MOTIVOS_FISCALES.includes(a.motivo)) return;
-        const f = a.fechaFin || a.fechaInicio;
-        if (!a.fechaInicio || a.fechaInicio > fin || f < ini) return;
-        const med = medir(a, ini, fin) || {};
-        const dias = a.motivo === "Vacaciones" ? med.diasHabiles : med.diasCalendario;
-        if (!dias) return;
-        if (!m.has(a.trabajadorId)) m.set(a.trabajadorId, []);
-        m.get(a.trabajadorId).push({ motivo: a.motivo, desde: a.fechaInicio, hasta: f, dias });
-      });
-      cache.set(mes, m);
-      return m;
+      if (!cache.has(mes)) cache.set(mes, ausenciasFiscalesDelMes(ausencias, mes, medir, MOTIVOS_FISCALES));
+      return cache.get(mes);
     };
   }, [ausencias, medir]);
 

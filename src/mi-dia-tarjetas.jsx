@@ -23,6 +23,7 @@ import { MiDiaPlaneacionBloque, ProgramadorProcesosStandalone, MiDiaNominaStanda
 const AsistenciaAreaMiDia = React.lazy(() => import("./modulo-nomina").then((m) => ({ default: m.AsistenciaAreaMiDia })));
 const VerificadorPrecioPlanta = React.lazy(() => import("./verificador-precio")); // (2026-11-21) tarjeta «Verificador de precio»
 const TesoreriaMiDia = React.lazy(() => import("./tesoreria-cuadres")); // (2026-11-24) tarjetas «Tesorería (lo que no cuadra)»
+const AuditoriaFiscalMiDia = React.lazy(() => import("./mi-dia-auditoria-fiscal")); // (2026-12-01) tarjeta «Auditoría Nómina Fiscal contra TNS»
 
 const C = {
   ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", seam: "#C8B8A2",
@@ -543,6 +544,16 @@ export default function MiDiaTarjetasStandalone({ db, currentUser, onVolver, onL
     secciones.push({ id: "diseno_que_disenar", icon: "🎯", label: "Qué diseñar", render: () => <BloqueQueDisenar db={db} /> });
   }
 
+  if (marcadas.includes("auditoria_fiscal")) {
+    secciones.push({
+      id: "auditoria_fiscal", icon: "🛡", label: "Auditoría Nómina Fiscal",
+      render: () => (
+        <React.Suspense fallback={<div style={{ padding: 20, color: C.slate, fontSize: 13 }}>Cargando la auditoría…</div>}>
+          <AuditoriaFiscalMiDia db={db} />
+        </React.Suspense>
+      ),
+    });
+  }
   if (marcadas.includes("auditoria_nomina")) {
     secciones.push({ id: "auditoria", icon: "🔍", label: "Auditoría Nómina", render: () => <MiDiaNominaStandalone currentUser={currentUser} incrustado /> });
   }

@@ -278,3 +278,57 @@ export function mesesEntre(desde, hasta, tope = 6) {
   }
   return out;
 }
+
+// ─── Piezas que comparten la pantalla de Nómina y la tarjeta de Mi Día ───────────────────────────────────────────────────────────────────────────
+
+// Sucursal de TNS de la empresa: la guardada en «Comparar con TNS → Por trabajador» (localStorage) o la de siempre (00 Yanko, 02 Indutex).
+export function sucursalTNS(empresa) {
+  try { const g = window.localStorage.getItem(`tns_sucursal_${empresa}`); if (g) return g; } catch (e) { /* sin almacenamiento */ }
+  return empresa === "indutex" ? "02" : "00";
+}
+
+// Último día del mes AAAA-MM como AAAA-MM-DD.
+export const finDeMes = (mes) => `${mes}-${String(new Date(Number(String(mes).slice(0, 4)), Number(String(mes).slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
+
+// Balance de Comprobación de TNS de un mes y un rango de cuentas. `llamar` = httpsCallable(fx, "probarBalanceTNS", { timeout }). Devuelve la lista de cuentas.
+export async function consultarBalanceTNS(llamar, { empresa, mes, sucursal, cuentaInicial, cuentaFinal }) {
+  const resp = await llamar({ empresa, fechaInicial: `${mes}-01`, fechaFinal: finDeMes(mes), cuentaInicial, cuentaFinal, codigosucursal: sucursal });
+  const d = resp?.data;
+  if (!d || d.ok === false) throw new Error(d?.error || d?.mensaje || "TNS no devolvió el Balance de ese mes. Revisa la sucursal y que el mes esté cerrado en TNS.");
+  return Array.isArray(d.data?.data) ? d.data.data : [];
+}
+
+// Ausencias fiscales de cada trabajador en el mes, ya medidas: Map(trabajadorId → [{ motivo, desde, hasta, dias }]).
+// `medir(ausencia, ini, fin)` devuelve { diasHabiles, diasCalendario } (medirAusenciaEnRango de Nómina). Vacaciones = días hábiles; los demás motivos = días calendario.
+export function ausenciasFiscalesDelMes(ausencias, mes, medir, motivosFiscales) {
+  const ini = `${mes}-01`;
+  const fin = finDeMes(mes);
+  const m = new Map();
+  (ausencias || []).forEach((a) => {
+    if (!a.trabajadorId || !(motivosFiscales || []).includes(a.motivo)) return;
+    const f = a.fechaFin || a.fechaInicio;
+    if (!a.fechaInicio || a.fechaInicio > fin || f < ini) return;
+    const med = medir(a, ini, fin) || {};
+    const dias = a.motivo === "Vacaciones" ? med.diasHabiles : med.diasCalendario;
+    if (!dias) return;
+    if (!m.has(a.trabajadorId)) m.set(a.trabajadorId, []);
+    m.get(a.trabajadorId).push({ motivo: a.motivo, desde: a.fechaInicio, hasta: f, dias });
+  });
+  return m;
+}
+
+// Audita UN mes de UNA empresa de punta a punta (solo Nómina Fiscal): trae el Balance, lo cruza con ATLAS y diagnostica.
+// Devuelve el resumen de resumir() (con checklist). Lanza el error de TNS si la consulta falla.
+export async function auditarMesEmpresa({ llamar, empresa, mes, trabajadores, liquidacionesF, ausencias, medir, motivosFiscales, tol = 200, sucursal }) {
+  const cuentas = await consultarBalanceTNS(llamar, { empresa, mes, sucursal: sucursal || sucursalTNS(empresa), cuentaInicial: "510500", cuentaFinal: "510599" });
+  const comp = construirComparacion({ cuentas, cuentasNeto: null, empresa, mes, trabajadores, liquidaciones: { F: liquidacionesF || [], FD: [], D: [] } });
+  return resumir(comp, ausenciasFiscalesDelMes(ausencias, mes, medir, motivosFiscales), tol, ITEMS_CHECKLIST.map((i) => i.key));
+}
+
+// Filas que no cuadran (Revisar, Solo TNS, Solo ATLAS), de la que más se aleja a la que menos. Para Mi Día.
+export function filasPorRevisar(resumen) {
+  const dif = (f) => ITEMS_CHECKLIST.reduce((s, i) => s + Math.abs(f.difs?.[i.key]?.d || 0), 0);
+  return (resumen?.filas || [])
+    .filter((f) => f.diag.estado !== "cuadra")
+    .sort((a, b) => dif(b) - dif(a) || String(a.nombre).localeCompare(String(b.nombre), "es"));
+}
