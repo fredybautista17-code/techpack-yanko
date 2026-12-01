@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, createContext, useContext } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from "react";
 import { initializeApp, getApps } from "firebase/app";
 import {
   getFirestore,
@@ -18,6 +18,7 @@ import { claveArea } from "./centro-costo-historico-parser";
 import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, diasPagadosEnDinero } from "./vacaciones-exceso";
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
+import DashboardAusenciasView from "./ausencias-dashboard-view";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
@@ -5201,7 +5202,53 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
     </div>
   );
 }
-function AusenciasView({ ausencias, trabajadores, currentUser, motivosDisponibles, onSave, onDelete }) {
+// ─── DASHBOARD DE AUSENCIAS (2026-12-01, a pedido de Fredy) ───
+// Mide una ausencia SOLO dentro de [ini, fin] (una incapacidad que cruza de mes se reparte). Horas con las reglas de siempre
+// (turno, descansos, festivos); las vacaciones nunca cuentan el sábado (arreglo interno de la fábrica, igual que el saldo de vacaciones).
+function medirAusenciaEnRango(a, ctx, ini, fin) {
+  const desde = a.fechaInicio > ini ? a.fechaInicio : ini;
+  const finA = a.fechaFin || a.fechaInicio;
+  const hasta = finA < fin ? finA : fin;
+  if (!desde || !hasta || desde > hasta) return { horas: 0, diasHabiles: 0, diasCalendario: 0 };
+  const t = a.trabajadorId ? (ctx.trabajadores || []).find((x) => x.id === a.trabajadorId) : null;
+  const turno = t ? resolverTurnoDeTrabajador(t, ctx.areasNomina, ctx.turnos) : null;
+  const esVac = a.motivo === "Vacaciones";
+  let horas = 0, dh = 0, dc = 0, cur = desde, guard = 0;
+  while (cur <= hasta && guard++ < 400) {
+    dc++;
+    const sabadoVac = esVac && new Date(`${cur}T00:00:00`).getDay() === 6;
+    if (!sabadoVac && !esFestivoColombia(cur) && diaEsperado(cur, turno)) {
+      dh++;
+      if (esVac) horas += medirPermisoHorasCosto({ ...a, fechaInicio: cur, fechaFin: cur }, ctx).horas;
+    }
+    cur = siguienteDiaISO(cur);
+  }
+  if (!esVac) horas = medirPermisoHorasCosto({ ...a, fechaInicio: desde, fechaFin: hasta }, ctx).horas;
+  return { horas, diasHabiles: dh, diasCalendario: dc };
+}
+function AusenciasView({ ausencias, trabajadores, currentUser, motivosDisponibles, onSave, onDelete, areasNomina = [], turnos = [], reposiciones = [], cobrosManuales = [], mostrarDinero = true }) {
+  const [pestana, setPestana] = useState("registro"); // "registro" | "dashboard"
+  const ctxDash = useMemo(() => ({ trabajadores, areasNomina, turnos }), [trabajadores, areasNomina, turnos]);
+  const medirDash = useCallback((a, ini, fin) => medirAusenciaEnRango(a, ctxDash, ini, fin), [ctxDash]);
+  const cobroDash = useMemo(() => {
+    const repsPorAus = new Map();
+    (reposiciones || []).forEach((r) => repsPorAus.set(r.ausenciaId, (repsPorAus.get(r.ausenciaId) || 0) + (Number(r.horas) || 0)));
+    const cobrados = new Map((cobrosManuales || []).map((c) => [c.id, c.cobrado === true]));
+    return (a) => {
+      if (!esPermisoPorHoras(a) || (a.fechaInicio || "") < FECHA_INICIO_COBRO_PERMISO_HORAS) return null;
+      const t = (trabajadores || []).find((x) => x.id === a.trabajadorId);
+      if (!t) return null;
+      const c = calcularCobroPermisoHoras(a, { trabajadores: [t], areasNomina, turnos }, repsPorAus.get(a.id) || 0);
+      if (!c.cobra) return null;
+      return { cobra: true, horas: c.horas, horasRepuestas: c.horasRepuestas, horasACobrar: c.horasACobrar, valor: c.valor, cobrado: cobrados.get(`permiso_${a.id}`) === true };
+    };
+  }, [trabajadores, areasNomina, turnos, reposiciones, cobrosManuales]);
+  const valorHoraDash = useCallback((t) => {
+    if (!t) return 0;
+    const sueldo = Number(t.sueldo) || 0;
+    if (sueldo > 0) return sueldo / DIVISOR_HORAS_MES_EXTRA;
+    return t.tipoNomina === "Destajo" ? SMMLV_2026 / DIVISOR_HORAS_MES_EXTRA : 0;
+  }, []);
   const [modal, setModal] = useState(null); // null | "nuevo" | ausencia
   const [confirmDel, setConfirmDel] = useState(null);
   // (2026-09-29, a pedido de Fredy) Buscador por nombre -- la lista puede
@@ -5233,6 +5280,15 @@ function AusenciasView({ ausencias, trabajadores, currentUser, motivosDisponible
           </div>
         </Modal>
       )}
+      <div style={{ display: "flex", gap: 4, marginBottom: 16, borderBottom: `1px solid ${C.border}` }} role="tablist">
+        {[["registro", "📋 Registro"], ["dashboard", "📊 Dashboard por motivo"]].map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={pestana === id} onClick={() => setPestana(id)} style={{ padding: "9px 14px", fontWeight: 700, fontSize: 13.5, border: "none", background: "transparent", cursor: "pointer", color: pestana === id ? C.ink : C.slate, borderBottom: `3px solid ${pestana === id ? C.seam : "transparent"}`, marginBottom: -1, fontFamily: "inherit" }}>{label}</button>
+        ))}
+      </div>
+      {pestana === "dashboard" && (
+        <DashboardAusenciasView trabajadores={trabajadores} ausencias={ausencias} medir={medirDash} cobro={cobroDash} valorHoraDe={valorHoraDash} mostrarDinero={mostrarDinero} hoyISO={today()} />
+      )}
+      {pestana === "registro" && (<>
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 720 }}>
         Registra acá vacaciones, incapacidades, licencias, permisos, etc. — el Reporte de Asistencia cruza esto contra el huellero para saber si un día sin marca está justificado.
       </div>
@@ -5268,6 +5324,7 @@ function AusenciasView({ ausencias, trabajadores, currentUser, motivosDisponible
         ]}
         filas={ordenadas}
       />
+      </>)}
     </div>
   );
 }
@@ -19434,7 +19491,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}
           {subView === "provision_liquidaciones" && !areaLider && (!soloNovedades || soloLiquidaciones) && <ProvisionLiquidacionesView trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "prestamos" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestamosView trabajadores={trabajadores} prestamos={prestamos} onGuardar={guardarPrestamo} onBorrar={borrarPrestamo} currentUser={currentUser} />}
-          {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}
+          {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} areasNomina={areasNomina} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}
           {subView === "asistencia" && !areaLider && <ReporteAsistenciaView ausencias={ausencias} trabajadores={trabajadores} turnos={turnos} areasNomina={areasNomina} anomaliasHuellero={anomaliasHuellero} onGuardarTrabajador={guardarTrabajador} />}
           {subView === "codigos_permiso" && puedeCodigosPermiso && !areaLider && <CodigosPermisoView trabajadores={trabajadores} ausencias={ausencias} tope={topePermisos} />}
           {subView === "permisos" && <PermisosCalendarioView trabajadores={trabajadoresVisibles} produccion={produccionVisible} horas={horasVisibles} ausencias={ausenciasVisibles} currentUser={currentUser} isAdmin={isAdmin} motivosDisponibles={nombresMotivosDisponibles} motivoIcono={iconoPorMotivo} onSave={guardarAusencia} onDelete={borrarAusencia} />}
