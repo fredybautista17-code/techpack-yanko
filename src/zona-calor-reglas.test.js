@@ -1,6 +1,6 @@
 // Reglas y precios editables de Zona Calor (src/zona-calor-reglas.js) y su copia del servidor (functions/zona-calor-reglas.js).
 import {
-  CAMPOS_REGLAS, REGLAS_BASE, PERMISO_EDITAR_REGLAS, leerNumero, validarFormulario, reglasDeMes, otrosPorMetro, costoEstandarMetro, cambiosEntre, historialConCambios, formatoRegla,
+  CAMPOS_REGLAS, REGLAS_BASE, PERMISO_EDITAR_REGLAS, leerNumero, validarFormulario, reglasDeMes, otrosPorMetro, costoEstandarMetro, cambiosEntre, historialConCambios, formatoRegla, GRUPOS_PANTALLA, cuentaPieza, margenPorReferencia,
 } from "./zona-calor-reglas";
 
 const servidor = require("../functions/zona-calor-reglas");
@@ -143,5 +143,33 @@ describe("reglas de pieza a pieza y reglasDeMes del servidor", () => {
     ["2026-11", "2026-12", "2027-01", "2027-02", "2026-12-15"].forEach((mm) => {
       expect(servidor.reglasDeMes(hist, mm)).toEqual(reglasDeMes(hist, mm).reglas);
     });
+  });
+});
+
+describe("rediseño de Reglas y precios", () => {
+  test("los grupos de la pantalla cubren cada regla exactamente una vez", () => {
+    const todos = GRUPOS_PANTALLA.flatMap((g) => g.campos);
+    expect([...todos].sort()).toEqual(CAMPOS_REGLAS.map((c) => c.k).sort());
+  });
+  test("cuentaPieza suma papel + tinta + otros + operador y avisa si falta factura", () => {
+    const c = cuentaPieza(REGLAS_BASE, { papel: { precio: 1176.5 }, tinta: { precio: 120000 } });
+    expect(c.total).toBeCloseTo(1176.5 + 1200 + 1000 + 1400, 5);
+    expect(c.faltaFactura).toBe(false);
+    expect(cuentaPieza(REGLAS_BASE, { papel: null, tinta: null }).faltaFactura).toBe(true);
+    expect(cuentaPieza(REGLAS_BASE, { papel: null, tinta: null }).total).toBe(2400);
+  });
+  test("margenPorReferencia usa el lote más reciente de cada referencia y calcula margen", () => {
+    const cuenta = { total: 4776.5, mano: 1400 };
+    const lotes = [
+      { ref: "CAMICU", fecha: "2026-11-20", metrosPorPieza: 0.5, cobro: 3000 },
+      { ref: "CAMICU", fecha: "2026-11-27", metrosPorPieza: 0.7, cobro: 3350 },
+      { ref: "SINFICHA", fecha: "2026-11-28", metrosPorPieza: null, cobro: 1000 },
+      { ref: "BASKET", fecha: "2026-11-23", metrosPorPieza: 1.13, cobro: 5400 },
+    ];
+    const r = margenPorReferencia(lotes, cuenta);
+    expect(r.map((x) => x.ref)).toEqual(["CAMICU", "BASKET"]);
+    expect(r[0]).toEqual({ ref: "CAMICU", metrosPorPieza: 0.7, mano: 980, costo: 3344, cobro: 3350, margen: 6 });
+    expect(r[1].margen).toBe(5400 - Math.round(1.13 * 4776.5));
+    expect(margenPorReferencia(null, cuenta)).toEqual([]);
   });
 });

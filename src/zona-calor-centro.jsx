@@ -8,7 +8,7 @@ import FacturasInsumos from "./facturas-insumos";
 import { useZonaCalor } from "./zona-calor-contexto";
 import { PanelSublimacion, PanelVerificacion, AvisosZona, BotonBusint } from "./zona-calor-sublimacion-pantalla";
 import { PanelPiezas, BotonPiezas } from "./zona-calor-piezas-pantalla";
-import { CAMPOS_REGLAS, GRUPOS_REGLAS, validarFormulario, historialConCambios, cambiosEntre, formatoRegla } from "./zona-calor-reglas";
+import { CAMPOS_REGLAS, GRUPOS_PANTALLA, validarFormulario, historialConCambios, cambiosEntre, formatoRegla, costoEstandarMetro, cuentaPieza, margenPorReferencia } from "./zona-calor-reglas";
 import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaMes, MESES, caja, fmtFecha } from "./zona-calor-ui";
 
 const GRUPOS = [
@@ -256,6 +256,94 @@ function PreciosInsumos({ ctx }) {
 }
 const NUMERO = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
+// Lo primero que se ve en «Reglas y precios»: la cuenta de un metro en rollo a rollo y en pieza a pieza con las reglas que se están viendo (o escribiendo), y cuánto
+// margen deja frente a lo que cobra Busint. Papel y tinta salen de la factura guardada; el resto, de las reglas de abajo. Se recalcula al escribir, antes de guardar.
+const COL_COSTO = { papel: "#3D5A80", tinta: "#7A55B3", otros: "#C9B79C", mano: "#2D9E6B" };
+function BarraCosto({ partes, max }) {
+  return (
+    <div style={{ display: "flex", height: 22, borderRadius: 7, overflow: "hidden", gap: 2, background: C.canvas }} role="img" aria-label="Reparto del costo">
+      {partes.map(([k, v]) => <i key={k} style={{ display: "block", minWidth: v > 0 ? 2 : 0, width: `${max > 0 ? (v / max) * 100 : 0}%`, background: COL_COSTO[k] }} />)}
+    </div>
+  );
+}
+function CuentasReglas({ ctx, r }) {
+  const rollo = costoEstandarMetro(r, ctx.precios);
+  const pieza = cuentaPieza(r, ctx.precios);
+  const lotes = ctx.piezasBusint?.lotes;
+  const refs = margenPorReferencia(lotes, pieza);
+  const cobro = NUMERO(r.precioCobro);
+  const maxRollo = Math.max(rollo.total, cobro);
+  const leyenda = (color, texto, valor) => (
+    <div key={texto} style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: `1px solid ${C.border}`, paddingTop: 4 }}>
+      <span><i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, marginRight: 6, background: color }} />{texto}</span>
+      <b style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(valor)}</b>
+    </div>
+  );
+  const eyebrow = { fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, color: C.slate };
+  const th = { fontSize: 10.5, color: C.slate, textAlign: "right", padding: "4px 4px", fontWeight: 700, verticalAlign: "bottom" };
+  const td = { padding: "6px 4px", borderTop: `1px solid ${C.border}`, textAlign: "right", fontVariantNumeric: "tabular-nums" };
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(400px,1fr))", gap: 14, marginBottom: 14, alignItems: "start" }}>
+      <div style={caja}>
+        <div style={eyebrow}>Rollo a rollo · un metro sublimado</div>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, margin: "10px 0 8px", flexWrap: "wrap" }}>
+          <b style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{fmt(rollo.total)}</b>
+          <span style={{ color: C.slate }}>cuesta</span>
+          <span style={rollo.margen >= 0 ? pill(C.greenBg, C.green) : pill(C.redBg, C.red)}>{rollo.margen >= 0 ? "margen" : "pérdida"} {fmt(Math.abs(rollo.margen))} frente a {fmt(cobro)} que se cobra</span>
+        </div>
+        <BarraCosto max={maxRollo} partes={[["papel", rollo.papel], ["tinta", rollo.tinta], ["otros", rollo.otros], ["mano", rollo.mano]]} />
+        <div style={{ position: "relative", height: 16, marginTop: 3 }}>
+          <span style={{ position: "absolute", top: 0, left: `${maxRollo > 0 ? (cobro / maxRollo) * 100 : 0}%`, transform: maxRollo > 0 && cobro / maxRollo > 0.7 ? "translateX(-100%)" : "none", fontSize: 10.5, fontWeight: 700, color: C.slate, whiteSpace: "nowrap", borderLeft: maxRollo > 0 && cobro / maxRollo > 0.7 ? "none" : `2px solid ${C.ink}`, borderRight: maxRollo > 0 && cobro / maxRollo > 0.7 ? `2px solid ${C.ink}` : "none", padding: "0 4px" }}>cobro {fmt(cobro)}</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: "4px 14px", marginTop: 8, fontSize: 12.5 }}>
+          {leyenda(COL_COSTO.papel, "Papel (factura)", rollo.papel)}
+          {leyenda(COL_COSTO.tinta, `Tinta (${String(r.litrosTintaPorMetro).replace(".", ",")} L)`, rollo.tinta)}
+          {leyenda(COL_COSTO.otros, "Luz, marrón, diseño", rollo.otros)}
+          {leyenda(COL_COSTO.mano, "Operador", rollo.mano)}
+        </div>
+        {rollo.faltaFactura && <div style={{ fontSize: 11.5, color: C.amber, fontWeight: 600, marginTop: 8 }}>Falta guardar la factura de papel o de tinta: ese rubro cuenta $0 hasta que se guarde en «Facturas e insumos».</div>}
+        <div style={{ fontSize: 11.5, color: C.slate, marginTop: 10 }}>Papel y tinta salen de la factura; lo demás, de las reglas de abajo. Por cada metro sublimado, Nómina acredita a la persona el valor del operador ({fmt(rollo.mano)}).</div>
+      </div>
+
+      <div style={caja}>
+        <div style={eyebrow}>Pieza a pieza · un metro de papel de la ficha</div>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, margin: "10px 0 8px", flexWrap: "wrap" }}>
+          <b style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{fmt(pieza.total)}</b>
+          <span style={{ color: C.slate }}>cuesta por metro de papel</span>
+        </div>
+        <BarraCosto max={pieza.total} partes={[["papel", pieza.papel], ["tinta", pieza.tinta], ["otros", pieza.otros], ["mano", pieza.mano]]} />
+        {pieza.faltaFactura && <div style={{ fontSize: 11.5, color: C.amber, fontWeight: 600, marginTop: 8 }}>Falta guardar la factura de papel o de tinta: ese rubro cuenta $0.</div>}
+        {refs.length ? (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, marginTop: 8 }}>
+              <thead><tr><th style={{ ...th, textAlign: "left" }}>Referencia</th><th style={th}>Papel/pieza</th><th style={th}>Mano de obra</th><th style={th}>Costo real</th><th style={th}>Cobro Busint</th><th style={th}>Margen</th></tr></thead>
+              <tbody>
+                {refs.map((x) => (
+                  <tr key={x.ref}>
+                    <td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{x.ref}</td>
+                    <td style={td}>{fmt1(x.metrosPorPieza)} m</td>
+                    <td style={td}>{fmt(x.mano)}</td>
+                    <td style={td}>{fmt(x.costo)}</td>
+                    <td style={td}>{fmt(x.cobro)}</td>
+                    <td style={td}><span style={x.margen >= 0 ? pill(C.greenBg, C.green) : pill(C.redBg, C.red)}>{x.margen >= 0 ? "+" : "−"}{fmt(Math.abs(x.margen))}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 10 }}>
+            {ctx.cargandoPiezas ? "Leyendo las piezas de Busint…" : lotes ? "Busint no tiene piezas con ficha técnica y precio para calcular el margen por referencia." : "Trae las piezas de Busint para ver el margen de cada referencia con estas reglas."}
+            {!lotes && !ctx.cargandoPiezas && <> <button type="button" style={{ ...btnClaro(false), padding: "5px 12px", fontSize: 12, marginLeft: 6 }} onClick={() => ctx.cargarPiezas()}>Traer piezas</button></>}
+            {ctx.piezasError && <div style={{ color: C.red, marginTop: 4 }}>{ctx.piezasError}</div>}
+          </div>
+        )}
+        <div style={{ fontSize: 11.5, color: C.slate, marginTop: 10 }}>Metros por pieza = los de la ficha técnica de Busint (lote más reciente de cada referencia). «Mano de obra» es lo que Nómina acredita a la persona por cada pieza.</div>
+      </div>
+    </div>
+  );
+}
+
 // Reglas y precios: los números con los que se calcula Sublimación. Se leen de Firestore (con su mes de vigencia) y los cambia quien tenga el permiso en su rol.
 function PanelReglas({ ctx, puedeEditar }) {
   const [editando, setEditando] = useState(false);
@@ -296,13 +384,32 @@ function PanelReglas({ ctx, puedeEditar }) {
     }
   }
   const campo = { padding: "6px 9px", borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontFamily: "inherit", width: 110, textAlign: "right" };
+  const rVivas = editando ? { ...R, ...nuevas } : R; // lo que se ve en las cuentas: las reglas vigentes, o lo que se va escribiendo
+  const cuadroPorCampo = (c) => {
+    const cambio = editando && !erroresVivos[c.k] && Number(nuevas[c.k]) !== Number(R[c.k]);
+    return (
+      <div key={c.k} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 12px", alignItems: "center", padding: "9px 0", borderTop: `1px solid ${C.border}` }}>
+        <b style={{ fontSize: 13 }}>{c.nombre}</b>
+        {editando ? (
+          <span style={{ gridRow: "1 / 3", gridColumn: 2, display: "flex", flexDirection: "column", alignItems: "flex-end", minWidth: 104 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <input aria-label={c.nombre} inputMode="decimal" value={valores[c.k] ?? ""} onChange={(e) => { setValores({ ...valores, [c.k]: e.target.value }); setErrores({}); }} style={{ ...campo, width: 92, borderColor: errores[c.k] || (valores[c.k] !== undefined && erroresVivos[c.k]) ? C.red : cambio ? C.amber : C.border, background: cambio ? C.amberBg : C.white }} />
+              <small style={{ color: C.slate, width: 28 }}>{c.unidad}</small>
+            </span>
+            {cambio && <span style={{ fontSize: 11, color: C.amber, fontWeight: 700, marginTop: 2 }}>antes {formatoRegla(c, R[c.k])}</span>}
+          </span>
+        ) : <span style={{ fontWeight: 800, background: C.canvas, padding: "4px 10px", borderRadius: 8, gridRow: "1 / 3", gridColumn: 2, fontVariantNumeric: "tabular-nums" }}>{formatoRegla(c, R[c.k])}</span>}
+        <small style={{ color: errores[c.k] || (editando && erroresVivos[c.k] && valores[c.k] !== undefined) ? C.red : C.slate, fontSize: 11.5 }}>{errores[c.k] || (editando && erroresVivos[c.k]) || c.desc}</small>
+      </div>
+    );
+  };
   return (
     <div>
       <div style={{ ...caja, marginBottom: 14 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 14, color: C.ink }}>Reglas que rigen {etiquetaMes(ctx.mm)}</div>
-            <div style={{ fontSize: 12, color: C.slate }}>
+            <div style={{ fontWeight: 800, fontSize: 16, color: C.ink }}>Reglas que rigen {etiquetaMes(ctx.mm)}</div>
+            <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>
               {info.desde ? <>Último cambio con vigencia desde <b>{etiquetaMes(info.desde.slice(0, 7))}</b>{info.guardadoPor ? ` · ${info.guardadoPor}` : ""}.</> : "Todavía no se ha guardado ningún cambio: rigen los valores iniciales (tomados del Excel de costos)."}
             </div>
           </div>
@@ -312,48 +419,39 @@ function PanelReglas({ ctx, puedeEditar }) {
         </div>
         {!puedeEditar && <div style={{ fontSize: 12, color: C.slate, margin: "6px 0 2px" }}>Tu rol solo puede ver estos valores. Para cambiarlos, el administrador debe activar «Editar reglas y precios de Zona Calor» en Roles → Áreas.</div>}
         {!ctx.guardadosCargados && <div style={{ fontSize: 12, color: C.slate, margin: "6px 0 2px" }}>Leyendo las reglas guardadas…</div>}
+        {editando && <div style={{ fontSize: 12, color: C.violet, background: C.violetBg, borderRadius: 8, padding: "6px 10px", marginTop: 8, fontWeight: 600 }}>Estás cambiando las reglas: las cuentas de abajo se recalculan mientras escribes, pero nada se guarda hasta pulsar «Guardar cambios».</div>}
         {msg.texto && <div style={{ margin: "8px 0 2px", padding: "8px 12px", borderRadius: 8, fontSize: 12.5, fontWeight: 600, background: msg.tipo === "ok" ? C.greenBg : C.redBg, color: msg.tipo === "ok" ? C.green : C.red }}>{msg.texto}</div>}
+      </div>
 
-        {GRUPOS_REGLAS.map((g) => (
-          <div key={g.id} style={{ marginTop: 12 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, color: C.slate, marginBottom: 2 }}>{g.titulo}</div>
-            {CAMPOS_REGLAS.filter((c) => c.grupo === g.id).map((c, i) => {
-              const cambio = editando && !erroresVivos[c.k] && Number(nuevas[c.k]) !== Number(R[c.k]);
-              return (
-                <div key={c.k} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 14px", alignItems: "center", padding: "8px 0", borderTop: `1px solid ${C.border}` }}>
-                  <b style={{ fontSize: 13 }}>{c.nombre}</b>
-                  {editando ? (
-                    <span style={{ gridRow: "1 / 3", gridColumn: 2, display: "flex", alignItems: "center", gap: 6 }}>
-                      <input aria-label={c.nombre} inputMode="decimal" value={valores[c.k] ?? ""} onChange={(e) => { setValores({ ...valores, [c.k]: e.target.value }); setErrores({}); }} style={{ ...campo, borderColor: errores[c.k] || (valores[c.k] !== undefined && erroresVivos[c.k]) ? C.red : cambio ? C.amber : C.border, background: cambio ? C.amberBg : C.white }} />
-                      <small style={{ color: C.slate, width: 28 }}>{c.unidad}</small>
-                    </span>
-                  ) : <span style={{ fontWeight: 800, background: C.canvas, padding: "4px 10px", borderRadius: 8, gridRow: "1 / 3", gridColumn: 2 }}>{formatoRegla(c, R[c.k])}</span>}
-                  <small style={{ color: errores[c.k] ? C.red : C.slate, fontSize: 11.5 }}>{errores[c.k] || c.desc}</small>
-                </div>
-              );
-            })}
+      <CuentasReglas ctx={ctx} r={rVivas} />
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(420px,1fr))", gap: 14, marginBottom: 14, alignItems: "start" }}>
+        {GRUPOS_PANTALLA.map((g) => (
+          <div key={g.id} style={caja}>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{g.titulo}<small style={{ display: "block", fontWeight: 500, color: C.slate, fontSize: 12, marginTop: 1 }}>{g.sub}</small></div>
+            <div style={{ marginTop: 6 }}>{g.campos.map((k) => cuadroPorCampo(CAMPOS_REGLAS.find((c) => c.k === k)))}</div>
           </div>
         ))}
+      </div>
 
-        {editando && (
-          <div style={{ marginTop: 14, paddingTop: 12, borderTop: `2px solid ${C.border}` }}>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
-              <label style={{ fontSize: 12, color: C.slate }}>Rige desde el mes<br /><input type="month" min="2026-01" value={mesDesde} onChange={(e) => setMesDesde(e.target.value)} style={{ ...campo, width: 150, textAlign: "left" }} /></label>
-              <label style={{ fontSize: 12, color: C.slate, flex: "1 1 220px" }}>Por qué cambia (opcional)<br /><input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej: subió la mano de obra por el aumento" style={{ ...campo, width: "100%", boxSizing: "border-box", textAlign: "left" }} /></label>
-            </div>
-            <div style={{ fontSize: 12, color: C.slate, margin: "8px 0" }}>
-              {cambios.length
-                ? <>Vas a cambiar: {cambios.map((c) => <span key={c.k} style={{ display: "inline-block", marginRight: 10 }}><b style={{ color: C.ink }}>{c.nombre}</b> {formatoRegla({ unidad: c.unidad }, c.antes)} → {formatoRegla({ unidad: c.unidad }, c.despues)}</span>)}. Se aplica desde {mesValido ? etiquetaMes(mesDesde) : "el mes elegido"}; los meses anteriores no se recalculan.</>
-                : Object.keys(erroresVivos).length ? "Revisa los números marcados en rojo." : "Todavía no cambiaste ningún valor."}
-            </div>
+      {editando && (
+        <div style={{ position: "sticky", bottom: 0, zIndex: 5, background: C.white, borderTop: `2px solid ${C.ink}`, borderRadius: "10px 10px 0 0", boxShadow: "0 -6px 16px rgba(26,26,46,0.08)", padding: "12px 16px", marginBottom: 14 }}>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
+            <label style={{ fontSize: 12, color: C.slate }}>Rige desde el mes<br /><input type="month" min="2026-01" value={mesDesde} onChange={(e) => setMesDesde(e.target.value)} style={{ ...campo, width: 150, textAlign: "left" }} /></label>
+            <label style={{ fontSize: 12, color: C.slate, flex: "1 1 220px" }}>Por qué cambia (opcional)<br /><input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej: subió la mano de obra por el aumento" style={{ ...campo, width: "100%", boxSizing: "border-box", textAlign: "left" }} /></label>
             <div style={{ display: "flex", gap: 8 }}>
-              <button type="button" style={btn(guardando || !cambios.length || !mesValido)} disabled={guardando || !cambios.length || !mesValido} onClick={guardar}>{guardando ? "Guardando…" : "Guardar cambios"}</button>
               <button type="button" style={btnClaro(guardando)} disabled={guardando} onClick={() => { setEditando(false); setErrores({}); }}>Cancelar</button>
+              <button type="button" style={btn(guardando || !cambios.length || !mesValido)} disabled={guardando || !cambios.length || !mesValido} onClick={guardar}>{guardando ? "Guardando…" : "Guardar cambios"}</button>
             </div>
           </div>
-        )}
-        <div style={{ fontSize: 11.5, color: C.slate, marginTop: 12 }}>Fijas por ahora: el papel protector solo se usa en pieza a pieza y no cuesta en rollo a rollo; los costos de papel y tinta salen siempre de la factura guardada, sin IVA y netos de descuento.</div>
-      </div>
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 8 }}>
+            {cambios.length
+              ? <>Vas a cambiar: {cambios.map((c) => <span key={c.k} style={{ display: "inline-block", marginRight: 10 }}><b style={{ color: C.ink }}>{c.nombre}</b> {formatoRegla({ unidad: c.unidad }, c.antes)} → {formatoRegla({ unidad: c.unidad }, c.despues)}</span>)}. Se aplica desde {mesValido ? etiquetaMes(mesDesde) : "el mes elegido"}; los meses anteriores no se recalculan.</>
+              : Object.keys(erroresVivos).length ? "Revisa los números marcados en rojo." : "Todavía no cambiaste ningún valor."}
+          </div>
+        </div>
+      )}
+      <div style={{ fontSize: 11.5, color: C.slate, margin: "0 0 12px" }}>Fijas por ahora: el papel protector solo se usa en pieza a pieza y no cuesta en rollo a rollo; los costos de papel y tinta salen siempre de la factura guardada, sin IVA y netos de descuento.</div>
 
       <PreciosInsumos ctx={ctx} />
 

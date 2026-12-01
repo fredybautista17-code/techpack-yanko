@@ -120,3 +120,43 @@ export function formatoRegla(c, v) {
   if (c.unidad === "L/m") return `${String(Math.round(n * 10000) / 10000).replace(".", ",")} L/m`;
   return `${n.toLocaleString("es-CO")} ${c.unidad}`;
 }
+
+// ─── REDISEÑO DE «REGLAS Y PRECIOS» (2026-12-01, a pedido de Fredy) ─────────────────────────────────────────────────────────────────────────────
+// La pantalla muestra primero lo que HACEN las reglas (la cuenta de un metro en rollo a rollo y en pieza a pieza, con el margen frente a lo que cobra Busint) y
+// debajo las reglas agrupadas por lo que miden. Todo se recalcula al escribir, antes de guardar.
+export const GRUPOS_PANTALLA = [
+  { id: "rollo", titulo: "Rollo a rollo", sub: "Lo que se cobra y el costo estándar por metro", campos: ["precioCobro", "manoObraMetro", "luzImpresion", "papelMarron", "diseno", "luzSublimacion", "estandarEncargadaMetro"] },
+  { id: "pieza", titulo: "Pieza a pieza", sub: "Por cada metro de papel que la ficha de Busint asigna a la pieza", campos: ["manoObraMetroPieza", "otrosMetroPieza"] },
+  { id: "insumos", titulo: "Insumos y alertas", sub: "Consumos y avisos", campos: ["litrosTintaPorMetro", "ivaRepuestosPct", "diasAlertaSinRegresar"] },
+];
+
+// Cuenta de un metro de papel en pieza a pieza: papel + tinta (facturas) + otros fijos + mano de obra del operador.
+export function cuentaPieza(r, precios) {
+  const papel = NUM(precios?.papel?.precio);
+  const tinta = NUM(precios?.tinta?.precio) * NUM(r?.litrosTintaPorMetro);
+  const otros = NUM(r?.otrosMetroPieza);
+  const mano = NUM(r?.manoObraMetroPieza);
+  return { papel, tinta, otros, mano, total: papel + tinta + otros + mano, faltaFactura: !precios?.papel || !precios?.tinta };
+}
+
+// Margen por referencia con las piezas que ya trajo Busint: toma el lote más reciente de cada referencia (metros por pieza de la ficha y lo que cobra Busint por pieza).
+// Devuelve [{ ref, metrosPorPieza, mano, costo, cobro, margen }], de la referencia con lote más reciente a la más antigua, máximo `tope`.
+export function margenPorReferencia(lotes, cuenta, tope = 8) {
+  const ultimo = new Map();
+  (lotes || []).forEach((l) => {
+    const ref = String(l?.ref || "").trim();
+    const m = NUM(l?.metrosPorPieza);
+    if (!ref || m <= 0 || NUM(l?.cobro) <= 0) return;
+    const prev = ultimo.get(ref);
+    if (!prev || String(l.fecha || "") > String(prev.fecha || "")) ultimo.set(ref, l);
+  });
+  return [...ultimo.values()]
+    .sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")) || String(a.ref).localeCompare(String(b.ref)))
+    .slice(0, tope)
+    .map((l) => {
+      const m = NUM(l.metrosPorPieza);
+      const costo = Math.round(m * NUM(cuenta?.total));
+      const cobro = Math.round(NUM(l.cobro));
+      return { ref: String(l.ref).trim(), metrosPorPieza: m, mano: Math.round(m * NUM(cuenta?.mano)), costo, cobro, margen: cobro - costo };
+    });
+}
