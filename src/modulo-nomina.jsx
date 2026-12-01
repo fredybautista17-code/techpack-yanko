@@ -19,6 +19,7 @@ import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, 
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import DashboardAusenciasView from "./ausencias-dashboard-view";
+import AuditoriaNominaTNSView from "./auditoria-nomina-tns-view";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
@@ -4213,7 +4214,35 @@ const APORTES_COMPARAR_TNS = [
 const nitBaseCmp = (v) => String(v || "").split("-")[0].replace(/\D/g, "");
 const claveNombreCmp = (v) =>
   String(v || "").toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean).sort().join(" ");
-function CompararNominaTNSView({ trabajadores, liquidacionesF, liquidacionesFD, liquidacionesD }) {
+// Contenedor con dos pestañas: «Por trabajador» (comparación de siempre) y «Auditoría» (varios meses, ambas empresas, con causa por motivo de ausencia).
+function CompararNominaTNSView({ trabajadores, liquidacionesF, liquidacionesFD, liquidacionesD, ausencias = [], areasNomina = [], turnos = [] }) {
+  const [pestana, setPestana] = useState("trabajador");
+  const ctxAud = useMemo(() => ({ trabajadores, areasNomina, turnos }), [trabajadores, areasNomina, turnos]);
+  const medirAud = useCallback((a, ini, fin) => medirAusenciaEnRango(a, ctxAud, ini, fin), [ctxAud]);
+  const liqAud = useMemo(() => ({ F: liquidacionesF, FD: liquidacionesFD, D: liquidacionesD }), [liquidacionesF, liquidacionesFD, liquidacionesD]);
+  const consultarBalance = useCallback(async ({ empresa, mes, sucursal, cuentaInicial, cuentaFinal }) => {
+    const [a, m] = mes.split("-").map(Number);
+    const ultimo = new Date(a, m, 0).getDate();
+    const llamar = httpsCallable(functionsClient, "probarBalanceTNS", { timeout: 120000 });
+    const resp = await llamar({ empresa, fechaInicial: `${mes}-01`, fechaFinal: `${mes}-${String(ultimo).padStart(2, "0")}`, cuentaInicial, cuentaFinal, codigosucursal: sucursal });
+    const d = resp.data;
+    if (!d || d.ok === false) throw new Error(d?.error || d?.mensaje || "TNS no devolvió el Balance de ese mes. Revisa la sucursal y que el mes esté cerrado en TNS.");
+    return Array.isArray(d.data?.data) ? d.data.data : [];
+  }, []);
+  return (
+    <div>
+      <div style={{ display: "inline-flex", background: "#fff", border: "1px solid #E8E2DB", borderRadius: 10, padding: 3, gap: 2, marginBottom: 14 }}>
+        {[["trabajador", "Por trabajador"], ["auditoria", "🛡 Auditoría"]].map(([v, l]) => (
+          <button key={v} type="button" onClick={() => setPestana(v)} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700, padding: "7px 14px", borderRadius: 8, background: pestana === v ? "#1A1A2E" : "transparent", color: pestana === v ? "#fff" : "#5A5A7A" }}>{l}</button>
+        ))}
+      </div>
+      {pestana === "trabajador"
+        ? <CompararNominaTNSPorTrabajador trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} />
+        : <AuditoriaNominaTNSView trabajadores={trabajadores} liquidaciones={liqAud} ausencias={ausencias} medir={medirAud} consultarBalance={consultarBalance} />}
+    </div>
+  );
+}
+function CompararNominaTNSPorTrabajador({ trabajadores, liquidacionesF, liquidacionesFD, liquidacionesD }) {
   const hoy = new Date();
   const mesAnt = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
   const [empresa, setEmpresa] = useState("yanko");
@@ -19485,7 +19514,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "costo_referencia" && !areaLider && !soloNovedades && <ConsultarCostoReferenciaView />}
           {subView === "tns" && !areaLider && !soloNovedades && <TNSConexionView />}
           {subView === "novedades_tns" && !areaLider && !soloNovedades && <NovedadesTNSView trabajadores={trabajadores} />}
-          {subView === "comparar_tns" && !areaLider && !soloNovedades && <CompararNominaTNSView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} />}
+          {subView === "comparar_tns" && !areaLider && !soloNovedades && <CompararNominaTNSView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "novedades_quincena" && !areaLider && !soloNovedades && <NovedadesQuincenaView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} motivosDisponibles={nombresMotivosDisponibles} currentUser={currentUser} onGuardarAusencia={guardarAusencia} onGuardarPrestamo={guardarPrestamo} />}
           {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}

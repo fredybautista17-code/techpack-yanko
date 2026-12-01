@@ -1,0 +1,354 @@
+// Pantalla «🛡 Auditoría» de Nómina → Administrativo → Comparar con TNS. La lógica está en ./auditoria-nomina-tns.js (con pruebas).
+// Trae el Balance de TNS de uno o varios meses para Yanko e Indutex, lo cruza con lo liquidado en ATLAS y explica cada diferencia
+// (incluida la causa por motivo de ausencia). SOLO LEE: no escribe nada en TNS ni en ATLAS.
+import React, { useMemo, useState } from "react";
+import { CONCEPTOS, CUENTA_NETO_DEFECTO, construirComparacion, resumir, mesesEntre } from "./auditoria-nomina-tns";
+import { MOTIVOS_FISCALES } from "./ausencias-dashboard";
+
+const K = {
+  ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", seam: "#C8B8A2",
+  green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", blue: "#3D6B9E", blueBg: "#EBF1F7",
+  amber: "#C47C1A", amberBg: "#FDF5E6", violet: "#7B5EA7", violetBg: "#F3EEF9", track: "#EFEAE1",
+};
+const ESTADO = {
+  cuadra: { label: "Cuadra", bg: K.greenBg, fg: K.green },
+  revisar: { label: "Revisar", bg: K.amberBg, fg: K.amber },
+  soloTns: { label: "Solo TNS", bg: K.violetBg, fg: K.violet },
+  soloAtlas: { label: "Solo ATLAS", bg: K.blueBg, fg: K.blue },
+};
+const NIVEL = { alto: { bg: K.redBg, fg: K.red }, medio: { bg: K.amberBg, fg: K.amber }, info: { bg: K.blueBg, fg: K.blue } };
+const EMPRESAS = [["yanko", "Yanko"], ["indutex", "Indutex"]];
+
+const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("es-CO");
+const money = (n) => `${Number(n) < 0 ? "-" : ""}$${fmt(Math.abs(Number(n) || 0))}`;
+const mayus = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
+const nombreMes = (mes) => mayus(new Date(`${mes}-01T00:00:00`).toLocaleDateString("es-CO", { month: "long", year: "numeric" }).replace(" de ", " "));
+const sucursalDe = (empresa) => {
+  try { const g = window.localStorage.getItem(`tns_sucursal_${empresa}`); if (g) return g; } catch (e) { /* sin almacenamiento */ }
+  return empresa === "indutex" ? "02" : "00";
+};
+const panel = { background: K.white, border: `1px solid ${K.border}`, borderRadius: 14, padding: "16px 18px", minWidth: 0 };
+const th = { padding: "9px 10px", color: K.seam, textAlign: "left", fontWeight: 700, fontSize: 10.5, whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: "0.04em" };
+const td = { padding: "9px 10px", borderBottom: `1px solid ${K.border}`, verticalAlign: "middle", fontSize: 12.5 };
+const campo = { fontFamily: "inherit", fontSize: 13, border: `1px solid ${K.border}`, borderRadius: 8, padding: "8px 10px", background: K.white, color: K.ink, minHeight: 36 };
+const etiqueta = { display: "flex", flexDirection: "column", gap: 3, fontSize: 10.5, fontWeight: 700, color: K.slate, textTransform: "uppercase", letterSpacing: "0.05em" };
+const boton = (primario, off) => ({ fontFamily: "inherit", fontSize: 13, fontWeight: 800, border: `1px solid ${primario ? K.ink : K.border}`, background: off ? K.track : primario ? K.ink : K.white, color: off ? K.slate : primario ? "#fff" : K.ink, borderRadius: 8, padding: "9px 16px", cursor: off ? "default" : "pointer", minHeight: 36 });
+
+function Chip({ bg, fg, children, title }) {
+  return <span title={title} style={{ display: "inline-block", padding: "2px 9px", borderRadius: 999, background: bg, color: fg, fontSize: 11, fontWeight: 800, whiteSpace: "nowrap" }}>{children}</span>;
+}
+function ChipEstado({ estado }) {
+  const e = ESTADO[estado] || ESTADO.revisar;
+  return <Chip bg={e.bg} fg={e.fg}>{e.label}</Chip>;
+}
+const clave = (empresa, mes) => `${empresa}|${mes}`;
+
+function csvDe(filas) {
+  const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+  return filas.map((f) => f.map(esc).join(";")).join("\r\n");
+}
+function bajar(nombre, texto) {
+  try {
+    const blob = new Blob(["﻿" + texto], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { /* sin descarga */ }
+}
+
+export default function AuditoriaNominaTNSView({ trabajadores, liquidaciones, ausencias, medir, consultarBalance }) {
+  const hoy = new Date();
+  const mesAnt = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
+  const mesDefecto = `${mesAnt.getFullYear()}-${String(mesAnt.getMonth() + 1).padStart(2, "0")}`;
+  const [desde, setDesde] = useState(mesDefecto);
+  const [hasta, setHasta] = useState(mesDefecto);
+  const [empresas, setEmpresas] = useState({ yanko: true, indutex: true });
+  const [tolerancia, setTolerancia] = useState("200");
+  const [conNeto, setConNeto] = useState(true);
+  const [netoDesde, setNetoDesde] = useState(CUENTA_NETO_DEFECTO.desde);
+  const [netoHasta, setNetoHasta] = useState(CUENTA_NETO_DEFECTO.hasta);
+  const [opciones, setOpciones] = useState(false);
+  const [corriendo, setCorriendo] = useState(false);
+  const [progreso, setProgreso] = useState("");
+  const [crudos, setCrudos] = useState({}); // clave -> { comp, avisoNeto } | { error }
+  const [sel, setSel] = useState("");
+  const [filtro, setFiltro] = useState("revisar");
+  const [buscar, setBuscar] = useState("");
+  const [abiertos, setAbiertos] = useState({});
+
+  const tol = Number(tolerancia) || 0;
+  const meses = mesesEntre(desde, hasta, 6);
+  const empresasSel = EMPRESAS.filter(([k]) => empresas[k]);
+
+  async function auditar() {
+    if (!meses.length) { setProgreso("Elige un rango de meses válido (máximo 6)."); return; }
+    if (!empresasSel.length) { setProgreso("Elige al menos una empresa."); return; }
+    setCorriendo(true);
+    const nuevo = {};
+    let primero = "";
+    for (const mes of meses) {
+      for (const [emp, etiquetaEmp] of empresasSel) {
+        setProgreso(`Consultando TNS · ${etiquetaEmp} · ${nombreMes(mes)}…`);
+        const k = clave(emp, mes);
+        if (!primero) primero = k;
+        try {
+          const suc = sucursalDe(emp);
+          const cuentas = await consultarBalance({ empresa: emp, mes, sucursal: suc, cuentaInicial: "510500", cuentaFinal: "510599" });
+          let cuentasNeto = null;
+          let avisoNeto = "";
+          if (conNeto) {
+            try { cuentasNeto = await consultarBalance({ empresa: emp, mes, sucursal: suc, cuentaInicial: netoDesde, cuentaFinal: netoHasta }); if (!cuentasNeto.length) avisoNeto = "TNS no devolvió movimientos de Salarios por pagar."; }
+            catch (e) { avisoNeto = `No se pudo leer Salarios por pagar: ${e?.message || "error"}`; }
+          }
+          nuevo[k] = { comp: construirComparacion({ cuentas, cuentasNeto, empresa: emp, mes, trabajadores, liquidaciones }), avisoNeto };
+        } catch (e) {
+          nuevo[k] = { error: e?.message || "No se pudo consultar TNS." };
+        }
+        setCrudos({ ...nuevo });
+      }
+    }
+    setCorriendo(false);
+    setProgreso("");
+    setSel((s) => (s && nuevo[s] ? s : primero));
+    setAbiertos({});
+  }
+
+  // Ausencias fiscales de cada trabajador en el mes (para explicar las diferencias).
+  const ausenciasDelMes = useMemo(() => {
+    const cache = new Map();
+    return (mes) => {
+      if (cache.has(mes)) return cache.get(mes);
+      const ini = `${mes}-01`;
+      const fin = `${mes}-${String(new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
+      const m = new Map();
+      (ausencias || []).forEach((a) => {
+        if (!a.trabajadorId || !MOTIVOS_FISCALES.includes(a.motivo)) return;
+        const f = a.fechaFin || a.fechaInicio;
+        if (!a.fechaInicio || a.fechaInicio > fin || f < ini) return;
+        const med = medir(a, ini, fin) || {};
+        const dias = a.motivo === "Vacaciones" ? med.diasHabiles : med.diasCalendario;
+        if (!dias) return;
+        if (!m.has(a.trabajadorId)) m.set(a.trabajadorId, []);
+        m.get(a.trabajadorId).push({ motivo: a.motivo, desde: a.fechaInicio, hasta: f, dias });
+      });
+      cache.set(mes, m);
+      return m;
+    };
+  }, [ausencias, medir]);
+
+  const resumenes = useMemo(() => {
+    const out = {};
+    Object.entries(crudos).forEach(([k, v]) => {
+      if (v.error) { out[k] = { error: v.error }; return; }
+      const mes = k.split("|")[1];
+      out[k] = { ...resumir(v.comp, ausenciasDelMes(mes), tol), avisoNeto: v.avisoNeto };
+    });
+    return out;
+  }, [crudos, tol, ausenciasDelMes]);
+
+  const actual = sel ? resumenes[sel] : null;
+  const [selEmp, selMes] = sel ? sel.split("|") : ["", ""];
+  const filasVista = actual && !actual.error
+    ? actual.filas
+      .filter((f) => filtro === "todos" || f.diag.estado === filtro)
+      .filter((f) => !buscar.trim() || f.nombre.toLowerCase().includes(buscar.trim().toLowerCase()) || String(f.cedula).includes(buscar.trim()))
+      .sort((a, b) => (a.diag.estado === "cuadra") - (b.diag.estado === "cuadra") || Math.abs(b.difTotal) - Math.abs(a.difTotal) || a.nombre.localeCompare(b.nombre, "es"))
+    : [];
+
+  function exportar() {
+    if (!actual || actual.error) return;
+    const cab = ["Estado", "Trabajador", "Cédula", "Nómina ATLAS", ...CONCEPTOS.map((c) => `Dif. ${c.label}`), "Diferencia total", "Causas"];
+    const filas = actual.filas.map((f) => [ESTADO[f.diag.estado].label, f.nombre, f.cedula, f.tipos, ...CONCEPTOS.map((c) => f.difs[c.key].d), f.difTotal, f.diag.causas.map((c) => c.texto).join(" | ")]);
+    bajar(`auditoria-nomina-${selEmp}-${selMes}.csv`, csvDe([cab, ...filas]));
+  }
+
+  const hayResultados = Object.keys(crudos).length > 0;
+  const kpi = (label, valor, color, bg, sub) => (
+    <div style={{ background: bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${color}22`, minWidth: 130 }}>
+      <div style={{ fontSize: 22, fontWeight: 900, color, lineHeight: 1 }}>{valor}</div>
+      <div style={{ fontSize: 11, color: K.slate, marginTop: 4, fontWeight: 600 }}>{label}</div>
+      {sub && <div style={{ fontSize: 11, color, fontWeight: 700, marginTop: 2 }}>{sub}</div>}
+    </div>
+  );
+
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: K.slate, marginBottom: 14, maxWidth: 820, lineHeight: 1.5 }}>
+        Revisa si hay diferencias en la nómina fiscal entre ATLAS y TNS, para Yanko e Indutex, de uno o varios meses. Solo consulta: no cambia nada en TNS ni en ATLAS.
+        TNS contabiliza la nómina al cierre del mes, así que solo se pueden auditar meses ya cerrados; ATLAS empezó a liquidar en septiembre de 2026.
+      </div>
+
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", marginBottom: 12 }}>
+        <label style={etiqueta}>Desde<input type="month" value={desde} onChange={(e) => setDesde(e.target.value)} style={campo} /></label>
+        <label style={etiqueta}>Hasta<input type="month" value={hasta} onChange={(e) => setHasta(e.target.value)} style={campo} /></label>
+        <div style={etiqueta}>Empresas
+          <div style={{ display: "flex", gap: 12, alignItems: "center", minHeight: 36 }}>
+            {EMPRESAS.map(([k, l]) => (
+              <label key={k} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, color: K.ink, textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>
+                <input type="checkbox" checked={!!empresas[k]} onChange={(e) => setEmpresas({ ...empresas, [k]: e.target.checked })} />{l}
+              </label>
+            ))}
+          </div>
+        </div>
+        <label style={etiqueta}>Tolerancia ($)<input type="number" value={tolerancia} onChange={(e) => setTolerancia(e.target.value)} style={{ ...campo, width: 100 }} /></label>
+        <button type="button" onClick={auditar} disabled={corriendo} style={boton(true, corriendo)}>{corriendo ? "Auditando…" : "🛡 Auditar"}</button>
+        <button type="button" onClick={() => setOpciones(!opciones)} style={boton(false)}>⚙ Opciones {opciones ? "▴" : "▾"}</button>
+      </div>
+      {opciones && (
+        <div style={{ ...panel, marginBottom: 12, display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end" }}>
+          <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, fontWeight: 600 }}><input type="checkbox" checked={conNeto} onChange={(e) => setConNeto(e.target.checked)} /> Comparar también el neto pagado (Salarios por pagar de TNS)</label>
+          <label style={etiqueta}>Cuenta desde<input value={netoDesde} onChange={(e) => setNetoDesde(e.target.value)} style={{ ...campo, width: 110 }} /></label>
+          <label style={etiqueta}>Cuenta hasta<input value={netoHasta} onChange={(e) => setNetoHasta(e.target.value)} style={{ ...campo, width: 110 }} /></label>
+          <div style={{ fontSize: 11.5, color: K.slate, maxWidth: 420 }}>El neto se compara con los créditos de esas cuentas por trabajador. Es una comparación de apoyo: no decide si el trabajador «cuadra» porque esa cuenta puede traer otros movimientos. Cambia el rango si tu plan de cuentas usa otro.</div>
+        </div>
+      )}
+      {progreso && <div style={{ fontSize: 13, color: K.slate, margin: "6px 0 12px" }}>{progreso}</div>}
+
+      {hayResultados && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(250px,1fr))", gap: 12, marginBottom: 16 }}>
+          {meses.flatMap((mes) => empresasSel.map(([emp, etiquetaEmp]) => {
+            const k = clave(emp, mes);
+            const r = resumenes[k];
+            if (!r) return null;
+            const on = sel === k;
+            return (
+              <button key={k} type="button" onClick={() => { setSel(k); setFiltro("revisar"); setAbiertos({}); }} style={{ textAlign: "left", fontFamily: "inherit", color: K.ink, background: K.white, border: `1px solid ${on ? K.seam : K.border}`, boxShadow: on ? `0 0 0 2px ${K.seam}` : "none", borderRadius: 14, padding: "14px 16px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <b style={{ fontSize: 14 }}>{etiquetaEmp}</b><span style={{ fontSize: 12, color: K.slate }}>{nombreMes(mes)}</span>
+                </div>
+                {r.error ? <div style={{ fontSize: 12, color: K.red }}>❌ {r.error}</div> : r.sinDatosTns ? <div style={{ fontSize: 12, color: K.amber }}>TNS no devolvió nómina de este mes (¿aún sin contabilizar?)</div> : (
+                  <>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      <Chip bg={ESTADO.cuadra.bg} fg={ESTADO.cuadra.fg}>{r.cuadran} cuadran</Chip>
+                      {r.revisar > 0 && <Chip bg={ESTADO.revisar.bg} fg={ESTADO.revisar.fg}>{r.revisar} por revisar</Chip>}
+                      {r.soloTns > 0 && <Chip bg={ESTADO.soloTns.bg} fg={ESTADO.soloTns.fg}>{r.soloTns} solo TNS</Chip>}
+                      {r.soloAtlas > 0 && <Chip bg={ESTADO.soloAtlas.bg} fg={ESTADO.soloAtlas.fg}>{r.soloAtlas} solo ATLAS</Chip>}
+                    </div>
+                    <div style={{ fontSize: 12, color: K.slate }}>Diferencia ATLAS − TNS: <b style={{ color: Math.abs(r.difTotal) > tol ? K.red : K.green }}>{money(r.difTotal)}</b></div>
+                  </>
+                )}
+              </button>
+            );
+          }))}
+        </div>
+      )}
+
+      {actual && !actual.error && (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div style={{ fontSize: 17, fontWeight: 800 }}>{EMPRESAS.find(([k]) => k === selEmp)?.[1]} · {nombreMes(selMes)}</div>
+            <button type="button" onClick={exportar} style={{ ...boton(false), marginLeft: "auto" }}>⬇ Exportar (CSV)</button>
+          </div>
+          {actual.sinDatosTns && <div style={{ background: K.amberBg, color: K.amber, border: `1px solid ${K.amber}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>TNS no devolvió cuentas de nómina para este mes. Casi siempre es porque el mes aún no está contabilizado en TNS o la sucursal es otra (se guarda en «Comparar con TNS → por trabajador»).</div>}
+          {actual.sinLiquidacionesAtlas && <div style={{ background: K.blueBg, color: K.blue, border: `1px solid ${K.blue}`, borderRadius: 10, padding: 12, fontSize: 12, marginBottom: 12 }}>ATLAS no tiene quincenas liquidadas en este mes para esta empresa (ATLAS empezó a liquidar en septiembre de 2026): todo lo de TNS aparece como «Solo TNS».</div>}
+          {actual.avisoNeto && <div style={{ background: K.canvas, color: K.slate, border: `1px solid ${K.border}`, borderRadius: 10, padding: 10, fontSize: 12, marginBottom: 12 }}>ℹ️ {actual.avisoNeto}</div>}
+
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+            {kpi("Cuadran", actual.cuadran, K.green, K.greenBg)}
+            {kpi("Por revisar", actual.revisar, K.amber, K.amberBg)}
+            {kpi("Solo TNS", actual.soloTns, K.violet, K.violetBg)}
+            {kpi("Solo ATLAS", actual.soloAtlas, K.blue, K.blueBg)}
+            {kpi("Diferencia total", money(actual.difTotal), Math.abs(actual.difTotal) > tol ? K.red : K.green, Math.abs(actual.difTotal) > tol ? K.redBg : K.greenBg, `ATLAS ${money(actual.totalAtlas)} · TNS ${money(actual.totalTns)}`)}
+          </div>
+
+          <div style={{ ...panel, marginBottom: 14 }}>
+            <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>Por concepto</div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
+                <thead><tr style={{ background: K.ink }}>{["Concepto", "Cuenta TNS", "ATLAS", "TNS", "Diferencia", "Por revisar"].map((c, i) => <th key={c} style={{ ...th, textAlign: i >= 2 ? "right" : "left" }}>{c}</th>)}</tr></thead>
+                <tbody>
+                  {actual.porConcepto.map((c) => (
+                    <tr key={c.key}>
+                      <td style={td}><b>{c.label}</b> <span style={{ color: K.slate, fontSize: 11 }}>{c.grupo === "provision" ? "provisión" : "devengado"}</span></td>
+                      <td style={{ ...td, color: K.slate }}>{c.cuenta}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{money(c.atlas)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{money(c.tns)}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(c.dif) > tol ? K.red : K.green }}>{Math.abs(c.dif) > tol ? money(c.dif) : "✓"}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{c.nRevisar ? <b>{c.nRevisar}</b> : <span style={{ color: K.slate }}>0</span>}</td>
+                    </tr>
+                  ))}
+                  {actual.netoTns !== null && (
+                    <tr style={{ background: K.canvas }}>
+                      <td style={td}><b>Neto pagado</b> <span style={{ color: K.slate, fontSize: 11 }}>apoyo, no decide el estado</span></td>
+                      <td style={{ ...td, color: K.slate }}>{netoDesde}–{netoHasta}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{money(actual.netoAtlas)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{money(actual.netoTns)}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(actual.netoAtlas - actual.netoTns) > tol ? K.red : K.green }}>{Math.abs(actual.netoAtlas - actual.netoTns) > tol ? money(actual.netoAtlas - actual.netoTns) : "✓"}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{actual.nNeto}</td>
+                    </tr>
+                  )}
+                  {actual.aportes.map((a) => (
+                    <tr key={a.key} style={{ background: K.canvas }}>
+                      <td style={td}><b>{a.label}</b> <span style={{ color: K.slate, fontSize: 11 }}>aporte, solo en total</span></td>
+                      <td style={{ ...td, color: K.slate }}>{a.cuenta}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{money(a.atlas)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{a.tns === null ? "—" : money(a.tns)}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: a.dif === null ? K.slate : Math.abs(a.dif) > tol ? K.red : K.green }}>{a.dif === null ? "—" : Math.abs(a.dif) > tol ? money(a.dif) : "✓"}</td>
+                      <td style={td} />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style={panel}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
+              <div style={{ fontWeight: 800, fontSize: 15, marginRight: 6 }}>Por trabajador</div>
+              <div style={{ display: "inline-flex", background: K.white, border: `1px solid ${K.border}`, borderRadius: 10, padding: 3, gap: 2, flexWrap: "wrap" }}>
+                {[["revisar", `Por revisar (${actual.revisar})`], ["soloTns", `Solo TNS (${actual.soloTns})`], ["soloAtlas", `Solo ATLAS (${actual.soloAtlas})`], ["cuadra", `Cuadran (${actual.cuadran})`], ["todos", `Todos (${actual.total})`]].map(([v, l]) => (
+                  <button key={v} type="button" onClick={() => setFiltro(v)} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, padding: "6px 11px", borderRadius: 8, background: filtro === v ? K.ink : "transparent", color: filtro === v ? "#fff" : K.slate }}>{l}</button>
+                ))}
+              </div>
+              <input value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Buscar trabajador o cédula…" style={{ ...campo, marginLeft: "auto", minWidth: 220 }} aria-label="Buscar trabajador o cédula" />
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
+                <thead><tr style={{ background: K.ink }}>{["Estado", "Trabajador", "Nómina", "Diferencias", "Causa probable"].map((c) => <th key={c} style={th}>{c}</th>)}</tr></thead>
+                <tbody>
+                  {filasVista.map((f) => {
+                    const abierto = !!abiertos[f.id];
+                    const principal = f.diag.causas[0];
+                    return (
+                      <React.Fragment key={f.id}>
+                        <tr onClick={() => setAbiertos({ ...abiertos, [f.id]: !abierto })} style={{ cursor: "pointer", background: abierto ? "#EFE6D8" : "transparent" }}>
+                          <td style={td}><ChipEstado estado={f.diag.estado} /></td>
+                          <td style={td}><span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ color: K.slate, width: 12 }}>{abierto ? "▾" : "▸"}</span><span><b>{f.nombre}</b><span style={{ display: "block", fontSize: 11.5, color: K.slate }}>{f.cedula || "sin cédula"}</span></span></span></td>
+                          <td style={td}>{f.tipos || "—"}</td>
+                          <td style={td}>{f.diag.conceptos.length ? <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{f.diag.conceptos.map((k) => <Chip key={k} bg={K.redBg} fg={K.red} title={`ATLAS ${money(f.difs[k].a)} · TNS ${money(f.difs[k].t)}`}>{CONCEPTOS.find((c) => c.key === k).label} {money(f.difs[k].d)}</Chip>)}</span> : <span style={{ color: K.slate }}>{f.soloTns || f.soloAtlas ? money(f.difTotal) : "—"}</span>}</td>
+                          <td style={{ ...td, maxWidth: 360 }}>{principal ? <span style={{ fontSize: 12, color: NIVEL[principal.nivel].fg }}>{principal.texto}</span> : <span style={{ color: K.slate }}>—</span>}</td>
+                        </tr>
+                        {abierto && (
+                          <tr><td colSpan={5} style={{ ...td, background: K.canvas, padding: "12px 16px 16px 40px" }}>
+                            {f.diag.causas.length > 1 && f.diag.causas.slice(1).map((c) => <div key={c.codigo} style={{ fontSize: 12, color: NIVEL[c.nivel].fg, background: NIVEL[c.nivel].bg, borderRadius: 8, padding: "6px 10px", marginBottom: 6 }}>{c.texto}</div>)}
+                            {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).length > 0 && (
+                              <div style={{ fontSize: 12, color: K.ink, margin: "6px 0 10px" }}><b>Ausencias del mes en ATLAS:</b> {(ausenciasDelMes(selMes).get(f.trabajadorId) || []).map((a) => `${a.motivo} · ${a.desde}${a.hasta !== a.desde ? ` → ${a.hasta}` : ""} · ${a.dias} ${a.dias === 1 ? "día" : "días"}`).join("  |  ")}</div>
+                            )}
+                            <table style={{ borderCollapse: "collapse", minWidth: 460 }}>
+                              <thead><tr>{["Concepto", "ATLAS", "TNS", "Diferencia"].map((c, i) => <th key={c} style={{ ...th, background: K.ink, textAlign: i ? "right" : "left" }}>{c}</th>)}</tr></thead>
+                              <tbody>
+                                {CONCEPTOS.map((c) => {
+                                  const x = f.difs[c.key];
+                                  return <tr key={c.key}><td style={td}>{c.label}</td><td style={{ ...td, textAlign: "right" }}>{money(x.a)}</td><td style={{ ...td, textAlign: "right" }}>{money(x.t)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(x.d) > tol ? K.red : K.green }}>{Math.abs(x.d) > tol ? money(x.d) : "✓"}</td></tr>;
+                                })}
+                                {f.netoTns !== null && f.netoTns !== undefined && <tr><td style={td}>Neto pagado</td><td style={{ ...td, textAlign: "right" }}>{money(f.netoAtlas)}</td><td style={{ ...td, textAlign: "right" }}>{money(f.netoTns)}</td><td style={{ ...td, textAlign: "right", fontWeight: 800, color: Math.abs(f.netoAtlas - f.netoTns) > tol ? K.red : K.green }}>{Math.abs(f.netoAtlas - f.netoTns) > tol ? money(f.netoAtlas - f.netoTns) : "✓"}</td></tr>}
+                              </tbody>
+                            </table>
+                            {f.desc && <div style={{ fontSize: 11.5, color: K.slate, marginTop: 8 }}>Descuentos de ATLAS en el mes: salud {money(f.desc.eps)} · pensión {money(f.desc.pension)} · cobros {money(f.desc.cobros)} · deducciones {money(f.desc.deducciones)}</div>}
+                          </td></tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                  {!filasVista.length && <tr><td colSpan={5} style={{ ...td, textAlign: "center", color: K.slate, padding: 30 }}>{filtro === "revisar" ? "No hay trabajadores por revisar con esta tolerancia. 🎉" : "Nadie coincide con el filtro."}</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ fontSize: 11, color: K.slate, marginTop: 8 }}>Las provisiones pueden diferir unos pesos: TNS usa fracciones exactas (1/12, 15/360) y los intereses de cesantías los calcula con otro método. Los aportes del empleador se comparan solo en total porque TNS los contabiliza por entidad.</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
