@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { httpsCallable } from "firebase/functions";
 import { C, fmt, pill, btn, btnClaro, fmtFecha, caja, etiquetaMes } from "./zona-calor-ui";
-import { TarjetaProduccion } from "./zona-calor-sublimacion-pantalla";
+import { TarjetaProduccion, TarjetaConsumosPapel } from "./zona-calor-nomina-persona-pantalla";
 
 const ESTADO = { sin_registrar: ["Sin registrar", C.redBg, C.red], parcial: ["Parcial", C.amberBg, C.amber], completa: ["Completo", C.greenBg, C.green], excedida: ["Registrado de más", C.redBg, C.red] };
 const num = (n) => (Number(n) || 0).toLocaleString("es-CO", { maximumFractionDigits: 2 });
@@ -269,6 +269,7 @@ export function PanelPiezas({ ctx }) {
           </div>
         )}
       </div>
+      <TarjetaConsumosPapel ctx={ctx} />
       <div style={{ fontSize: 11.5, color: C.slate, marginTop: 12 }}>Se registra en Nómina → Registrar Producción, proceso «CALANDRAR»: eliges el lote y la persona; el precio máximo sale de la ficha técnica y no deja pasar de las piezas que Busint tiene como sublimadas. Con el registro automático ya no hace falta hacerlo a mano: la mano de obra de cada pieza = metros de papel de la ficha × la mano de obra por metro de pieza a pieza (Reglas y precios).</div>
     </div>
   );

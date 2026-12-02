@@ -5,6 +5,7 @@
 // El papel protector NO cuenta aquí (solo se usa en pieza a pieza).
 import React, { useState } from "react";
 import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaDia, fmtFecha, caja } from "./zona-calor-ui";
+import { TarjetaProduccion } from "./zona-calor-nomina-persona-pantalla";
 
 export function AvisosZona({ ctx }) {
   return (
@@ -63,110 +64,7 @@ export function RepuestosDetalle({ rep, iva }) {
   );
 }
 
-// Producción de cada persona del proceso (2026-12-01, a pedido de Fredy): todo lo que hizo en el mes, no solo la sublimación. La sublimación se valora a la mano de obra
-// estándar por metro (lo que vale su trabajo en Nómina) y se suma lo que la encargada le registró en otros procesos; contra su sueldo sale lo que quedó sin aprovechar.
-function FilaProduccion({ concepto, cantidad, valor, nota, fuerte }) {
-  return (
-    <tr style={{ borderTop: `1px solid ${C.border}`, fontWeight: fuerte ? 800 : 400 }}>
-      <td style={{ padding: "6px" }}>{concepto}{nota && <div style={{ fontSize: 11, color: C.slate, fontWeight: 400 }}>{nota}</div>}</td>
-      <td style={{ padding: "6px", textAlign: "right" }}>{cantidad}</td>
-      <td style={{ padding: "6px", textAlign: "right" }}>{valor}</td>
-    </tr>
-  );
-}
-
-// (2026-12-02) Pieza a pieza que ya salió de Busint pero aún no está registrada como CALANDRAR: se muestra APARTE del «Total producido» (que solo cuenta lo registrado en Nómina)
-// para saber, al pagar, lo que se ganó por sublimación (rollo + pieza a pieza) y por otros procesos como la bajada de vinilo. Al registrarse pasa a CALANDRAR y deja de salir aquí.
-// Con varias personas con Sublimación en su ficha no se sabe de quién es cada pieza, por eso solo se muestra cuando hay una sola (las asignadas por la encargada no cuentan).
-function PiezaAPiezaPorRegistrar({ ctx, p }) {
-  const pr = ctx.piezas?.porRegistrar;
-  if (!pr || !ctx.piezas?.leidas) return null;
-  if (p.extra || (ctx.produccionPersonas || []).filter((x) => !x.extra).length !== 1) return null;
-  if (!pr.lotes.length && !pr.sinFicha.length) return null;
-  const regCalandrar = (p.otros || []).filter((o) => /calandr/i.test(o.proceso)).reduce((s, o) => s + o.valor, 0);
-  const R = ctx.reglas;
-  return (
-    <div style={{ marginTop: 10, padding: "9px 12px", background: C.canvas, border: `1px dashed ${C.border}`, borderRadius: 10, fontSize: 12.5 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontWeight: 700 }}>
-        <span>Pieza a pieza por registrar <span style={{ fontWeight: 400, color: C.slate }}>(a {fmt(R.manoObraMetroPieza)} por metro de papel)</span></span>
-        <span style={{ whiteSpace: "nowrap" }}>{fmt(pr.valor)}</span>
-      </div>
-      <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2 }}>
-        {fmt1(pr.piezas)} piezas · {fmt1(pr.metros)} m de papel en {pr.lotes.length} lote{pr.lotes.length === 1 ? "" : "s"}. No está sumado al «Total producido» porque aún no está en Nómina; al registrarse pasa a CALANDRAR.
-      </div>
-      {pr.lotes.map((l) => (
-        <div key={l.numLote} style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: `1px solid ${C.border}`, padding: "3px 0", marginTop: 3, fontSize: 12 }}>
-          <span>Lote {l.numLote} · {l.ref || "sin referencia"} · {fmt1(l.faltan)} pzs × {fmt(l.valorPieza)}{l.estado === "parcial" ? " (falta parte)" : ""}</span>
-          <span style={{ whiteSpace: "nowrap" }}>{fmt(l.valor)}</span>
-        </div>
-      ))}
-      {pr.sinFicha.length > 0 && <div style={{ color: C.amber, fontWeight: 600, fontSize: 12, marginTop: 4 }}>{pr.sinFicha.length} lote{pr.sinFicha.length === 1 ? "" : "s"} sin papel en la ficha de Busint no se pueden valorar ({pr.sinFicha.map((x) => `${x.ref || x.numLote}`).join(", ")}): el diseñador debe agregar SUBLIMATION PAPER.</div>}
-      <div style={{ marginTop: 6, fontWeight: 700, display: "flex", justifyContent: "space-between", gap: 8 }}>
-        <span>Producido + pieza a pieza por registrar</span><span>{fmt(p.producido + pr.valor)}</span>
-      </div>
-      {regCalandrar > 0 && <div style={{ color: C.slate, fontSize: 11.5 }}>Ya registrado como CALANDRAR este mes: {fmt(regCalandrar)} (incluido en el total producido).</div>}
-    </div>
-  );
-}
-
-function ProduccionDePersona({ p, ctx }) {
-  const R = ctx.reglas;
-  const nombre = (p.nombre || "").trim().split(/\s+/).slice(0, 2).join(" ") || "la persona";
-  const sub = p.sublimacion;
-  const notaSub = p.fuenteSublimacion === "registros" ? "metros registrados en Nómina" : "metros que regresaron en Busint (aún no se registran en Nómina)";
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Producción de {nombre}{p.extra && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>asignada por la encargada · no está en Sublimación en su ficha</span>}</div>
-      <div style={{ fontSize: 12, color: C.slate, marginBottom: 8 }}>
-        {p.diasPasados} de {p.diasMes} días de trabajo · sueldo del día <b style={{ color: C.ink }}>{fmt(p.sueldoDia)}</b> · lleva <b style={{ color: C.ink }}>{fmt1(p.ritmoActual)} m por día</b> de sublimación
-        {p.metrosPorDiaEstandar ? <> (la meta al estándar es <b style={{ color: C.ink }}>{fmt1(p.metrosPorDiaEstandar)} m por día</b>)</> : null}.
-      </div>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 360 }}>
-          <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Lo que hizo", "Cantidad", "Valor"].map((h, i) => <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
-          <tbody>
-            <FilaProduccion concepto={`Sublimación (a ${fmt(R.manoObraMetro)} por metro)`} nota={notaSub} cantidad={`${fmt1(sub.metros)} m`} valor={fmt(sub.valor)} />
-            {p.otros.map((o) => (
-              <FilaProduccion key={o.proceso} concepto={o.proceso} nota={`${o.registros} registro${o.registros === 1 ? "" : "s"} en Nómina`} cantidad={fmt1(o.cantidad)} valor={fmt(o.valor)} />
-            ))}
-            {p.otros.length === 0 && <FilaProduccion concepto={<span style={{ color: C.slate }}>Otros procesos</span>} nota="nada registrado este mes en Nómina" cantidad="—" valor="$0" />}
-          </tbody>
-          <tfoot>
-            <FilaProduccion fuerte concepto="Total producido" cantidad="" valor={fmt(p.producido)} />
-            <FilaProduccion concepto="Sueldo del periodo" cantidad={`${p.diasPasados} días`} valor={fmt(p.sueldoPeriodo)} />
-          </tfoot>
-        </table>
-      </div>
-      <PiezaAPiezaPorRegistrar ctx={ctx} p={p} />
-      <div style={{ marginTop: 10, padding: "9px 12px", background: p.cumple ? C.greenBg : C.amberBg, color: p.cumple ? C.green : C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
-        {p.sueldoPeriodo <= 0
-          ? "Esta persona no tiene sueldo en su ficha, no se puede comparar."
-          : p.cumple
-            ? <>Produjo <b>{fmt(p.porEncima)}</b> por encima de su sueldo.</>
-            : <>Quedó sin aprovechar <b>{fmt(p.sinAprovechar)}</b> de lo pagado: produjo {fmt(p.producido)} contra un sueldo de {fmt(p.sueldoPeriodo)}.</>}
-      </div>
-      {p.faltanMetros !== null && p.sueldoMes > 0 && (
-        <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>
-          {p.faltanMetros > 0
-            ? <>Para cubrir su sueldo del mes con lo que ya produjo en otros procesos le faltan <b style={{ color: C.ink }}>{fmt1(p.faltanMetros)} m</b> de sublimación{p.porDiaRestante !== null ? <> (unos <b style={{ color: C.ink }}>{fmt1(p.porDiaRestante)} m por día</b> de los que quedan)</> : null}.</>
-            : <>Con lo producido ya cubre su sueldo del mes.</>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function TarjetaProduccion({ ctx }) {
-  const lista = ctx.produccionPersonas || [];
-  if (!lista.length) return <div style={caja}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Producción de la persona de Sublimación</div><div style={{ fontSize: 12.5, color: C.slate }}>Asigna a una persona con sueldo a Sublimación en Nómina para ver lo que produjo contra su sueldo.</div></div>;
-  return (
-    <div style={caja}>
-      {lista.map((p) => <ProduccionDePersona key={p.id} p={p} ctx={ctx} />)}
-      <div style={{ fontSize: 11.5, color: C.slate }}>Cuenta todo lo que la encargada le registró en Registrar Producción este mes. La capacidad no usada es de la persona y no se le carga al lote.</div>
-    </div>
-  );
-}
-
+// (2026-12-02) La tarjeta «Producción de …» (ahora «Nómina de …») vive en zona-calor-nomina-persona-pantalla.jsx.
 // (2026-12-01) Entradas de tela de la planta 1018 del mes frente a lo que la encargada ya registró en Nómina (Registrar Producción → «SUBLIMACION ROLLO»).
 // Lo registrado en una entrada nunca puede pasar de sus metros; si Busint la baja por debajo de lo registrado, aquí sale «Registrada de más».
 const ESTADO_ENTRADA = { sin_registrar: ["Sin registrar", C.redBg, C.red], parcial: ["Parcial", C.amberBg, C.amber], completa: ["Completa", C.greenBg, C.green], excedida: ["Registrada de más", C.redBg, C.red] };

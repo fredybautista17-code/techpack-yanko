@@ -163,7 +163,7 @@ export function useZonaCalor(trabajadores, produccion = []) {
 
   return {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
-    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, piezasBusint, cargandoPiezas, piezasError, cargarPiezas, papelPiezasMes,
+    reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, costoMetroPieza, piezasBusint, cargandoPiezas, piezasError, cargarPiezas, papelPiezasMes,
     personas, sueldoDia, hayPersonas: personas.length > 0,
     calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,
