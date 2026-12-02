@@ -75,6 +75,40 @@ function FilaProduccion({ concepto, cantidad, valor, nota, fuerte }) {
   );
 }
 
+// (2026-12-02) Pieza a pieza que ya salió de Busint pero aún no está registrada como CALANDRAR: se muestra APARTE del «Total producido» (que solo cuenta lo registrado en Nómina)
+// para saber, al pagar, lo que se ganó por sublimación (rollo + pieza a pieza) y por otros procesos como la bajada de vinilo. Al registrarse pasa a CALANDRAR y deja de salir aquí.
+// Con varias personas con Sublimación en su ficha no se sabe de quién es cada pieza, por eso solo se muestra cuando hay una sola (las asignadas por la encargada no cuentan).
+function PiezaAPiezaPorRegistrar({ ctx, p }) {
+  const pr = ctx.piezas?.porRegistrar;
+  if (!pr || !ctx.piezas?.leidas) return null;
+  if (p.extra || (ctx.produccionPersonas || []).filter((x) => !x.extra).length !== 1) return null;
+  if (!pr.lotes.length && !pr.sinFicha.length) return null;
+  const regCalandrar = (p.otros || []).filter((o) => /calandr/i.test(o.proceso)).reduce((s, o) => s + o.valor, 0);
+  const R = ctx.reglas;
+  return (
+    <div style={{ marginTop: 10, padding: "9px 12px", background: C.canvas, border: `1px dashed ${C.border}`, borderRadius: 10, fontSize: 12.5 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontWeight: 700 }}>
+        <span>Pieza a pieza por registrar <span style={{ fontWeight: 400, color: C.slate }}>(a {fmt(R.manoObraMetroPieza)} por metro de papel)</span></span>
+        <span style={{ whiteSpace: "nowrap" }}>{fmt(pr.valor)}</span>
+      </div>
+      <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2 }}>
+        {fmt1(pr.piezas)} piezas · {fmt1(pr.metros)} m de papel en {pr.lotes.length} lote{pr.lotes.length === 1 ? "" : "s"}. No está sumado al «Total producido» porque aún no está en Nómina; al registrarse pasa a CALANDRAR.
+      </div>
+      {pr.lotes.map((l) => (
+        <div key={l.numLote} style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: `1px solid ${C.border}`, padding: "3px 0", marginTop: 3, fontSize: 12 }}>
+          <span>Lote {l.numLote} · {l.ref || "sin referencia"} · {fmt1(l.faltan)} pzs × {fmt(l.valorPieza)}{l.estado === "parcial" ? " (falta parte)" : ""}</span>
+          <span style={{ whiteSpace: "nowrap" }}>{fmt(l.valor)}</span>
+        </div>
+      ))}
+      {pr.sinFicha.length > 0 && <div style={{ color: C.amber, fontWeight: 600, fontSize: 12, marginTop: 4 }}>{pr.sinFicha.length} lote{pr.sinFicha.length === 1 ? "" : "s"} sin papel en la ficha de Busint no se pueden valorar ({pr.sinFicha.map((x) => `${x.ref || x.numLote}`).join(", ")}): el diseñador debe agregar SUBLIMATION PAPER.</div>}
+      <div style={{ marginTop: 6, fontWeight: 700, display: "flex", justifyContent: "space-between", gap: 8 }}>
+        <span>Producido + pieza a pieza por registrar</span><span>{fmt(p.producido + pr.valor)}</span>
+      </div>
+      {regCalandrar > 0 && <div style={{ color: C.slate, fontSize: 11.5 }}>Ya registrado como CALANDRAR este mes: {fmt(regCalandrar)} (incluido en el total producido).</div>}
+    </div>
+  );
+}
+
 function ProduccionDePersona({ p, ctx }) {
   const R = ctx.reglas;
   const nombre = (p.nombre || "").trim().split(/\s+/).slice(0, 2).join(" ") || "la persona";
@@ -103,6 +137,7 @@ function ProduccionDePersona({ p, ctx }) {
           </tfoot>
         </table>
       </div>
+      <PiezaAPiezaPorRegistrar ctx={ctx} p={p} />
       <div style={{ marginTop: 10, padding: "9px 12px", background: p.cumple ? C.greenBg : C.amberBg, color: p.cumple ? C.green : C.amber, borderRadius: 10, fontSize: 12.5, fontWeight: 600 }}>
         {p.sueldoPeriodo <= 0
           ? "Esta persona no tiene sueldo en su ficha, no se puede comparar."

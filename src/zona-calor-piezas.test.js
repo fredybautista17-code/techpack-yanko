@@ -115,3 +115,28 @@ describe("exclusionDeRegistroAutomatico", () => {
     expect(require("../functions/sublimacion-automatica").exclusionDeRegistro(auto)).toEqual(exclusionDeRegistroAutomatico(auto));
   });
 });
+
+describe("pieza a pieza por registrar (valor para la nómina de la persona)", () => {
+  const lotes = [
+    { numLote: "7629", ref: "CAMICU", fecha: "2026-11-27", piezas: 500, valor: 1675000, metrosPorPieza: 0.5 },
+    { numLote: "7630", ref: "CAMICU", fecha: "2026-11-27", piezas: 100, valor: 335000, metrosPorPieza: 0.5 },
+    { numLote: "7603", ref: "MANGA", fecha: "2026-11-18", piezas: 2040, valor: 1734000 }, // sin papel en la ficha
+    { numLote: "7550", ref: "UNI-01", fecha: "2026-10-30", piezas: 120, valor: 427200, metrosPorPieza: 1 }, // otro mes
+  ];
+  const reglas = { manoObraMetroPieza: 1400 };
+  const reg = (numLote, cantidad) => ({ id: `${numLote}${cantidad}`, proceso: "CALANDRAR", numLote, cantidad, total: cantidad * 700, trabajadorNombre: "VICTOR", fecha: "2026-11-28" });
+  test("valora lo que falta por registrar a metros de papel × mano de obra por metro, solo del mes", () => {
+    const r = piezasDelMes({ lotes, produccion: [reg("7629", 200)], mm: "2026-11", reglas });
+    expect(r.porRegistrar.lotes.map((x) => [x.numLote, x.faltan, x.valorPieza, x.valor])).toEqual([["7629", 300, 700, 210000], ["7630", 100, 700, 70000]]);
+    expect(r.porRegistrar).toMatchObject({ piezas: 400, metros: 200, valor: 280000 });
+    expect(r.porRegistrar.sinFicha.map((x) => x.numLote)).toEqual(["7603"]);
+  });
+  test("lo ya registrado completo no aparece y sin reglas no se valora", () => {
+    const r = piezasDelMes({ lotes, produccion: [reg("7629", 500), reg("7630", 100)], mm: "2026-11", reglas });
+    expect(r.porRegistrar.lotes).toEqual([]);
+    expect(r.porRegistrar.valor).toBe(0);
+    const sin = piezasDelMes({ lotes, produccion: [], mm: "2026-11" });
+    expect(sin.porRegistrar.lotes).toEqual([]);
+    expect(sin.porRegistrar.sinFicha).toHaveLength(3);
+  });
+});

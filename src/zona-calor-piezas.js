@@ -88,8 +88,20 @@ export function piezasDelMes({ lotes, produccion, mm, hastaISO = null, sinFecha 
     const p = precioDeRef.get(x.ref || "(sin referencia)");
     if (p) valorPendiente += x.faltan * p; else sinPrecio += 1;
   });
+  // (2026-12-02) Pieza a pieza por registrar: lo que falta pasar a Nómina como CALANDRAR, valorado como se registrará: piezas que faltan × (metros de papel de la ficha × mano de obra por metro).
+  // Sirve para ver lo que la persona se ha ganado en pieza a pieza aunque aún no esté registrado. Los lotes sin papel en la ficha no se pueden valorar y se cuentan aparte.
+  const porRegistrarLotes = pendientes.filter((x) => x.manoObraPieza !== null && x.faltan > 0).map((x) => ({
+    numLote: x.numLote, ref: x.ref, fecha: x.fecha, faltan: x.faltan, metrosPorPieza: x.metrosPorPieza, valorPieza: x.manoObraPieza, valor: Math.round(x.faltan * x.manoObraPieza), estado: x.estado,
+  }));
+  const porRegistrar = {
+    lotes: porRegistrarLotes,
+    piezas: r2(porRegistrarLotes.reduce((s, x) => s + x.faltan, 0)),
+    metros: r2(porRegistrarLotes.reduce((s, x) => s + x.faltan * x.metrosPorPieza, 0)),
+    valor: porRegistrarLotes.reduce((s, x) => s + x.valor, 0),
+    sinFicha: pendientes.filter((x) => x.manoObraPieza === null).map((x) => ({ numLote: x.numLote, ref: x.ref, faltan: x.faltan })),
+  };
   return {
-    lista, porReferencia, pendientes,
+    lista, porReferencia, pendientes, porRegistrar,
     // Lotes con entradas de Busint sin fecha válida: no se pueden ubicar en un mes, se avisan para que no se pierdan en silencio.
     sinFecha: (sinFecha || []).map((x) => ({ numLote: claveLote(x.numLote), ref: x.ref || "", piezas: r2(x.piezas) })),
     excedidas: lista.filter((x) => x.estado === "excedida"),
