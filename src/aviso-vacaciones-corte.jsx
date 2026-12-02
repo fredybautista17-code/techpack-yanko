@@ -8,10 +8,11 @@ const lista = (arr, campo) => arr.map((x) => `${x.nombre} (${dias(x[campo])})`).
 
 // resumen: [{ nombre, dias, diasVac, diasLic }]  ·  reduccion: pesos que se restaron al costo de días trabajados
 // reduccionVac / reduccionLic: lo mismo por separado (si no llegan, se muestra el aviso de siempre)  ·  sinFicha: nombres de Corte sin ficha en Nómina
-export default function AvisoVacacionesCorte({ resumen, reduccion, reduccionVac, reduccionLic, sinFicha, etiqueta }) {
+export default function AvisoVacacionesCorte({ resumen, reduccion, reduccionVac, reduccionLic, sinFicha, etiqueta, retirados }) {
   const hay = resumen && resumen.length > 0;
   const faltan = sinFicha && sinFicha.length > 0;
-  if (!hay && !faltan) return null;
+  const fuera = retirados && retirados.length > 0;
+  if (!hay && !faltan && !fuera) return null;
   const separado = hay && (reduccionVac != null || reduccionLic != null) && resumen.some((x) => x.diasVac != null || x.diasLic != null);
   const caja = { padding: "10px 14px", borderRadius: 10, background: "#EBF1F7", border: "1px solid #C9D9E8", color: "#3D6B9E", fontSize: 13, fontWeight: 700, lineHeight: 1.5 };
   const chip = (txt, pagado) => (
@@ -21,6 +22,12 @@ export default function AvisoVacacionesCorte({ resumen, reduccion, reduccionVac,
   const conLic = separado ? resumen.filter((x) => x.diasLic > 0) : [];
   return (
     <div style={{ marginBottom: 18, display: "grid", gap: 8 }}>
+      {fuera ? (
+        <div style={{ ...caja, background: "#FDF5E6", border: "1px solid #F0DDB5", color: "#C47C1A" }}>
+          🚪 Retirados en Nómina → Personal: {retirados.map((x) => `${x.nombre} (${String(x.fechaSalida).split("-").reverse().join("/")})`).join(", ")}.
+          <span style={{ fontWeight: 600 }}> Desde esa fecha ya no cuentan en el costo ni en el equipo. Si era cortador, reasigna a sus ayudantes en «Editar equipos».</span>
+        </div>
+      ) : null}
       {hay && !separado ? (
         <div style={caja}>
           🏖 De vacaciones o licencia no remunerada {etiqueta ? `(${etiqueta})` : ""}: {resumen.map((x) => `${x.nombre} (${dias(x.dias)})`).join(", ")}.

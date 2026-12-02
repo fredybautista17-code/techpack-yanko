@@ -7,6 +7,7 @@ import ConsumoTelaCortePanel from "./consumo-tela-corte";
 import EquiposCorteVista from "./corte-equipos-vista";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { useVacacionesCorte } from "./use-vacaciones-corte";
+import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
 import { costoCorteConVacaciones, costoDiaCorte, corteSinFicha, resumenVacacionesCorte, lecturaCostoPagado, textoDiasAusencia } from "./corte-vacaciones";
 import AvisoVacacionesCorte, { LineaCostoPagado } from "./aviso-vacaciones-corte";
 const firebaseConfig = {
@@ -76,7 +77,7 @@ function diasHabilesCC(mes, anio) {
 export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
   const hoy = today();
   const [pedidos, setPedidos] = useState([]);
-  const [trabajadores, setTrabajadores] = useState([]);
+  const [trabajadoresBase, setTrabajadores] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [periodo, setPeriodo] = useState("mes"); // "dia" | "mes" | "anio"
   const [fechaDia, setFechaDia] = useState(hoy);
@@ -84,6 +85,9 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
   const [anioSel, setAnioSel] = useState(new Date().getFullYear());
   // (2026-11-18) Vacaciones de Nómina: el sueldo de quien está de vacaciones no cuenta contra lo que corta el equipo.
   const vacCtx = useVacacionesCorte(db);
+  // (2026-12-02) Quien Nómina ya retiró deja de contar aunque en la lista de Corte no tenga «Salida» (corte-retiros.js).
+  const trabajadores = useMemo(() => conSalidaDeNomina(trabajadoresBase, vacCtx.fichas), [trabajadoresBase, vacCtx]);
+  const retiradosNomina = useMemo(() => retiradosPorNomina(trabajadores), [trabajadores]);
   useEffect(() => {
     const unsubP = onSnapshot(collection(db, "pedidos_activos"), (snap) => {
       setPedidos(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
@@ -335,7 +339,7 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
         </div>
       )}
       <LineaCostoPagado lectura={lectPagado} />
-      <AvisoVacacionesCorte resumen={resumenVac} reduccion={reduccionVac} reduccionVac={lectPagado.reduccionVac} reduccionLic={lectPagado.reduccionLic} sinFicha={sinFichaCorte} etiqueta={etiquetaPeriodo} />
+      <AvisoVacacionesCorte resumen={resumenVac} retirados={retiradosNomina} reduccion={reduccionVac} reduccionVac={lectPagado.reduccionVac} reduccionLic={lectPagado.reduccionLic} sinFicha={sinFichaCorte} etiqueta={etiquetaPeriodo} />
       <EquiposCorteVista db={db} filas={filas} />
       {!filas.length ? (
         <div style={{ textAlign: "center", padding: 48, color: C.slate, fontSize: 14 }}>Sin trabajadores en nómina ni cortes registrados en este periodo.</div>
@@ -717,10 +721,13 @@ export function CentroCostoCierreCorte({ currentUser }) {
   const [mesSel, setMesSel] = useState(new Date().getMonth() + 1);
   const [anioSel, setAnioSel] = useState(new Date().getFullYear());
   const [pedidos, setPedidos] = useState([]);
-  const [trabajadores, setTrabajadores] = useState([]);
+  const [trabajadoresBase, setTrabajadores] = useState([]);
   const [historial, setHistorial] = useState([]);
   const [detalleAbierto, setDetalleAbierto] = useState(null);
   const vacCtx = useVacacionesCorte(db);
+  // (2026-12-02) Quien Nómina ya retiró deja de contar aunque en la lista de Corte no tenga «Salida» (corte-retiros.js).
+  const trabajadores = useMemo(() => conSalidaDeNomina(trabajadoresBase, vacCtx.fichas), [trabajadoresBase, vacCtx]);
+  const retiradosNomina = useMemo(() => retiradosPorNomina(trabajadores), [trabajadores]);
   useEffect(() => {
     const u1 = onSnapshot(collection(db, "pedidos_activos"), (snap) => setPedidos(snap.docs.map((d) => ({ ...d.data(), id: d.id }))));
     const u2 = onSnapshot(collection(db, "corte_config"), (snap) => {
@@ -791,7 +798,7 @@ export function CentroCostoCierreCorte({ currentUser }) {
         )}
         {periodo === "anio" && <input type="number" value={anioSel} onChange={(e) => setAnioSel(Number(e.target.value) || anioSel)} style={{ ...inp, width: 90 }} />}
       </div>
-      <AvisoVacacionesCorte resumen={resumenVacCierre} reduccion={reduccionVacCierre} reduccionVac={filas.reduce((s, f) => s + (f.vacReduccionVac || 0), 0)} reduccionLic={filas.reduce((s, f) => s + (f.vacReduccionLic || 0), 0)} sinFicha={sinFichaCierre} etiqueta={etiquetaPeriodo} />
+      <AvisoVacacionesCorte resumen={resumenVacCierre} retirados={retiradosNomina} reduccion={reduccionVacCierre} reduccionVac={filas.reduce((s, f) => s + (f.vacReduccionVac || 0), 0)} reduccionLic={filas.reduce((s, f) => s + (f.vacReduccionLic || 0), 0)} sinFicha={sinFichaCierre} etiqueta={etiquetaPeriodo} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14, marginBottom: 14 }}>
         <KPI icon="💵" label="Valor producido (Ingreso Corte)" value={fmtMoney(totalValor)} color={C.green} bg={C.greenBg} />
         <KPI icon="🏦" label={`Costo nómina (${etiquetaPeriodo})`} value={fmtMoney(totalCosto)} color={C.violet} bg={C.violetBg} />

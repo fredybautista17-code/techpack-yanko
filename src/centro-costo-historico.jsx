@@ -7,6 +7,7 @@ import { superponerNominaReal, resultadoPersona, matrizAyudaPorMes } from "./cen
 import { esDiaDeTrabajoISO, diasDeTrabajoDelMes } from "./dias-habiles";
 import { ajustarCostoPagadoCorte, reduccionLicenciaPersonaMes } from "./corte-vacaciones";
 import { useVacacionesCorte } from "./use-vacaciones-corte";
+import { conSalidaDeNomina } from "./corte-retiros";
 import { AREAS_HISTORICO, claveArea, nombreAreaPorClave, normTexto, parsearHojaHistorico, unirResultados } from "./centro-costo-historico-parser";
 
 // ─── CENTRO DE COSTO — HISTÓRICO DEL AÑO POR ÁREA ───────────────────────────
@@ -695,8 +696,10 @@ export function useCentroCostoDatos(anioSel, claveSel, conNominaReal = false) {
   const [historico, setHistorico] = useState([]);
   const [cierres, setCierres] = useState([]);
   const [pedidos, setPedidos] = useState([]);
-  const [trabajadoresCorte, setTrabajadoresCorte] = useState([]);
+  const [trabajadoresCorteBase, setTrabajadoresCorte] = useState([]);
   const [fichas, setFichas] = useState([]);
+  // (2026-12-02) Quien Nómina ya retiró deja de contar en Corte aunque en su lista no tenga «Salida». Ver corte-retiros.js.
+  const trabajadoresCorte = useMemo(() => conSalidaDeNomina(trabajadoresCorteBase, fichas), [trabajadoresCorteBase, fichas]);
   const [cargando, setCargando] = useState(true);
   const [congelados, setCongelados] = useState(() => new Map());
   const [congeladosListos, setCongeladosListos] = useState(false);
@@ -712,7 +715,7 @@ export function useCentroCostoDatos(anioSel, claveSel, conNominaReal = false) {
       onSnapshot(collection(db, "centro_costo_historico_mes"), (snap) => { setHistorico(snap.docs.map((d) => ({ ...d.data(), id: d.id }))); setCargando(false); }, () => setCargando(false)),
       onSnapshot(collection(db, "centro_costo_historial_ayuda"), (snap) => setCierres(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "pedidos_activos"), (snap) => setPedidos(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
-      onSnapshot(collection(db, "nomina_trabajadores"), (snap) => setFichas(snap.docs.map((d) => ({ id: d.id, tipoNomina: d.data().tipoNomina, sueldo: Number(d.data().sueldo) || 0, auxilio: Number(d.data().auxilioTransporte) || 0, pagoPorDia: !!d.data().pagoPorDia, nombre: d.data().nombre || "", area: d.data().area || "" }))), () => {}),
+      onSnapshot(collection(db, "nomina_trabajadores"), (snap) => setFichas(snap.docs.map((d) => ({ id: d.id, tipoNomina: d.data().tipoNomina, sueldo: Number(d.data().sueldo) || 0, auxilio: Number(d.data().auxilioTransporte) || 0, pagoPorDia: !!d.data().pagoPorDia, nombre: d.data().nombre || "", area: d.data().area || "", fechaRetiro: String(d.data().fechaRetiro || "").slice(0, 10) }))), () => {}),
       onSnapshot(collection(db, "corte_config"), (snap) => {
         const docs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
         const cfg = docs.find((d) => d.id === "main") || docs[0];

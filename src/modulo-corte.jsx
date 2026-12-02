@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useContext } from "react";
+import { useState, useRef, useEffect, useContext, useMemo } from "react";
 import { initializeApp, getApps } from "firebase/app";
 import {
   getFirestore,
@@ -22,6 +22,7 @@ import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { useVacacionesCorte } from "./use-vacaciones-corte";
 import { costoCorteConVacaciones, costoDiaCorte, corteSinFicha, resumenVacacionesCorte, lecturaCostoPagado, textoDiasAusencia } from "./corte-vacaciones";
 import AvisoVacacionesCorte, { LineaCostoPagado } from "./aviso-vacaciones-corte";
+import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
 import { CandadoCorteContext, AvisoCandadoCorte, useCandadoCorte } from "./ficha-candado";
 import { marcadaDeColor, opcionesCapasMarcada } from "./corte-capas";
 import { huecosLibres, totalLibreMin, fmtDuracionMin, fmtHoraMin, colorDeLote, nombreMesonBonito, MESON_LIBRE_INICIO_MIN, MESON_LIBRE_FIN_MIN } from "./mesones-libre";
@@ -4233,6 +4234,9 @@ function AdminCorte({ config, onSave, onReiniciarCortes, currentUser, ultimaCarg
   const cortadores = config.cortadores || [];
   const telas = config.telas || [];
   const trabajadores = config.nomina?.trabajadores || [];
+  // (2026-12-02) Quién ya está retirado en Nómina → Personal (para avisar si en esta lista aún no tiene «Salida»).
+  const fichasRetiro = useVacacionesCorte(db).fichas;
+  const retiroDeNomina = useMemo(() => new Map(conSalidaDeNomina(trabajadores, fichasRetiro).filter((x) => x.salidaDeNomina).map((x) => [x.id, x.fechaSalida])), [trabajadores, fichasRetiro]);
   const nominaTotal = trabajadores.reduce((s, t) => s + (t.sueldo || 0), 0);
   const mes = new Date().getMonth() + 1;
   const anio = new Date().getFullYear();
@@ -4956,6 +4960,11 @@ function AdminCorte({ config, onSave, onReiniciarCortes, currentUser, ultimaCarg
                 {t.fechaSalida && (
                   <div style={{ fontSize: 11, fontWeight: 700, color: C.amber, marginTop: 2 }}>
                     Salida: {fmtFechaISO(t.fechaSalida)} -- no cuenta en Centro de Costo desde esa fecha
+                  </div>
+                )}
+                {retiroDeNomina.has(t.id) && (
+                  <div style={{ fontSize: 11, fontWeight: 700, color: C.red, marginTop: 2 }}>
+                    En Nómina → Personal está retirado el {fmtFechaISO(retiroDeNomina.get(t.id))}: desde esa fecha ya no cuenta en Centro de Costo{t.fechaSalida ? "" : " (puedes dejar aquí la misma fecha de salida)"}.
                   </div>
                 )}
               </div>
@@ -8733,11 +8742,14 @@ function ProgramacionCorteView({ pedidos, vpRefMap, lotesCortadoMap, preciosMap,
 // guarda el sueldo ACTUAL de cada trabajador (no un histórico mes a mes), así
 // que para Día y Año se estima a partir de ese sueldo actual — se avisa en
 // pantalla que esa parte es una aproximación, no un dato histórico real.
-function CentroCosto({ pedidos, trabajadores, preciosMap, isAdmin, currentUser }) {
+function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isAdmin, currentUser }) {
   const hoy = today();
   const [periodo, setPeriodo] = useState("mes"); // "dia" | "mes" | "anio"
   // (2026-11-18) Vacaciones de Nómina: el sueldo de quien está de vacaciones no cuenta contra lo que corta el equipo.
   const vacCtx = useVacacionesCorte(db);
+  // (2026-12-02) Quien Nómina ya retiró deja de contar aunque en la lista de Corte no tenga «Salida» (corte-retiros.js).
+  const trabajadores = useMemo(() => conSalidaDeNomina(trabajadoresLista, vacCtx.fichas), [trabajadoresLista, vacCtx]);
+  const retiradosNomina = useMemo(() => retiradosPorNomina(trabajadores), [trabajadores]);
   const [recalculando, setRecalculando] = useState(false);
   const [resultadoRecalculo, setResultadoRecalculo] = useState(null);
   // Corrige cortes YA registrados (de cualquier fecha, incluso pedidos
@@ -9154,7 +9166,7 @@ function CentroCosto({ pedidos, trabajadores, preciosMap, isAdmin, currentUser }
         </div>
       )}
       <LineaCostoPagado lectura={lectPagado} />
-      <AvisoVacacionesCorte resumen={resumenVac} reduccion={reduccionVac} reduccionVac={lectPagado.reduccionVac} reduccionLic={lectPagado.reduccionLic} sinFicha={sinFichaCorte} etiqueta={etiquetaPeriodo} />
+      <AvisoVacacionesCorte resumen={resumenVac} retirados={retiradosNomina} reduccion={reduccionVac} reduccionVac={lectPagado.reduccionVac} reduccionLic={lectPagado.reduccionLic} sinFicha={sinFichaCorte} etiqueta={etiquetaPeriodo} />
       <EquiposCorteVista db={db} filas={filas} />
       {!filas.length ? (
         <div style={{ textAlign: "center", padding: 48, color: C.slate, fontSize: 14 }}>
