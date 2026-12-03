@@ -5,6 +5,7 @@ import { getFunctions, httpsCallable } from "firebase/functions";
 import CentroCostoAnioPanel from "./centro-costo-historico";
 import ConsumoTelaCortePanel from "./consumo-tela-corte";
 import EquiposCorteVista from "./corte-equipos-vista";
+import RevisionPreciosCorte from "./corte-precios-revision";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { useVacacionesCorte } from "./use-vacaciones-corte";
 import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
@@ -385,6 +386,8 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
       <div style={{ marginTop: 34 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
           <h3 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 900, color: C.ink }}>✂ Ingreso por pedido</h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {currentUser?.isAdmin && <RevisionPreciosCorte pedidos={pedidos} db={db} functionsClient={functionsClient} puedeEditar />}
           <button
             onClick={descargarExcel}
             disabled={cargando || (!porPedido.length && !filas.length)}
@@ -393,6 +396,7 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
           >
             📥 Descargar Excel — cortado {etiquetaPeriodo}
           </button>
+          </div>
         </div>
         <p style={{ margin: "0 0 10px", fontSize: 13, color: C.slate }}>Pedidos cortados en el periodo — unidades × precio de corte por prenda (los mismos cortes de la tabla de arriba).</p>
         {!porPedido.length ? (

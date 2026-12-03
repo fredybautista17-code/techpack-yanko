@@ -23,6 +23,7 @@ import { useVacacionesCorte } from "./use-vacaciones-corte";
 import { costoCorteConVacaciones, costoDiaCorte, corteSinFicha, resumenVacacionesCorte, lecturaCostoPagado, textoDiasAusencia } from "./corte-vacaciones";
 import AvisoVacacionesCorte, { LineaCostoPagado } from "./aviso-vacaciones-corte";
 import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
+import RevisionPreciosCorte from "./corte-precios-revision";
 import { CandadoCorteContext, AvisoCandadoCorte, useCandadoCorte } from "./ficha-candado";
 import { marcadaDeColor, opcionesCapasMarcada } from "./corte-capas";
 import { huecosLibres, totalLibreMin, fmtDuracionMin, fmtHoraMin, colorDeLote, nombreMesonBonito, MESON_LIBRE_INICIO_MIN, MESON_LIBRE_FIN_MIN } from "./mesones-libre";
@@ -8993,6 +8994,8 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
           💰 Centro de Costo — Corte
         </h2>
         {isAdmin && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <RevisionPreciosCorte pedidos={pedidos} db={db} functionsClient={functionsClient} puedeEditar />
           <button
             onClick={recalcularPrecios}
             disabled={recalculando}
@@ -9012,6 +9015,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
           >
             {recalculando ? "Recalculando…" : "🔄 Recalcular precios de cortes ya registrados"}
           </button>
+          </div>
         )}
       </div>
       {resultadoRecalculo && (
