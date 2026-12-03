@@ -9613,6 +9613,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
   }
 
   async function confirmarYGuardar() {
+    if (!puedeAbrirQuincena) return;
     if (!resultados) return;
     setGuardando(true);
     try {
@@ -9781,7 +9782,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
               return (
                 <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 6, padding: "6px 10px", flexWrap: "wrap" }}>
                   <span>{l.nombre || t?.nombre || "(trabajador)"} — ahora es <strong>{t?.tipoNomina || "sin tipo"}</strong> — {fmtMoney(l.netoAPagar)}</span>
-                  <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>
+                  {puedeAbrirQuincena && <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>}
                 </div>
               );
             })}
@@ -9796,7 +9797,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmBorrarHuerfano(null)}>Cancelar</Btn>
-            <Btn variant="danger" onClick={async () => { await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
+            <Btn variant="danger" onClick={async () => { if (!puedeAbrirQuincena) return; await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
           </div>
         </Modal>
       )}
@@ -9886,9 +9887,15 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
             filas={resultadosFiltrados}
           />
           <div style={{ marginTop: 16 }}>
-            <Btn onClick={confirmarYGuardar} disabled={guardando}>
-              {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
-            </Btn>
+            {puedeAbrirQuincena ? (
+              <Btn onClick={confirmarYGuardar} disabled={guardando}>
+                {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
+              </Btn>
+            ) : (
+              <div style={{ display: "inline-block", padding: "8px 12px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600 }}>
+                🔒 Solo quien tiene el permiso de abrir y cerrar quincenas puede confirmar y guardar la liquidación.
+              </div>
+            )}
             {guardadoOk && <span style={{ marginLeft: 10, fontSize: 12, color: C.green, fontWeight: 700 }}>✅ Liquidación guardada — el acumulado de cesantías de cada uno ya quedó actualizado.</span>}
             {guardadoOk && dropboxMsg && <span style={{ marginLeft: 10, fontSize: 12, color: dropboxMsg.ok ? C.green : C.red, fontWeight: 700 }}>{dropboxMsg.ok ? "☁️ " : "⚠️ "}{dropboxMsg.mensaje}</span>}
           </div>
@@ -10632,6 +10639,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
   }
 
   async function confirmarYGuardar() {
+    if (!puedeAbrirQuincena) return;
     if (!resultados) return;
     setGuardando(true);
     try {
@@ -10779,7 +10787,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
               return (
                 <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 6, padding: "6px 10px", flexWrap: "wrap" }}>
                   <span>{l.nombre || t?.nombre || "(trabajador)"} — ahora es <strong>{t?.tipoNomina || "sin tipo"}</strong> — {fmtMoney(l.netoAPagar)}</span>
-                  <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>
+                  {puedeAbrirQuincena && <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>}
                 </div>
               );
             })}
@@ -10794,7 +10802,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmBorrarHuerfano(null)}>Cancelar</Btn>
-            <Btn variant="danger" onClick={async () => { await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
+            <Btn variant="danger" onClick={async () => { if (!puedeAbrirQuincena) return; await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
           </div>
         </Modal>
       )}
@@ -10876,9 +10884,15 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
             filas={resultadosFiltrados}
           />
           <div style={{ marginTop: 16 }}>
-            <Btn onClick={confirmarYGuardar} disabled={guardando}>
-              {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
-            </Btn>
+            {puedeAbrirQuincena ? (
+              <Btn onClick={confirmarYGuardar} disabled={guardando}>
+                {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
+              </Btn>
+            ) : (
+              <div style={{ display: "inline-block", padding: "8px 12px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600 }}>
+                🔒 Solo quien tiene el permiso de abrir y cerrar quincenas puede confirmar y guardar la liquidación.
+              </div>
+            )}
             {guardadoOk && <span style={{ marginLeft: 10, fontSize: 12, color: C.green, fontWeight: 700 }}>✅ Liquidación guardada — el acumulado de cesantías de cada uno ya quedó actualizado.</span>}
             {guardadoOk && dropboxMsg && <span style={{ marginLeft: 10, fontSize: 12, color: dropboxMsg.ok ? C.green : C.red, fontWeight: 700 }}>{dropboxMsg.ok ? "☁️ " : "⚠️ "}{dropboxMsg.mensaje}</span>}
           </div>
@@ -11587,6 +11601,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
   }
 
   async function confirmarYGuardar() {
+    if (!puedeAbrirQuincena) return;
     if (!resultados) return;
     setGuardando(true);
     try {
@@ -11694,7 +11709,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
               return (
                 <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 6, padding: "6px 10px", flexWrap: "wrap" }}>
                   <span>{l.nombre || t?.nombre || "(trabajador)"} — ahora es <strong>{t?.tipoNomina || "sin tipo"}</strong> — {fmtMoney(l.netoAPagar)}</span>
-                  <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>
+                  {puedeAbrirQuincena && <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>}
                 </div>
               );
             })}
@@ -11709,7 +11724,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmBorrarHuerfano(null)}>Cancelar</Btn>
-            <Btn variant="danger" onClick={async () => { await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
+            <Btn variant="danger" onClick={async () => { if (!puedeAbrirQuincena) return; await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
           </div>
         </Modal>
       )}
@@ -11753,9 +11768,15 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
             filas={resultadosFiltrados}
           />
           <div style={{ marginTop: 16 }}>
-            <Btn onClick={confirmarYGuardar} disabled={guardando}>
-              {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
-            </Btn>
+            {puedeAbrirQuincena ? (
+              <Btn onClick={confirmarYGuardar} disabled={guardando}>
+                {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
+              </Btn>
+            ) : (
+              <div style={{ display: "inline-block", padding: "8px 12px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600 }}>
+                🔒 Solo quien tiene el permiso de abrir y cerrar quincenas puede confirmar y guardar la liquidación.
+              </div>
+            )}
             {guardadoOk && <span style={{ marginLeft: 10, fontSize: 12, color: C.green, fontWeight: 700 }}>✅ Liquidación guardada.</span>}
           </div>
         </>
@@ -12089,6 +12110,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   }
 
   async function confirmarYGuardar() {
+    if (!puedeAbrirQuincena) return;
     if (!resultadosFinal) return;
     setGuardando(true);
     try {
@@ -12258,7 +12280,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
               return (
                 <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 6, padding: "6px 10px", flexWrap: "wrap" }}>
                   <span>{l.nombre || t?.nombre || "(trabajador)"} — ahora es <strong>{t?.tipoNomina || "sin tipo"}</strong> — {fmtMoney(l.netoAPagar)}</span>
-                  <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>
+                  {puedeAbrirQuincena && <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>}
                 </div>
               );
             })}
@@ -12273,7 +12295,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmBorrarHuerfano(null)}>Cancelar</Btn>
-            <Btn variant="danger" onClick={async () => { await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
+            <Btn variant="danger" onClick={async () => { if (!puedeAbrirQuincena) return; await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
           </div>
         </Modal>
       )}
@@ -12355,9 +12377,15 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
             filas={resultadosFinalFiltrados}
           />
           <div style={{ marginTop: 16 }}>
-            <Btn onClick={confirmarYGuardar} disabled={guardando}>
-              {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
-            </Btn>
+            {puedeAbrirQuincena ? (
+              <Btn onClick={confirmarYGuardar} disabled={guardando}>
+                {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
+              </Btn>
+            ) : (
+              <div style={{ display: "inline-block", padding: "8px 12px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600 }}>
+                🔒 Solo quien tiene el permiso de abrir y cerrar quincenas puede confirmar y guardar la liquidación.
+              </div>
+            )}
             {guardadoOk && <span style={{ marginLeft: 10, fontSize: 12, color: C.green, fontWeight: 700 }}>✅ Liquidación guardada — el acumulado de cesantías de cada uno ya quedó actualizado.</span>}
             {guardadoOk && dropboxMsg && <span style={{ marginLeft: 10, fontSize: 12, color: dropboxMsg.ok ? C.green : C.red, fontWeight: 700 }}>{dropboxMsg.ok ? "☁️ " : "⚠️ "}{dropboxMsg.mensaje}</span>}
           </div>
