@@ -18313,6 +18313,8 @@ function DiagnosticoDuplicadosView({ diasTrabajados, faltas, anomalias, retardos
   );
 }
 // (2026-11-24, a pedido de Fredy) Menú de quien solo tiene el acceso por persona «Liquidaciones (Nómina)».
+// Pantallas del grupo «Administrativo» del menu de Nomina: solo administrador.
+const SUBVISTAS_SOLO_ADMIN = new Set(["costos_teorico", "costo_referencia", "tns", "novedades_tns", "comparar_tns", "precios", "grupos_trabajo", "areas_nomina", "zonas_nomina", "areas_tns", "tipos_contrato", "conceptos_deduccion", "motivos_ausencia", "turnos", "trabajadores", "diagnostico_duplicados"]);
 const ITEMS_LIQUIDACIONES_SOLO = [
   { id: "liquidacion_retiro", icon: "📄", label: "Liquidación de Trabajador" },
   { id: "incapacidades_cobrar", icon: "🏥", label: "Incapacidades por cobrar" },
@@ -18332,7 +18334,9 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   // Un líder que solo tiene los accesos de líder (soloLiderArea) NO lo recibe: seguiría con el menú completo si se ignorara esa condición.
   const verTodasAreas = !!todasAreas && !soloLiderArea;
   const areaLider = !currentUser?.isAdmin && currentUser?.areaNomina && !verTodasAreas && !soloLiquidaciones ? currentUser.areaNomina : null;
-  const [subView, setSubView] = useState(() => (areaLider ? (soloLiderArea && !liderProduccion ? (liderAsistencia ? "tabulador_asistencia" : "resumen") : "produccion") : soloNovedades ? "ausencias" : soloLiquidaciones ? "liquidacion_retiro" : "dashboard"));
+  const [subViewElegido, setSubView] = useState(() => (areaLider ? (soloLiderArea && !liderProduccion ? (liderAsistencia ? "tabulador_asistencia" : "resumen") : "produccion") : soloNovedades ? "ausencias" : soloLiquidaciones ? "liquidacion_retiro" : "dashboard"));
+  // (2026-12-03, a pedido de Fredy) Todo el grupo «Administrativo» del menu es solo para el administrador: ademas de ocultarlo del menu, si alguien sin permiso llega a una de sus pantallas (enlace, otro boton) se le muestra «Inicio».
+  const subView = !currentUser?.isAdmin && SUBVISTAS_SOLO_ADMIN.has(subViewElegido) ? "dashboard" : subViewElegido;
   // Qué grupos del menú están desplegados — si un grupo todavía no se ha
   // tocado (no está en este objeto), se abre solo si contiene el subView
   // activo; una vez el usuario le da clic, queda como él lo dejó.
@@ -18686,7 +18690,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
             { id: "produccion", icon: "🧵", label: "Registrar Producción" },
             { id: "horas", icon: "🕐", label: "Registrar Horas" },
           ] },
-        { group: "Administrativo", icon: "🗂️", items: [
+        ...(isAdmin ? [{ group: "Administrativo", icon: "🗂️", items: [
             { id: "costos_teorico", icon: "📐", label: "Costos Teóricos" },
             { id: "costo_referencia", icon: "💲", label: "Costo x Referencia" },
             { id: "tns", icon: "🔌", label: "Conexión TNS" },
@@ -18703,7 +18707,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
             { id: "turnos", icon: "⏱️", label: "Turnos" },
             { id: "trabajadores", icon: "👷", label: "Trabajadores" },
             ...(isAdmin || puedeVerDuplicadosHuellero ? [{ id: "diagnostico_duplicados", icon: "🧹", label: "Diagnóstico de Duplicados (Huellero)" }] : []),
-          ] },
+          ] }] : []),
         { group: "Personal", icon: "🪪", items: [
             { id: "ingreso_personal", icon: "🪪", label: "Ingreso de Personal" },
             { id: "cumpleanos", icon: "🎂", label: "Cumpleaños" },
