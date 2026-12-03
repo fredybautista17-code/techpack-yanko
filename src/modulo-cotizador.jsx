@@ -805,19 +805,19 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
     const extra = cambia
       ? ` · cambio de precio autorizado con el código ${codigoTxt}: ${fmtCOP(previo.valor)} → ${fmtCOP(valor)}${aut.acordadoCon ? `, acordado con ${aut.acordadoCon}` : ""}${aut.motivo ? `. Motivo: ${aut.motivo}` : ""}`
       : corrigio ? ` (lo propuesto era ${fmtCOP(propuesto)} y se aprobó ${fmtCOP(valor)})` : "";
-    conEvento(n, (destino ? `aprobó la V${vv.numero} y aplicó ${fmtCOP(valorRef)} (sin IVA; ${fmtCOP(valor)} con IVA) a ${destino.label}` : `aprobó la V${vv.numero} (${fmtCOP(valor)}, sin destino para aplicar)`) + extra);
+    conEvento(n, (destino ? (ivaCot === 0 ? `aprobó la V${vv.numero} (venta sin IVA) y aplicó ${fmtCOP(valorRef)} a ${destino.label}` : `aprobó la V${vv.numero} y aplicó ${fmtCOP(valorRef)} (sin IVA; ${fmtCOP(valor)} con IVA) a ${destino.label}`) : `aprobó la V${vv.numero} (${fmtCOP(valor)}, sin destino para aplicar)`) + extra);
     await onGuardar(n);
     if (destino) await onAplicar(destino, valorRef);
     setCot(n);
     setSucio(false);
     setVincular(false);
     setModalCodigo(null);
-    notify?.(destino ? `${fmtCOP(valor)} (con IVA) aprobado; ${fmtCOP(valorRef)} (sin IVA) aplicado a ${destino.label}` : `V${vv.numero} aprobada`);
+    notify?.(destino ? (ivaCot === 0 ? `${fmtCOP(valor)} (venta sin IVA) aprobado y aplicado a ${destino.label}` : `${fmtCOP(valor)} (con IVA) aprobado; ${fmtCOP(valorRef)} (sin IVA) aplicado a ${destino.label}`) : `V${vv.numero} aprobada`);
     await enviarDropbox(n); // la cotización aprobada queda guardada en Dropbox
   }
   function pedirAprobar(destino) {
     if (cambiaPrecioVendido(cot, calc.precioAplicar)) { setVincular(false); setModalCodigo({ destino }); return; } // pide el código de autorización
-    const txt = destino ? `¿Aprobar la V${ver.numero} (${fmtCOP(calc.precioAplicar)} con IVA) y aplicar ${fmtCOP(precioSinIva(calc.precioAplicar, ivaDeCostos(ver.v)))} (sin IVA) a ${destino.label}?` : `¿Aprobar la V${ver.numero} sin aplicar el precio a ningún prototipo?`;
+    const txt = destino ? (ivaDeCostos(ver.v) === 0 ? `¿Aprobar la V${ver.numero} (${fmtCOP(calc.precioAplicar)}, venta sin IVA) y aplicarla a ${destino.label}?` : `¿Aprobar la V${ver.numero} (${fmtCOP(calc.precioAplicar)} con IVA) y aplicar ${fmtCOP(precioSinIva(calc.precioAplicar, ivaDeCostos(ver.v)))} (sin IVA) a ${destino.label}?`) : `¿Aprobar la V${ver.numero} sin aplicar el precio a ningún prototipo?`;
     const aviso = !(calc.telasTotal > 0) ? "\n\nOjo: esta versión no tiene costo de telas cargado." : "";
     if (window.confirm(txt + aviso)) aprobarYAplicar(destino);
   }
@@ -953,6 +953,9 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
   );
   const tasasEdit = Object.keys(ETIQUETAS_TASAS);
   const vinculoActual = cot.vinculo ? { ...cot.vinculo, label: etiquetaVinculo(cot.vinculo, protos, capsulas) } : null;
+  // (2026-12-02, a pedido de Fredy) ¿Esta venta lleva IVA? Lo decide una casilla de la versión (no el cliente). Sin IVA, el precio que se cobra es el mismo que va a la referencia.
+  const llevaIva = ver.v.llevaIva !== false;
+  const ivaVendida = ivaDeCostos(versionVendidaDe(cot)?.v); // IVA de la versión que tiene el precio vendido
   // Foto del prototipo / referencia vinculada: va en el Excel, como en la hoja original.
   function imagenVinculada(c = cot) {
     const vi = c.vinculo;
@@ -998,14 +1001,27 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
             {vinculoActual ? `${vinculoActual.kind === "proto" ? "⬡" : "⬢"} ${vinculoActual.label}` : "Elegir… (para aplicar el precio)"}
           </button>
         </Campo>
+        <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", borderTop: `1px dashed ${C.border}`, paddingTop: 12 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: puedeEditar && !bloqueada && !enReal ? "pointer" : "default" }}>
+            <input type="checkbox" checked={llevaIva} disabled={!puedeEditar || bloqueada || enReal}
+              onChange={(e) => setV((v) => { if (e.target.checked) delete v.llevaIva; else v.llevaIva = false; })}
+              style={{ width: 20, height: 20, accentColor: C.green }} />
+            <span style={{ fontWeight: 800, fontSize: 14 }}>Esta venta lleva IVA</span>
+          </label>
+          <span style={{ fontSize: 12.5, color: C.slate }}>
+            {llevaIva ? `Se factura con IVA del ${fmtPct(ver.v.tasas.iva)}. A la referencia y al pedido va el precio sin IVA.` : "Se factura sin IVA (0 %). El precio que se cobra es el mismo que va a la referencia y al pedido."}
+            {bloqueada && !enReal ? " Para cambiarlo crea una versión nueva: el precio vendido está bloqueado." : ""}
+          </span>
+        </div>
       </div>
 
       {vendido && (
         <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", background: C.greenBg, border: "1.5px solid #B9E3CF", borderRadius: 14, padding: "12px 16px", marginBottom: 14 }}>
           <span style={{ fontSize: 24 }}>🔒</span>
           <div style={{ flex: 1, minWidth: 240 }}>
-            <div style={{ fontSize: 11, color: C.slate, fontWeight: 700, letterSpacing: 0.4 }}>PRECIO VENDIDO (CON IVA) · BLOQUEADO</div>
+            <div style={{ fontSize: 11, color: C.slate, fontWeight: 700, letterSpacing: 0.4 }}>{ivaVendida === 0 ? "PRECIO VENDIDO (SIN IVA) · BLOQUEADO" : "PRECIO VENDIDO (CON IVA) · BLOQUEADO"}</div>
             <div style={{ fontSize: 26, fontWeight: 800, color: C.green, letterSpacing: -0.5 }}>{fmtCOP(vendido.valor)}</div>
+            <div style={{ fontSize: 12.5, color: C.slate }}>{ivaVendida === 0 ? <>Esta venta no lleva IVA · <b style={{ color: C.ink }}>{fmtCOP(vendido.valor)}</b> va a la referencia y al pedido</> : <>Sin IVA <b style={{ color: C.ink }}>{fmtCOP(precioSinIva(vendido.valor, ivaVendida))}</b> · es el que va a la referencia y al pedido</>}</div>
             <div style={{ fontSize: 12, color: C.slate }}>V{vendido.version}{vendido.por ? ` · aprobado por ${vendido.por}` : ""}{vendido.fecha ? ` el ${fmtFecha(String(vendido.fecha).slice(0, 10))}` : ""}{vendido.heredado ? " · tomado del último precio aplicado" : ""}{vendido.anterior ? ` · antes ${fmtCOP(vendido.anterior)}` : ""}</div>
             {vendido.acordadoCon && <div style={{ fontSize: 12, color: C.slate }}>Cambio acordado con {vendido.acordadoCon}{vendido.motivo ? ` · ${vendido.motivo}` : ""}</div>}
           </div>
@@ -1332,7 +1348,8 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
             <div style={{ fontSize: 11, letterSpacing: 0.6, opacity: 0.7, fontWeight: 700 }}>PRECIO DE VENTA · V{ver.numero}</div>
             {/* (2026-11-11, a pedido de Fredy) Arriba va el precio CON IVA (el mismo que envía «Aprobar y aplicar»); el de sin IVA queda pequeño. La barra, el margen y la utilidad siguen calculados sin IVA. */}
             <div style={{ fontSize: 42, fontWeight: 800, letterSpacing: -1.5, marginTop: 6 }}>{fmtCOP(calc.escMargen.precioConIva)}</div>
-            <div style={{ fontSize: 12, opacity: 0.75 }}>con IVA {fmtPct(ver.v.tasas.iva)} · sin IVA <b>{fmtCOP(calc.escMargen.precioSinIva)}</b></div>
+            <div style={{ fontSize: 12, opacity: 0.75 }}>{llevaIva ? <>con IVA {fmtPct(ver.v.tasas.iva)} · sin IVA <b>{fmtCOP(calc.escMargen.precioSinIva)}</b></> : "sin IVA (0 %) · no se suma IVA"}</div>
+            <div style={{ fontSize: 12.5, marginTop: 8, paddingTop: 8, borderTop: "1px solid rgba(255,255,255,.18)" }}>A la referencia / pedido: <b>{fmtCOP(precioSinIva(calc.precioAplicar, ivaDeCostos(ver.v)))}</b> <span style={{ opacity: 0.7 }}>(sin IVA)</span></div>
             {(() => {
               const total = calc.escMargen.precioSinIva;
               if (!(total > 0)) return null;

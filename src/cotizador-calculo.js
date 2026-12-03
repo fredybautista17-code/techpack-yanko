@@ -142,6 +142,8 @@ export function tasasYFijosEfectivos(v) {
   const rawF = { ...FIJOS_BASE, ...(v.fijos || {}) };
   const fijos = {};
   Object.keys(FIJOS_BASE).forEach((k) => { fijos[k] = num(rawF[k]); });
+  // (2026-12-02, a pedido de Fredy) Casilla «Esta venta lleva IVA»: desmarcada (v.llevaIva === false) el IVA de esa versión es 0 %; el porcentaje guardado en `tasas.iva` no se toca.
+  if (v.llevaIva === false) tasas.iva = 0;
   if (v.sinAdmin) {
     CLAVES_NO_SUMAR_ADMIN.forEach((k) => { tasas[k] = 0; });
     Object.keys(fijos).forEach((k) => { fijos[k] = 0; });

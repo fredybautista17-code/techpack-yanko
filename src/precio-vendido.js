@@ -116,7 +116,7 @@ export const autorizacionesVigentes = (c) => (c?.autorizacionesPrecio || []).fil
 export const IVA_POR_DEFECTO = 0.19;
 const tasaIva = (iva) => { const t = Number(iva); return iva !== null && iva !== undefined && iva !== "" && Number.isFinite(t) && t >= 0 ? t : IVA_POR_DEFECTO; };
 // Tasa de IVA de los costos de una versión (`version.v`); 19 % si no está.
-export const ivaDeCostos = (v) => tasaIva(v?.tasas?.iva);
+export const ivaDeCostos = (v) => (v?.llevaIva === false ? 0 : tasaIva(v?.tasas?.iva)); // (2026-12-02) casilla «Esta venta lleva IVA» desmarcada = 0 %
 // Precio sin IVA a partir del precio con IVA, redondeado al peso.
 export const precioSinIva = (conIva, iva = IVA_POR_DEFECTO) => Math.round((Number(conIva) || 0) / (1 + tasaIva(iva)));
 

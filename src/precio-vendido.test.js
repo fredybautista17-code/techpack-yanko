@@ -1,3 +1,4 @@
+import { calcularCotizacion } from "./cotizador-calculo";
 import { precioSinIva, ivaDeCostos, revisarPrecioFacturado, planCorregirPreciosAplicados, IVA_POR_DEFECTO } from "./precio-vendido";
 
 describe("precio sin IVA", () => {
@@ -76,3 +77,25 @@ describe("planCorregirPreciosAplicados", () => {
     expect(f).toHaveLength(0);
   });
 });
+
+describe("casilla «Esta venta lleva IVA» (v.llevaIva)", () => {
+  test("desmarcada, el IVA de la versión es 0 % aunque la tasa guardada sea 19 %", () => {
+    expect(ivaDeCostos({ tasas: { iva: 0.19 } })).toBe(0.19);
+    expect(ivaDeCostos({ tasas: { iva: 0.19 }, llevaIva: true })).toBe(0.19);
+    expect(ivaDeCostos({ tasas: { iva: 0.19 }, llevaIva: false })).toBe(0);
+  });
+  test("el precio de venta sin IVA es el mismo y con la casilla desmarcada no se suma IVA", () => {
+    const base = { telas: [{ material: "T", precioKg: 3198, rendimiento: 1, ancho: 1.53, consumo: 0.85 }], insumos: [], procesos: [{ nombre: "SUBLIMACION", valor: 3350, imp: true }], margen: 0.05, precioClienteIva: "", utilidadFija: 1000 };
+    const con = calcularCotizacion({ ...base });
+    const sin = calcularCotizacion({ ...base, llevaIva: false });
+    expect(con.escMargen.precioConIva / con.escMargen.precioSinIva).toBeCloseTo(1.19, 5);
+    expect(sin.escMargen.precioSinIva).toBeCloseTo(con.escMargen.precioSinIva, 5);
+    expect(sin.escMargen.precioConIva).toBeCloseTo(sin.escMargen.precioSinIva, 5);
+    expect(sin.precioAplicar).toBeLessThan(con.precioAplicar);
+  });
+  test("con la casilla desmarcada el precio aplicado a la referencia es el mismo que se cobra", () => {
+    const v = { llevaIva: false, tasas: { iva: 0.19 } };
+    expect(precioSinIva(12000, ivaDeCostos(v))).toBe(12000);
+  });
+});
+
