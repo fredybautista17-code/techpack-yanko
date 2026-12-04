@@ -11138,6 +11138,127 @@ exports.nominaPermisoCodigoUsar = onCallAuth(
   }
 );
 
+// ─── CÓDIGOS DE AUTORIZACIÓN GENERALES (Nómina) ─────────────────────────
+// (2026-12-04, a pedido de Fredy) Mismo sistema de códigos de un solo uso,
+// ahora para cuatro acciones delicadas: enviar a vacaciones, retirar a un
+// trabajador, reactivarlo y abrir una quincena ya cerrada. El código va atado
+// a la acción y a UN trabajador (o a UNA quincena). El administrador no
+// necesita código: abre directo, pero queda registrado ("directo": true).
+// Todo vive en la misma colección protegida "nomina_codigos_permiso".
+const ACCIONES_AUTORIZACION = {
+  vacaciones: "Enviar a vacaciones",
+  retiro: "Retirar trabajador",
+  reactivar: "Reactivar trabajador",
+  abrir_quincena: "Abrir quincena cerrada",
+};
+function claveAutorizacion(d) {
+  const accion = String(d?.accion || "");
+  if (accion === "abrir_quincena") {
+    const per = String(d?.periodoId || "").trim();
+    const tipo = String(d?.tipo || "").trim();
+    return per ? `q:${tipo}|${per}` : "";
+  }
+  return claveTrabajadorCodigo(d);
+}
+function etiquetaAutorizacion(d) {
+  if (String(d?.accion || "") === "abrir_quincena") return `${String(d?.periodoId || "")} · ${String(d?.nombre || d?.tipo || "").trim()}`.trim();
+  return String(d?.nombre || d?.nombreLibre || "").trim();
+}
+exports.nominaAutorizacionGenerar = onCallAuth(
+  { timeoutSeconds: 30, memory: "256MiB" },
+  async (request) => {
+    const userDoc = await verificarLlamadorPuedeAutorizarPermisos(request);
+    const d = request.data || {};
+    const accion = String(d.accion || "");
+    if (!ACCIONES_AUTORIZACION[accion]) throw new HttpsError("invalid-argument", "Acción no válida.");
+    const clave = claveAutorizacion(d);
+    if (!clave) throw new HttpsError("invalid-argument", accion === "abrir_quincena" ? "Falta la quincena." : "Falta el trabajador.");
+    const crypto = require("crypto");
+    const ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    for (let intento = 0; intento < 8; intento++) {
+      let cuerpo = "";
+      const bytes = crypto.randomBytes(6);
+      for (let i = 0; i < 6; i++) cuerpo += ALFABETO[bytes[i] % ALFABETO.length];
+      const codigo = `AU-${cuerpo}`;
+      const ref = db.collection(CODIGOS_PERMISO_COL).doc(codigo);
+      try {
+        await ref.create({
+          codigo,
+          accion,
+          clave,
+          trabajadorId: accion === "abrir_quincena" ? "" : String(d.trabajadorId || ""),
+          nombreLibre: accion === "abrir_quincena" || d.trabajadorId ? "" : String(d.nombreLibre || d.nombre || "").trim(),
+          nombre: etiquetaAutorizacion(d),
+          periodoId: accion === "abrir_quincena" ? String(d.periodoId || "") : "",
+          tipo: accion === "abrir_quincena" ? String(d.tipo || "") : "",
+          mes: "",
+          estado: "pendiente",
+          creadoPor: nombreDeUsuarioDoc(userDoc),
+          creadoEn: new Date().toISOString(),
+        });
+        return { ok: true, codigo, accion };
+      } catch (err) {
+        if (err && (err.code === 6 || /already exists/i.test(String(err.message)))) continue;
+        throw err;
+      }
+    }
+    throw new HttpsError("internal", "No se pudo generar el código, intenta de nuevo.");
+  }
+);
+// Lo llama quien hace la acción. Administrador: sin código, queda registrado.
+// Los demás: el código se valida y se consume en una transacción (un solo uso).
+exports.nominaAutorizacionUsar = onCallAuth(
+  { timeoutSeconds: 30, memory: "256MiB" },
+  async (request) => {
+    const d = request.data || {};
+    const accion = String(d.accion || "");
+    if (!ACCIONES_AUTORIZACION[accion]) throw new HttpsError("invalid-argument", "Acción no válida.");
+    const clave = claveAutorizacion(d);
+    if (!clave) throw new HttpsError("invalid-argument", "Faltan datos para autorizar.");
+    const snapU = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+    if (snapU.empty) throw new HttpsError("permission-denied", "No tienes permiso para hacer esto.");
+    const userDoc = snapU.docs[0];
+    const quien = nombreDeUsuarioDoc(userDoc);
+    const ahora = new Date().toISOString();
+    const codigo = String(d.codigo || "").trim().toUpperCase();
+    if (userDoc.data().isAdmin && !codigo) {
+      const id = `AD-${Date.now().toString(36).toUpperCase()}${require("crypto").randomBytes(2).toString("hex").toUpperCase()}`;
+      await db.collection(CODIGOS_PERMISO_COL).doc(id).create({
+        codigo: id,
+        accion,
+        clave,
+        trabajadorId: accion === "abrir_quincena" ? "" : String(d.trabajadorId || ""),
+        nombreLibre: accion === "abrir_quincena" || d.trabajadorId ? "" : String(d.nombreLibre || d.nombre || "").trim(),
+        nombre: etiquetaAutorizacion(d),
+        periodoId: accion === "abrir_quincena" ? String(d.periodoId || "") : "",
+        tipo: accion === "abrir_quincena" ? String(d.tipo || "") : "",
+        mes: "",
+        estado: "usado",
+        directo: true,
+        creadoPor: quien,
+        creadoEn: ahora,
+        usadoPor: quien,
+        usadoEn: ahora,
+      });
+      return { ok: true, codigo: id, autorizadoPor: quien, directo: true };
+    }
+    if (!codigo) throw new HttpsError("invalid-argument", "Escribe el código de autorización.");
+    const ref = db.collection(CODIGOS_PERMISO_COL).doc(codigo);
+    const info = await db.runTransaction(async (tx) => {
+      const s = await tx.get(ref);
+      if (!s.exists) throw new HttpsError("not-found", "El código no es válido.");
+      const c = s.data();
+      if (c.estado === "usado") throw new HttpsError("failed-precondition", "Ese código ya fue usado.");
+      if (c.estado === "anulado") throw new HttpsError("failed-precondition", "Ese código fue anulado.");
+      if (c.accion !== accion) throw new HttpsError("permission-denied", `Ese código es para otra acción (${ACCIONES_AUTORIZACION[c.accion] || "permiso"}).`);
+      if (c.clave !== clave) throw new HttpsError("permission-denied", accion === "abrir_quincena" ? "Ese código es de otra quincena." : "Ese código es de otro trabajador.");
+      tx.update(ref, { estado: "usado", usadoPor: quien, usadoEn: ahora });
+      return { autorizadoPor: c.creadoPor || "" };
+    });
+    return { ok: true, codigo, autorizadoPor: info.autorizadoPor };
+  }
+);
+
 exports.adminCrearUsuario = onCallAuth(
   { timeoutSeconds: 60, memory: "256MiB" },
   async (request) => {

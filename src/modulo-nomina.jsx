@@ -2339,6 +2339,15 @@ function TrabajadoresView({ trabajadores, isAdmin, onSave, onDelete, areasNomina
   const [modal, setModal] = useState(null); // null | "nuevo" | trabajador
   const [confirmDel, setConfirmDel] = useState(null);
   const [reactivar, setReactivar] = useState(null); // null | trabajador a reactivar
+  // (2026-12-04, a pedido de Fredy) Retirar o reactivar a un trabajador pide código de gerencia (el administrador entra directo).
+  const [autPend, setAutPend] = useState(null); // { accion, trabajador, nuevo }
+  function guardarConAutorizacion(nuevo, anterior) {
+    const estabaRetirado = !!anterior && (anterior.activo === false || !!anterior.fechaRetiro);
+    const quedaRetirado = nuevo.activo === false || !!nuevo.fechaRetiro;
+    const accion = !anterior ? null : (!estabaRetirado && quedaRetirado ? "retiro" : (estabaRetirado && !quedaRetirado ? "reactivar" : null));
+    if (!accion) { onSave(nuevo); return; }
+    setAutPend({ accion, trabajador: anterior, nuevo });
+  }
   const [busqueda, setBusqueda] = useState("");
   const [mostrarMasOpciones, setMostrarMasOpciones] = useState(false);
   const [autoResultado, setAutoResultado] = useState(null);
@@ -2678,8 +2687,18 @@ function TrabajadoresView({ trabajadores, isAdmin, onSave, onDelete, areasNomina
           tiposContrato={tiposContrato}
           turnos={turnos}
           gruposTrabajo={gruposTrabajo}
-          onSave={(data) => onSave(modal === "nuevo" ? { id: uid(), ...data } : { id: modal.id, ...data })}
+          onSave={(data) => guardarConAutorizacion(modal === "nuevo" ? { id: uid(), ...data } : { id: modal.id, ...data }, modal === "nuevo" ? null : modal)}
           onClose={() => setModal(null)}
+        />
+      )}
+      {autPend && (
+        <AutorizacionModal
+          accion={autPend.accion}
+          trabajadorId={autPend.trabajador.id}
+          nombre={autPend.trabajador.nombre}
+          detalle={autPend.accion === "retiro" ? (autPend.nuevo.fechaRetiro ? `Fecha de retiro: ${fmtFechaISO(autPend.nuevo.fechaRetiro)}` : "Se marcará como inactivo") : `Vuelve a trabajar desde ${fmtFechaISO(autPend.nuevo.fechaIngreso)}`}
+          onOk={async () => { await onSave(autPend.nuevo); }}
+          onClose={() => setAutPend(null)}
         />
       )}
       {confirmDel && (
@@ -2694,7 +2713,7 @@ function TrabajadoresView({ trabajadores, isAdmin, onSave, onDelete, areasNomina
       {reactivar && (
         <ReactivarTrabajadorModal
           trabajador={reactivar}
-          onSave={(fechaIngreso) => { onSave({ ...reactivar, fechaIngreso, fechaRetiro: "", activo: true }); setReactivar(null); }}
+          onSave={(fechaIngreso) => { guardarConAutorizacion({ ...reactivar, fechaIngreso, fechaRetiro: "", activo: true }, reactivar); setReactivar(null); }}
           onClose={() => setReactivar(null)}
         />
       )}
@@ -4945,9 +4964,18 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
   function cambiarDiaCompleto(marcado) {
     setForm((f) => ({ ...f, diaCompleto: marcado, horaInicio: "", horaFin: "" }));
   }
-  async function guardar() {
+  // (2026-12-04, a pedido de Fredy) Enviar a vacaciones pide código de gerencia (el administrador entra directo y queda registrado).
+  const [autVac, setAutVac] = useState(false);
+  function guardar() {
+    if (faltantes.length || ordenHorasMal) return;
+    const requiereAut = form.motivo === "Vacaciones" && !comoDiaCompleto && (!ausencia || ausencia.motivo !== "Vacaciones") && !!(form.trabajadorId || form.nombreLibre.trim());
+    if (requiereAut) { setAutVac(true); return; }
+    guardarFinal(null);
+  }
+  async function guardarFinal(aut) {
     if (faltantes.length || ordenHorasMal) return;
     onSave({
+      ...(aut ? { codigoAutorizacion: aut.codigo, autorizadoPor: aut.autorizadoPor } : {}),
       trabajadorId: form.trabajadorId || null,
       nombreLibre: form.trabajadorId ? "" : form.nombreLibre.trim(),
       nombre: form.trabajadorId ? trabajadorSeleccionado?.nombre : form.nombreLibre.trim(),
@@ -4966,6 +4994,7 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
     onClose();
   }
   return (
+    <>
     <Modal title={ausencia ? "Editar Ausencia" : "Nueva Ausencia"} onClose={onClose} width={460}>
       <Field label={exigirHorasPermiso ? "Trabajador (de la lista de Atlas) *" : "Trabajador (de la lista de Atlas)"}>
         {exigirHorasPermiso ? (
@@ -5096,13 +5125,87 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
         <Btn onClick={guardar} disabled={faltantes.length > 0 || ordenHorasMal}>Guardar</Btn>
       </div>
     </Modal>
+    {autVac && (
+      <AutorizacionModal
+        accion="vacaciones"
+        trabajadorId={form.trabajadorId || ""}
+        nombreLibre={form.trabajadorId ? "" : form.nombreLibre.trim()}
+        nombre={form.trabajadorId ? trabajadorSeleccionado?.nombre : form.nombreLibre.trim()}
+        detalle={`Vacaciones del ${fmtFechaISO(form.fechaInicio)} al ${fmtFechaISO(form.fechaFin || form.fechaInicio)}`}
+        onOk={(aut) => guardarFinal(aut)}
+        onClose={() => setAutVac(false)}
+      />
+    )}
+    </>
   );
 }
 // ─── CÓDIGOS DE PERMISO (gerencia) ───────────────────────────────────────
 // (2026-10-28, a pedido de Fredy) Gerencia genera aquí el código de un solo
 // uso para autorizar un permiso por encima del tope mensual. Los códigos
 // los guarda/valida el servidor (nominaPermiso* en functions/index.js).
+// ─── AUTORIZACIONES CON CÓDIGO (2026-12-04, a pedido de Fredy) ───
+// Cuatro acciones delicadas piden un código de UN SOLO USO que genera gerencia (pantalla «Códigos de autorización»):
+// enviar a vacaciones, retirar, reactivar y abrir una quincena cerrada. El administrador entra directo, sin código, pero
+// queda registrado. El servidor valida y consume el código (nominaAutorizacionUsar).
+const AutorizacionCtx = createContext({ esAdmin: false });
+const ACCIONES_AUTORIZACION = {
+  permiso: "Permiso extra",
+  vacaciones: "Enviar a vacaciones",
+  retiro: "Retirar trabajador",
+  reactivar: "Reactivar trabajador",
+  abrir_quincena: "Abrir quincena cerrada",
+};
+function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoId, tipo, detalle, onOk, onClose }) {
+  const { esAdmin } = useContext(AutorizacionCtx);
+  const [codigo, setCodigo] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState("");
+  const corrio = useRef(false);
+  async function confirmar() {
+    if (enviando) return;
+    setEnviando(true);
+    setError("");
+    try {
+      const resp = await httpsCallable(functionsClient, "nominaAutorizacionUsar")({ accion, trabajadorId: trabajadorId || "", nombreLibre: nombreLibre || "", nombre: nombre || "", periodoId: periodoId || "", tipo: tipo || "", codigo: esAdmin ? "" : codigo.trim() });
+      await onOk({ codigo: resp.data?.codigo || "", autorizadoPor: resp.data?.autorizadoPor || "", directo: !!resp.data?.directo });
+      onClose();
+    } catch (err) {
+      setError(err?.message || String(err));
+      setEnviando(false);
+    }
+  }
+  // Administrador: entra directo (queda registrado), sin pedir nada.
+  useEffect(() => {
+    if (!esAdmin || corrio.current) return;
+    corrio.current = true;
+    confirmar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <Modal title={`🔐 ${ACCIONES_AUTORIZACION[accion] || "Autorización"}`} onClose={enviando ? () => {} : onClose} width={440}>
+      <div style={{ fontSize: 14, color: C.ink, marginBottom: 12 }}>
+        {nombre ? <strong>{nombre}</strong> : null}{nombre && periodoId ? " · " : ""}{periodoId ? <strong>{periodoId}</strong> : null}
+        {detalle ? <div style={{ marginTop: 6, fontSize: 13, color: C.slate }}>{detalle}</div> : null}
+      </div>
+      {esAdmin ? (
+        <div style={{ fontSize: 13, color: C.slate, marginBottom: 12 }}>{enviando && !error ? "Registrando tu autorización…" : "Eres administrador: no necesitas código, pero queda registrado."}</div>
+      ) : (
+        <Field label="Código de autorización (lo da gerencia, sirve una sola vez)">
+          <FInput value={codigo} onChange={(v) => setCodigo(String(v).toUpperCase())} placeholder="AU-XXXXXX" />
+        </Field>
+      )}
+      {error && <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, background: C.redBg, borderRadius: 8, padding: "8px 12px", marginBottom: 12 }}>🚫 {error}</div>}
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <Btn variant="secondary" onClick={onClose} disabled={enviando && !error}>{error ? "Cerrar" : "Cancelar"}</Btn>
+        {!esAdmin && <Btn onClick={confirmar} disabled={!codigo.trim() || enviando}>{enviando ? "Validando…" : "Autorizar"}</Btn>}
+      </div>
+    </Modal>
+  );
+}
 function CodigosPermisoView({ trabajadores, ausencias, tope }) {
+  const [accion, setAccion] = useState("permiso");
+  const [tipoQ, setTipoQ] = useState("fiscal");
+  const [periodoQ, setPeriodoQ] = useState("");
   const [trabId, setTrabId] = useState("");
   const [mes, setMes] = useState(today().slice(0, 7));
   const [generando, setGenerando] = useState(false);
@@ -5128,14 +5231,30 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
   }
   useEffect(() => { cargar(); }, []);
   const trabajador = trabajadores.find((t) => t.id === trabId);
+  const esQuincena = accion === "abrir_quincena";
+  // Últimas 8 quincenas (la actual y las anteriores) para escoger a cuál sirve el código.
+  const opcionesQuincena = (() => {
+    const hoy = today();
+    let y = Number(hoy.slice(0, 4)), m = Number(hoy.slice(5, 7)), q = Number(hoy.slice(8, 10)) <= 15 ? 1 : 2;
+    const o = [];
+    for (let k = 0; k < 8; k++) {
+      const id = `${y}-${String(m).padStart(2, "0")}-Q${q}`;
+      o.push({ value: id, label: id });
+      if (q === 2) q = 1; else { q = 2; m -= 1; if (m === 0) { m = 12; y -= 1; } }
+    }
+    return o;
+  })();
   const usados = trabajador ? contarPermisosDelMes(ausencias, { trabajadorId: trabajador.id, nombreLibre: "", mes }) : 0;
   async function generar() {
-    if (!trabajador || !/^\d{4}-\d{2}$/.test(mes)) return;
+    if (esQuincena ? !periodoQ : (!trabajador || (accion === "permiso" && !/^\d{4}-\d{2}$/.test(mes)))) return;
     setGenerando(true);
     setError("");
     try {
-      const resp = await httpsCallable(functionsClient, "nominaPermisoCodigoGenerar")({ trabajadorId: trabajador.id, nombre: trabajador.nombre, mes });
-      setRecien({ codigo: resp.data.codigo, nombre: trabajador.nombre, mes });
+      const etiq = esQuincena ? `${periodoQ} · ${ETIQUETA_CLAVE_QUINCENA[tipoQ] || tipoQ}` : trabajador.nombre;
+      const resp = accion === "permiso"
+        ? await httpsCallable(functionsClient, "nominaPermisoCodigoGenerar")({ trabajadorId: trabajador.id, nombre: trabajador.nombre, mes })
+        : await httpsCallable(functionsClient, "nominaAutorizacionGenerar")(esQuincena ? { accion, periodoId: periodoQ, tipo: tipoQ, nombre: ETIQUETA_CLAVE_QUINCENA[tipoQ] || tipoQ } : { accion, trabajadorId: trabajador.id, nombre: trabajador.nombre });
+      setRecien({ codigo: resp.data.codigo, nombre: etiq, mes: accion === "permiso" ? mes : "", accion });
       setCopiado(false);
       cargar();
     } catch (err) {
@@ -5169,33 +5288,56 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
   return (
     <div style={{ maxWidth: 900 }}>
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 760 }}>
-        Cada trabajador puede tener {tope} permisos al mes sin autorización. Desde el siguiente, quien lo registra debe escribir un código que se genera acá. El código es de <strong>un solo uso</strong> y sirve solo para <strong>ese trabajador</strong> y <strong>ese mes</strong>.
+        Aquí gerencia genera los códigos de autorización. Sirven para: <strong>permisos extra</strong>, <strong>enviar a vacaciones</strong>, <strong>retirar</strong> o <strong>reactivar</strong> a un trabajador y <strong>abrir una quincena cerrada</strong>. Cada código es de <strong>un solo uso</strong> y solo sirve para esa acción y esa persona (o esa quincena). El administrador no necesita código: entra directo y queda en el registro de abajo.
+        <br />Permisos: cada trabajador puede tener {tope} permisos al mes sin autorización. Desde el siguiente, quien lo registra debe escribir un código que se genera acá. El código es de <strong>un solo uso</strong> y sirve solo para <strong>ese trabajador</strong> y <strong>ese mes</strong>.
       </div>
       <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, padding: 16, marginBottom: 16 }}>
         <div style={{ fontWeight: 800, color: C.ink, marginBottom: 10 }}>Generar un código</div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
-          <div style={{ flex: "1 1 260px" }}>
-            <Field label="Trabajador">
-              <FSel value={trabId} onChange={setTrabId} options={trabajadores.map((t) => ({ value: t.id, label: t.nombre }))} placeholder="Selecciona..." />
+          <div style={{ flex: "0 0 220px" }}>
+            <Field label="¿Qué autoriza?">
+              <FSel value={accion} onChange={(v) => { setAccion(v); setRecien(null); }} options={Object.entries(ACCIONES_AUTORIZACION).map(([value, label]) => ({ value, label }))} />
             </Field>
           </div>
-          <div style={{ flex: "0 0 160px" }}>
-            <Field label="Mes del permiso"><FInput type="month" value={mes} onChange={setMes} /></Field>
-          </div>
+          {esQuincena ? (
+            <>
+              <div style={{ flex: "0 0 200px" }}>
+                <Field label="Nómina">
+                  <FSel value={tipoQ} onChange={setTipoQ} options={Object.entries(ETIQUETA_CLAVE_QUINCENA).map(([value, label]) => ({ value, label }))} />
+                </Field>
+              </div>
+              <div style={{ flex: "0 0 180px" }}>
+                <Field label="Quincena">
+                  <FSel value={periodoQ} onChange={setPeriodoQ} options={opcionesQuincena} placeholder="Selecciona..." />
+                </Field>
+              </div>
+            </>
+          ) : (
+            <div style={{ flex: "1 1 260px" }}>
+              <Field label="Trabajador">
+                <FSel value={trabId} onChange={setTrabId} options={trabajadores.map((t) => ({ value: t.id, label: t.nombre }))} placeholder="Selecciona..." />
+              </Field>
+            </div>
+          )}
+          {accion === "permiso" && (
+            <div style={{ flex: "0 0 160px" }}>
+              <Field label="Mes del permiso"><FInput type="month" value={mes} onChange={setMes} /></Field>
+            </div>
+          )}
           <div style={{ marginBottom: 14 }}>
-            <Btn onClick={generar} disabled={!trabajador || generando}>{generando ? "Generando..." : "Generar código"}</Btn>
+            <Btn onClick={generar} disabled={(esQuincena ? !periodoQ : !trabajador) || generando}>{generando ? "Generando..." : "Generar código"}</Btn>
           </div>
         </div>
-        {trabajador && (
+        {accion === "permiso" && trabajador && (
           <div style={{ fontSize: 12, fontWeight: 700, color: usados >= tope ? C.amber : C.slate }}>
             {trabajador.nombre} lleva {usados} de {tope} permisos en {mes}.
           </div>
         )}
         {recien && (
           <div style={{ marginTop: 14, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 12, padding: 14 }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>Código para {recien.nombre} · {recien.mes}</div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{ACCIONES_AUTORIZACION[recien.accion] || "Autorización"} · {recien.nombre}{recien.mes ? ` · ${recien.mes}` : ""}</div>
             <div style={{ fontSize: 30, fontWeight: 900, letterSpacing: "0.08em", color: C.ink, margin: "6px 0" }}>{recien.codigo}</div>
-            <Btn small variant="secondary" onClick={() => copiar(`Código de autorización de permiso para ${recien.nombre} (${recien.mes}): ${recien.codigo}`)}>{copiado ? "✅ Copiado" : "Copiar mensaje"}</Btn>
+            <Btn small variant="secondary" onClick={() => copiar(`Código de autorización (${(ACCIONES_AUTORIZACION[recien.accion] || "permiso").toLowerCase()}) para ${recien.nombre}${recien.mes ? ` (${recien.mes})` : ""}: ${recien.codigo}. Sirve una sola vez.`)}>{copiado ? "✅ Copiado" : "Copiar mensaje"}</Btn>
           </div>
         )}
       </div>
@@ -5207,17 +5349,18 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
       </div>
       {error && <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, marginBottom: 12 }}>🚫 {error}</div>}
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-        <div style={{ fontWeight: 800, color: C.ink }}>Códigos generados</div>
+        <div style={{ fontWeight: 800, color: C.ink }}>Registro de códigos y autorizaciones</div>
         <Btn small variant="secondary" onClick={cargar}>{cargando ? "Cargando..." : "↻ Actualizar"}</Btn>
       </div>
       <Tabla
         vacio={cargando ? "Cargando..." : "Todavía no se ha generado ningún código."}
         columnas={[
           { key: "codigo", label: "Código", render: (c) => <span style={{ fontWeight: 800, letterSpacing: "0.05em" }}>{c.codigo}</span> },
-          { key: "nombre", label: "Trabajador" },
-          { key: "mes", label: "Mes" },
-          { key: "estado", label: "Estado", render: (c) => <span style={{ fontWeight: 700, color: colorEstado[c.estado] || C.slate }}>{c.estado}</span> },
-          { key: "creadoPor", label: "Lo generó", render: (c) => c.creadoPor || "—" },
+          { key: "accion", label: "Acción", render: (c) => ACCIONES_AUTORIZACION[c.accion || "permiso"] || c.accion },
+          { key: "nombre", label: "Trabajador / quincena" },
+          { key: "mes", label: "Mes", render: (c) => c.mes || "—" },
+          { key: "estado", label: "Estado", render: (c) => <span style={{ fontWeight: 700, color: c.directo ? C.slate : (colorEstado[c.estado] || C.slate) }}>{c.directo ? "directo (admin)" : c.estado}</span> },
+          { key: "creadoPor", label: "Lo generó", render: (c) => c.directo ? "—" : (c.creadoPor || "—") },
           { key: "uso", label: "Uso", render: (c) => c.estado === "usado" ? `${c.usadoPor || "—"} · ${fmtFechaISO((c.usadoEn || "").slice(0, 10))}` : "—" },
           { key: "acc", label: "", align: "right", render: (c) => c.estado === "pendiente" ? <span onClick={() => anular(c.codigo)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }}>Anular</span> : null },
         ]}
@@ -9340,10 +9483,56 @@ function calcularCesantiasDelAnio(trabajador, anio, ausencias, areasNomina = [],
 // verse como "ya confirmada" con los valores viejos (parecía que lo subido no entraba). Se guarda por vista en memoria
 // del navegador (se reinicia al recargar la página, a propósito: no queda nada abierto "para siempre").
 const _periodosAbiertosNomina = {};
+// (2026-12-04, a pedido de Fredy) Ahora la quincena abierta se GUARDA en Firestore (nomina_quincenas_abiertas/{clave}: quién la
+// abrió, cuándo y con qué autorización) y la ven todos. Solo se cierra con "Confirmar y guardar". Antes vivía en la memoria del
+// navegador: al recargar, la quincena parecía "ya confirmada" aunque los cobros ya se habían devuelto a "Pendiente de cobrar".
+// Si una vista se usa sin el proveedor (listo=false) queda el comportamiento viejo en memoria.
+const QuincenasAbiertasCtx = createContext({ listo: false, abiertas: {}, abrir: null, cerrar: null });
 function usePeriodoAbierto(clave) {
-  const [periodo, setPeriodo] = useState(_periodosAbiertosNomina[clave] || "");
-  const cambiar = (v) => { _periodosAbiertosNomina[clave] = v; setPeriodo(v); };
-  return [periodo, cambiar];
+  const ctx = useContext(QuincenasAbiertasCtx);
+  const [periodoLocal, setPeriodoLocal] = useState(_periodosAbiertosNomina[clave] || "");
+  if (!ctx.listo) {
+    return [periodoLocal, (v) => { _periodosAbiertosNomina[clave] = v; setPeriodoLocal(v); }];
+  }
+  const cambiar = (v, info) => { if (v) ctx.abrir(clave, v, info); else ctx.cerrar(clave); };
+  return [ctx.abiertas[clave]?.periodoId || "", cambiar];
+}
+const ETIQUETA_CLAVE_QUINCENA = { fiscal: "Fiscal", fiscal_destajo: "Fiscal Destajo", prestacion_servicio: "Prestación de servicios", destajo: "Destajo" };
+// Aviso dentro de cada nómina: hay OTRA quincena de este tipo abierta y sin reconfirmar -- sus cobros siguen en "Pendiente de cobrar".
+function AvisoQuincenaAbierta({ clave, periodoId }) {
+  const ctx = useContext(QuincenasAbiertasCtx);
+  const a = ctx.listo ? ctx.abiertas[clave] : null;
+  if (!a || a.periodoId === periodoId) return null;
+  return (
+    <div style={{ marginBottom: 14, padding: "10px 14px", background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 10, color: C.ink, fontSize: 13 }}>
+      ⚠ La quincena <strong>{a.periodoId}</strong> ({ETIQUETA_CLAVE_QUINCENA[clave] || clave}) sigue <strong>abierta</strong> (la abrió {a.abiertaPor || "—"}). Sus cobros están en "Pendiente de cobrar". Vuelve a ella y dale "Confirmar y guardar" ANTES de calcular {periodoId}; si no, los descuentos se pueden volver a sumar.
+    </div>
+  );
+}
+// Cinta fija arriba de Nómina: todas las quincenas abiertas, para todos.
+function BannerQuincenasAbiertas() {
+  const ctx = useContext(QuincenasAbiertasCtx);
+  const { esAdmin } = useContext(AutorizacionCtx);
+  const [confirmar, setConfirmar] = useState("");
+  const lista = ctx.listo ? Object.values(ctx.abiertas) : [];
+  if (!lista.length) return null;
+  return (
+    <div style={{ marginBottom: 16, padding: "10px 14px", background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 10, fontSize: 13, color: C.ink }}>
+      <div style={{ fontWeight: 800, marginBottom: 4 }}>🔓 Quincena{lista.length > 1 ? "s" : ""} abierta{lista.length > 1 ? "s" : ""} para editar</div>
+      {lista.map((a) => (
+        <div key={a.clave} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 2 }}>
+          <span><strong>{a.periodoId}</strong> · {ETIQUETA_CLAVE_QUINCENA[a.clave] || a.clave} · abierta por {a.abiertaPor || "—"}{a.abiertaEn ? ` el ${fmtFechaISO(String(a.abiertaEn).slice(0, 10))}` : ""}{a.autorizadoPor && !a.directo ? ` (autorizó ${a.autorizadoPor})` : ""}. Se cierra al darle "Confirmar y guardar".</span>
+          {esAdmin && (confirmar === a.clave ? (
+            <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <span style={{ fontSize: 12, color: C.red, fontWeight: 700 }}>Los cobros quedan en pendiente. ¿Seguro?</span>
+              <Btn small variant="danger" onClick={() => { ctx.cerrar(a.clave); setConfirmar(""); }}>Sí, quitar la marca</Btn>
+              <Btn small variant="secondary" onClick={() => setConfirmar("")}>No</Btn>
+            </span>
+          ) : <Btn small variant="secondary" onClick={() => setConfirmar(a.clave)}>Quitar marca</Btn>)}
+        </div>
+      ))}
+    </div>
+  );
 }
 // Trabajadores cuya liquidación ya confirmada quedó desactualizada frente a lo que hay HOY en Causación Manual (se subió,
 // editó o borró después de confirmar). Mismo criterio que el Reporte de Nómina por Área ("⚠ Desactualizado").
@@ -9548,6 +9737,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
   // "ya fue confirmada antes" mientras siga en ese estado, sin importar si
   // Fredy navega a otra pantalla y vuelve.
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("fiscal");
+  const [autAbrir, setAutAbrir] = useState(false);
   const estaAbierta = periodoAbierto === periodoId;
   const { inicio, fin } = rangoQuincena(anio, mes, quincena);
   // (2026-09-22, a pedido de Fredy) Ver comentario junto a
@@ -9627,7 +9817,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
         });
         if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
       }
-      setPeriodoAbierto("");
+      if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
       setDropboxMsg({ ok: true, mensaje: "Subiendo a Dropbox…" });
       subirNominaDropbox("fiscal", { periodoId }).then(setDropboxMsg); // sin esperar: no frena el guardado
@@ -9761,6 +9951,18 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
           )}
         </div>
       )}
+      <AvisoQuincenaAbierta clave="fiscal" periodoId={periodoId} />
+      {autAbrir && (
+        <AutorizacionModal
+          accion="abrir_quincena"
+          periodoId={periodoId}
+          tipo="fiscal"
+          nombre={ETIQUETA_CLAVE_QUINCENA["fiscal"]}
+          detalle="Se devuelven a «Pendiente de cobrar» los cobros descontados en esta quincena. Queda abierta para todos hasta «Confirmar y guardar»."
+          onOk={async (aut) => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId, aut); }}
+          onClose={() => setAutAbrir(false)}
+        />
+      )}
       {confirmAbrir && (
         <Modal title="Abrir quincena para editar" onClose={() => setConfirmAbrir(false)} width={460}>
           <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
@@ -9769,7 +9971,8 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmAbrir(false)}>Cancelar</Btn>
-            <Btn onClick={async () => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId); setConfirmAbrir(false); }}>Sí, abrir quincena</Btn>
+            {!!periodoAbierto && periodoAbierto !== periodoId && <span style={{ fontSize: 12, color: C.red, fontWeight: 700, alignSelf: "center" }}>Ya está abierta la {periodoAbierto}: confírmala primero.</span>}
+            <Btn disabled={!!periodoAbierto && periodoAbierto !== periodoId} onClick={() => { setConfirmAbrir(false); setAutAbrir(true); }}>Sí, abrir quincena</Btn>
           </div>
         </Modal>
       )}
@@ -10578,6 +10781,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
   // "ya fue confirmada antes" mientras siga en ese estado, sin importar si
   // Fredy navega a otra pantalla y vuelve.
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("fiscal_destajo");
+  const [autAbrir, setAutAbrir] = useState(false);
   const estaAbierta = periodoAbierto === periodoId;
   const { inicio, fin } = rangoQuincena(anio, mes, quincena);
   // (2026-09-22, a pedido de Fredy) Ver comentario junto a
@@ -10653,7 +10857,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
         });
         if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
       }
-      setPeriodoAbierto("");
+      if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
       setDropboxMsg({ ok: true, mensaje: "Subiendo a Dropbox…" });
       subirNominaDropbox("fiscalDestajo", { periodoId }).then(setDropboxMsg); // sin esperar: no frena el guardado
@@ -10766,6 +10970,18 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
           )}
         </div>
       )}
+      <AvisoQuincenaAbierta clave="fiscal_destajo" periodoId={periodoId} />
+      {autAbrir && (
+        <AutorizacionModal
+          accion="abrir_quincena"
+          periodoId={periodoId}
+          tipo="fiscal_destajo"
+          nombre={ETIQUETA_CLAVE_QUINCENA["fiscal_destajo"]}
+          detalle="Se devuelven a «Pendiente de cobrar» los cobros descontados en esta quincena. Queda abierta para todos hasta «Confirmar y guardar»."
+          onOk={async (aut) => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId, aut); }}
+          onClose={() => setAutAbrir(false)}
+        />
+      )}
       {confirmAbrir && (
         <Modal title="Abrir quincena para editar" onClose={() => setConfirmAbrir(false)} width={460}>
           <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
@@ -10774,7 +10990,8 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmAbrir(false)}>Cancelar</Btn>
-            <Btn onClick={async () => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId); setConfirmAbrir(false); }}>Sí, abrir quincena</Btn>
+            {!!periodoAbierto && periodoAbierto !== periodoId && <span style={{ fontSize: 12, color: C.red, fontWeight: 700, alignSelf: "center" }}>Ya está abierta la {periodoAbierto}: confírmala primero.</span>}
+            <Btn disabled={!!periodoAbierto && periodoAbierto !== periodoId} onClick={() => { setConfirmAbrir(false); setAutAbrir(true); }}>Sí, abrir quincena</Btn>
           </div>
         </Modal>
       )}
@@ -11573,6 +11790,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
   // "ya fue confirmada antes" mientras siga en ese estado, sin importar si
   // Fredy navega a otra pantalla y vuelve.
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("prestacion_servicio");
+  const [autAbrir, setAutAbrir] = useState(false);
   const estaAbierta = periodoAbierto === periodoId;
   const { inicio, fin } = rangoQuincena(anio, mes, quincena);
   // (2026-09-22, a pedido de Fredy) Ver comentario junto a
@@ -11619,7 +11837,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
         });
         if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
       }
-      setPeriodoAbierto("");
+      if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
     } finally {
       setGuardando(false);
@@ -11692,6 +11910,18 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
           )}
         </div>
       )}
+      <AvisoQuincenaAbierta clave="prestacion_servicio" periodoId={periodoId} />
+      {autAbrir && (
+        <AutorizacionModal
+          accion="abrir_quincena"
+          periodoId={periodoId}
+          tipo="prestacion_servicio"
+          nombre={ETIQUETA_CLAVE_QUINCENA["prestacion_servicio"]}
+          detalle="Se devuelven a «Pendiente de cobrar» los cobros descontados en esta quincena. Queda abierta para todos hasta «Confirmar y guardar»."
+          onOk={async (aut) => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId, aut); }}
+          onClose={() => setAutAbrir(false)}
+        />
+      )}
       {confirmAbrir && (
         <Modal title="Abrir quincena para editar" onClose={() => setConfirmAbrir(false)} width={460}>
           <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
@@ -11700,7 +11930,8 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmAbrir(false)}>Cancelar</Btn>
-            <Btn onClick={async () => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId); setConfirmAbrir(false); }}>Sí, abrir quincena</Btn>
+            {!!periodoAbierto && periodoAbierto !== periodoId && <span style={{ fontSize: 12, color: C.red, fontWeight: 700, alignSelf: "center" }}>Ya está abierta la {periodoAbierto}: confírmala primero.</span>}
+            <Btn disabled={!!periodoAbierto && periodoAbierto !== periodoId} onClick={() => { setConfirmAbrir(false); setAutAbrir(true); }}>Sí, abrir quincena</Btn>
           </div>
         </Modal>
       )}
@@ -12011,6 +12242,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   // "ya fue confirmada antes" mientras siga en ese estado, sin importar si
   // Fredy navega a otra pantalla y vuelve.
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("destajo");
+  const [autAbrir, setAutAbrir] = useState(false);
   const estaAbierta = periodoAbierto === periodoId;
   const { inicio, fin } = rangoQuincena(anio, mes, quincena);
   // (2026-12-04, a pedido de RR.HH.) Vacaciones de la quincena: no están en el neto guardado (se pagan con el desprendible de vacaciones),
@@ -12131,7 +12363,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
         });
         if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
       }
-      setPeriodoAbierto("");
+      if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
       setDropboxMsg({ ok: true, mensaje: "Subiendo a Dropbox…" });
       subirNominaDropbox("destajo", { periodoId }).then(setDropboxMsg); // sin esperar: no frena el guardado
@@ -12268,6 +12500,18 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
           )}
         </div>
       )}
+      <AvisoQuincenaAbierta clave="destajo" periodoId={periodoId} />
+      {autAbrir && (
+        <AutorizacionModal
+          accion="abrir_quincena"
+          periodoId={periodoId}
+          tipo="destajo"
+          nombre={ETIQUETA_CLAVE_QUINCENA["destajo"]}
+          detalle="Se devuelven a «Pendiente de cobrar» los cobros descontados en esta quincena. Queda abierta para todos hasta «Confirmar y guardar»."
+          onOk={async (aut) => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId, aut); }}
+          onClose={() => setAutAbrir(false)}
+        />
+      )}
       {confirmAbrir && (
         <Modal title="Abrir quincena para editar" onClose={() => setConfirmAbrir(false)} width={460}>
           <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
@@ -12276,7 +12520,8 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" onClick={() => setConfirmAbrir(false)}>Cancelar</Btn>
-            <Btn onClick={async () => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId); setConfirmAbrir(false); }}>Sí, abrir quincena</Btn>
+            {!!periodoAbierto && periodoAbierto !== periodoId && <span style={{ fontSize: 12, color: C.red, fontWeight: 700, alignSelf: "center" }}>Ya está abierta la {periodoAbierto}: confírmala primero.</span>}
+            <Btn disabled={!!periodoAbierto && periodoAbierto !== periodoId} onClick={() => { setConfirmAbrir(false); setAutAbrir(true); }}>Sí, abrir quincena</Btn>
           </div>
         </Modal>
       )}
@@ -17637,6 +17882,9 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
   const [resultado, setResultado] = useState(null);
   const [guardando, setGuardando] = useState(false);
   const [guardadoOk, setGuardadoOk] = useState(false);
+  // (2026-12-04, a pedido de Fredy) Retirar a alguien (guardar su liquidación lo deja inactivo) pide código de gerencia; admin entra directo.
+  const [autRetiro, setAutRetiro] = useState(false);
+  const autRetiroOk = useRef(false);
   // (2026-09-26, a pedido de Fredy) Si al guardar se detecta que ya existe
   // una liquidacion de este trabajador con un rango de fechas que se cruza,
   // se bloquea el guardado y se muestra este mensaje.
@@ -17730,6 +17978,8 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
       return;
     }
     setErrorGuardar("");
+    if (trabajador.activo !== false && !trabajador.fechaRetiro && !autRetiroOk.current) { setAutRetiro(true); return; }
+    autRetiroOk.current = false;
     setGuardando(true);
     try {
       await onGuardarLiquidacionRetiro({
@@ -17907,6 +18157,16 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
           </div>
           {errorGuardar && (
             <div style={{ fontSize: 12, color: C.red, background: C.redBg, border: `1px solid ${C.red}`, borderRadius: 8, padding: "8px 12px", marginTop: 10, maxWidth: 700 }}>⚠️ {errorGuardar}</div>
+          )}
+          {autRetiro && (
+            <AutorizacionModal
+              accion="retiro"
+              trabajadorId={trabajador.id}
+              nombre={trabajador.nombre}
+              detalle={`Fecha de retiro: ${fmtFechaISO(fechaRetiro)}. Al guardar la liquidación queda inactivo.`}
+              onOk={async () => { autRetiroOk.current = true; await guardar(); }}
+              onClose={() => setAutRetiro(false)}
+            />
           )}
         </>
       )}
@@ -18396,6 +18656,19 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   useEffect(() => { fijarContextoVacaciones({ ausencias, areasNomina, turnos, horasExtras }); }, [ausencias, areasNomina, turnos, horasExtras]);
   // (2026-10-28) Tope de permisos al mes sin código de gerencia (config/nomina_permisos).
   const [topePermisos, setTopePermisos] = useState(TOPE_PERMISOS_POR_MES);
+  // (2026-12-04, a pedido de Fredy) Quincenas abiertas para editar, guardadas en Firestore para que las vean todos y no se "cierren solas".
+  const [quincenasAbiertas, setQuincenasAbiertas] = useState({});
+  const [quincenasAbiertasListo, setQuincenasAbiertasListo] = useState(false);
+  const abrirQuincenaNube = useCallback(async (clave, periodoId, info) => {
+    const registro = { clave, periodoId, abiertaPor: currentUser?.name || "", abiertaEn: new Date().toISOString(), autorizadoPor: info?.autorizadoPor || "", codigo: info?.codigo || "", directo: !!info?.directo };
+    setQuincenasAbiertas((m) => ({ ...m, [clave]: registro }));
+    await fsSave("nomina_quincenas_abiertas", clave, registro);
+  }, [currentUser?.name]);
+  const cerrarQuincenaNube = useCallback(async (clave) => {
+    setQuincenasAbiertas((m) => { const n = { ...m }; delete n[clave]; return n; });
+    await fsDelete("nomina_quincenas_abiertas", clave);
+  }, []);
+  const valorQuincenasAbiertas = useMemo(() => ({ listo: quincenasAbiertasListo, abiertas: quincenasAbiertas, abrir: abrirQuincenaNube, cerrar: cerrarQuincenaNube }), [quincenasAbiertasListo, quincenasAbiertas, abrirQuincenaNube, cerrarQuincenaNube]);
   const [faltasSinJustificar, setFaltasSinJustificar] = useState([]);
   const [diasTrabajadosHuellero, setDiasTrabajadosHuellero] = useState([]);
   const [anomaliasHuellero, setAnomaliasHuellero] = useState([]);
@@ -18474,6 +18747,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_cierres"), (snap) => setCierres(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_costos_teorico_proceso"), (snap) => setCostosTeoricoProceso(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_ausencias"), (snap) => setAusencias(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
+      onSnapshot(collection(db, "nomina_quincenas_abiertas"), (snap) => { const o = {}; snap.docs.forEach((d) => { o[d.id] = { ...d.data(), clave: d.id }; }); setQuincenasAbiertas(o); setQuincenasAbiertasListo(true); }, () => {}),
       onSnapshot(doc(db, "config", "nomina_permisos"), (snap) => { const t = Number(snap.data()?.tope); setTopePermisos(snap.exists() && t >= 0 ? t : TOPE_PERMISOS_POR_MES); }),
       onSnapshot(collection(db, "nomina_faltas_sin_justificar"), (snap) => setFaltasSinJustificar(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_dias_trabajados"), (snap) => setDiasTrabajadosHuellero(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -18690,7 +18964,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
         { id: "vacaciones", icon: "🏖️", label: "Vacaciones" },
         { id: "permisos", icon: "🗓️", label: "Permisos (Calendario)" },
         { id: "reposicion_horas", icon: "🔁", label: "Reposición de horas" },
-        ...(puedeCodigosPermiso ? [{ id: "codigos_permiso", icon: "🔐", label: "Códigos de Permiso" }] : []),
+        ...(puedeCodigosPermiso ? [{ id: "codigos_permiso", icon: "🔐", label: "Códigos de autorización" }] : []),
         { id: "tabulador_asistencia", icon: "📋", label: "Tabulador de Asistencia" },
         ...(puedeVerAnomaliasHuellero ? [{ id: "anomalias_huellero", icon: "⚠️", label: "Anomalías Huellero" }] : []),
         { id: "historial_asistencia_area", icon: "🗓️", label: "Historial de Asistencia" },
@@ -18735,7 +19009,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
             { id: "vacaciones", icon: "🏖️", label: "Vacaciones" },
             { id: "permisos", icon: "🗓️", label: "Permisos (Calendario)" },
             { id: "reposicion_horas", icon: "🔁", label: "Reposición de horas" },
-            ...(puedeCodigosPermiso ? [{ id: "codigos_permiso", icon: "🔐", label: "Códigos de Permiso" }] : []),
+            ...(puedeCodigosPermiso ? [{ id: "codigos_permiso", icon: "🔐", label: "Códigos de autorización" }] : []),
             { id: "tabulador_asistencia", icon: "📋", label: "Tabulador de Asistencia" },
             ...(puedeVerAnomaliasHuellero ? [{ id: "anomalias_huellero", icon: "⚠️", label: "Anomalías Huellero" }] : []),
             { id: "historial_asistencia_area", icon: "🗓️", label: "Historial de Asistencia" },
@@ -19422,6 +19696,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   }
   return (
     <PermisosCfgCtx.Provider value={{ tope: topePermisos }}>
+    <AutorizacionCtx.Provider value={{ esAdmin: !!isAdmin }}>
+    <QuincenasAbiertasCtx.Provider value={valorQuincenasAbiertas}>
     <div style={{ minHeight: "100vh", background: C.canvas, fontFamily: "'Inter',-apple-system,sans-serif", display: "flex" }}>
       <style>{`@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');*{box-sizing:border-box;}`}</style>
       <div style={{ width: 220, background: C.ink, padding: "24px 14px", display: "flex", flexDirection: "column", flexShrink: 0 }}>
@@ -19530,6 +19806,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           <h1 style={{ margin: "0 0 20px", fontSize: 20, fontWeight: 900, color: C.ink }}>
             {NAV_PLANO.find((n) => n.id === subView)?.label || ""}
           </h1>
+          {!areaLider && <BannerQuincenasAbiertas />}
           {subView === "dashboard" && !areaLider && !soloNovedades && <DashboardNominaView trabajadores={trabajadores} precios={precios} produccion={produccion} horas={horas} />}
           {subView === "produccion" && !soloNovedades && <RegistrarProduccionView trabajadores={trabajadoresVisibles} precios={precios} produccion={produccionVisible} produccionCompleta={produccion} costosTeoricoProceso={costosTeoricoProceso} currentUser={currentUser} onGuardar={guardarProduccion} onBorrar={borrarProduccion} isAdmin={isAdmin} />}
           {subView === "horas" && !soloNovedades && <RegistrarHorasView trabajadores={trabajadoresVisibles} horas={horasVisibles} currentUser={currentUser} onGuardar={guardarHoras} onBorrar={borrarHoras} isAdmin={isAdmin} puedeEditarHoras={isAdmin || !!puedeEditarHorasExtra} />}
@@ -19591,6 +19868,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
         </div>
       </div>
     </div>
+    </QuincenasAbiertasCtx.Provider>
+    </AutorizacionCtx.Provider>
     </PermisosCfgCtx.Provider>
   );
 }
