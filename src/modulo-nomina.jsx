@@ -5180,7 +5180,6 @@ function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoI
     if (!esAdmin || corrio.current) return;
     corrio.current = true;
     confirmar();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
     <Modal title={`🔐 ${ACCIONES_AUTORIZACION[accion] || "Autorización"}`} onClose={enviando ? () => {} : onClose} width={440}>
