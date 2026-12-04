@@ -247,16 +247,16 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
     const ws2 = XLSX.utils.aoa_to_sheet(aoa2);
     ws2["!cols"] = [{ wch: 12 }, { wch: 14 }, { wch: 26 }, { wch: 9 }, { wch: 14 }, { wch: 30 }, { wch: 11 }, { wch: 14 }, { wch: 16 }];
     // Hoja 3 — Por cortador
-    const aoa3 = [hdr(["Cortador", "Unidades", "Ingreso Corte", "Costo Nómina", "Rentabilidad", "Observación"])];
+    const aoa3 = [hdr(["Cortador", "Unidades", "Precio/prenda", "Ingreso Corte", "Costo Nómina", "Rentabilidad", "Observación"])];
     filas.forEach((f, i) => {
       const r = i + 2;
-      aoa3.push([t(f.nombre), n(f.unidades), n(f.ingreso), n(f.costo), fx(`C${r}-D${r}`, f.ingreso - f.costo), t(!f.enNomina ? "no está en nómina" : f.unidades === 0 ? "sin cortes en el periodo" : "")]);
+      aoa3.push([t(f.nombre), n(f.unidades), fx(`IF(B${r}>0,D${r}/B${r},0)`, f.unidades > 0 ? f.ingreso / f.unidades : 0), n(f.ingreso), n(f.costo), fx(`D${r}-E${r}`, f.ingreso - f.costo), t(!f.enNomina ? "no está en nómina" : f.unidades === 0 ? "sin cortes en el periodo" : "")]);
     });
     const f3 = filas.length + 2;
-    aoa3.push([t("TOTAL"), fx(`SUM(B2:B${f3 - 1})`, totalUnidades), fx(`SUM(C2:C${f3 - 1})`, totalIngreso), fx(`SUM(D2:D${f3 - 1})`, totalCosto), fx(`C${f3}-D${f3}`, totalIngreso - totalCosto), fx(`IF(D${f3}>0,C${f3}/D${f3},0)`, totalCosto > 0 ? totalIngreso / totalCosto : 0, "0.0%")]);
-    aoa3[0][5] = { t: "s", v: "Observación / % cobertura (total)", s: { font: { bold: true } } };
+    aoa3.push([t("TOTAL"), fx(`SUM(B2:B${f3 - 1})`, totalUnidades), fx(`IF(B${f3}>0,D${f3}/B${f3},0)`, totalUnidades > 0 ? totalIngreso / totalUnidades : 0), fx(`SUM(D2:D${f3 - 1})`, totalIngreso), fx(`SUM(E2:E${f3 - 1})`, totalCosto), fx(`D${f3}-E${f3}`, totalIngreso - totalCosto), fx(`IF(E${f3}>0,D${f3}/E${f3},0)`, totalCosto > 0 ? totalIngreso / totalCosto : 0, "0.0%")]);
+    aoa3[0][6] = { t: "s", v: "Observación / % cobertura (total)", s: { font: { bold: true } } };
     const ws3 = XLSX.utils.aoa_to_sheet(aoa3);
-    ws3["!cols"] = [{ wch: 36 }, { wch: 11 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 30 }];
+    ws3["!cols"] = [{ wch: 36 }, { wch: 11 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 30 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws1, "Por pedido");
     XLSX.utils.book_append_sheet(wb, ws2, "Detalle de cortes");
@@ -348,7 +348,7 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
           <thead>
             <tr style={{ borderBottom: `2px solid ${C.border}` }}>
-              {th("Cortador")}{th("Unidades", true)}{th("Ingreso Corte", true)}{th("Costo Nómina", true)}{th("Rentabilidad", true)}
+              {th("Cortador")}{th("Unidades", true)}{th("Precio/prenda", true)}{th("Ingreso Corte", true)}{th("Costo Nómina", true)}{th("Rentabilidad", true)}
             </tr>
           </thead>
           <tbody>
@@ -367,6 +367,7 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
                     )}
                   </td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{fmtNum(f.unidades)}</td>
+                  <td style={{ padding: "10px", textAlign: "right" }}>{f.unidades > 0 ? fmtMoney(f.ingreso / f.unidades) : "—"}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: C.green, fontWeight: 700 }}>{fmtMoney(f.ingreso)}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: C.amber, fontWeight: 700 }}>{fmtMoney(f.costo)}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: rent >= 0 ? C.green : C.red, fontWeight: 800 }}>{fmtMoney(rent)}</td>

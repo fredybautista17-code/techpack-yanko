@@ -9182,6 +9182,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
             <tr style={{ borderBottom: `2px solid ${C.border}` }}>
               <th style={{ textAlign: "left", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Cortador</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Unidades</th>
+              <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Precio/prenda</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Ingreso Corte</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Costo Nómina</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Rentabilidad</th>
@@ -9211,6 +9212,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
                     )}
                   </td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{fmtNum(f.unidades)}</td>
+                  <td style={{ padding: "10px", textAlign: "right" }}>{f.unidades > 0 ? fmtCOP(f.ingreso / f.unidades) : "—"}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: C.green, fontWeight: 700 }}>{fmtCOP(f.ingreso)}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: C.amber, fontWeight: 700 }}>{fmtCOP(f.costo)}</td>
                   <td style={{ padding: "10px", textAlign: "right", color: rent >= 0 ? C.green : C.red, fontWeight: 800 }}>{fmtCOP(rent)}</td>
