@@ -4667,12 +4667,13 @@ function esMotivoPermiso(motivo) {
 //  - Aplica a los permisos desde el 16/11/2026, a todos los motivos menos los protegidos (ver MOTIVOS_EXCLUIDOS_DE_PERMISO).
 //  - Solo permisos con hora inicio y fin; el permiso de día completo se trata como hasta hoy.
 //  - Fiscal y Fiscal Destajo: se descuenta (horas no repuestas) × valor hora, con valor hora = sueldo ÷ DIVISOR_HORAS_MES_EXTRA (210).
-//  - Destajo (2026-12-04, a pedido de Fredy; revierte lo del 2026-11-24): NO se descuenta. Las horas son solo informativas (se ven junto a la ayuda) para saber si el trabajador alcanza el mínimo.
+//  - Destajo: se descuenta con el sueldo de la ficha o, si no tiene, el salario mínimo ÷ 210. Regla (2026-12-04, a pedido de Fredy): con «Salario mínimo garantizado» SIEMPRE se descuenta; sin mínimo garantizado
+//    solo se descuenta si en la quincena produjo MENOS del mínimo (ver separarCobrosDestajoSegunMinimo; si produjo igual o más, el cobro queda «No descontado, superó el mínimo»). Los retardos siempre se descuentan.
 //  - El plazo para reponer termina con la quincena del permiso; la reposición se canjea hora por hora, sin recargo.
 // El cobro se guarda como un cobro manual con id fijo «permiso_<id de la ausencia>» (nomina_cobros_manuales), así entra solo a
 // Deducciones, a las liquidaciones, al recibo y al desprendible. Si ya está cobrado (cobrado === true) nunca se vuelve a tocar.
 const FECHA_INICIO_COBRO_PERMISO_HORAS = "2026-11-16";
-const TIPOS_NOMINA_COBRAN_PERMISO_HORAS = ["Fiscal", "Fiscal Destajo"];
+const TIPOS_NOMINA_COBRAN_PERMISO_HORAS = ["Fiscal", "Fiscal Destajo", "Destajo"];
 const TIPO_COBRO_PERMISO_HORAS = "Permiso (horas)";
 function esPermisoPorHoras(a) {
   if (!a || !esMotivoPermiso(a.motivo)) return false;
@@ -4698,16 +4699,18 @@ function calcularCobroPermisoHoras(a, { trabajadores, areasNomina, turnos }, hor
   const horas = Math.round((m.horas || 0) * 100) / 100;
   const base = { ...vacio, tipoNomina, horas };
   if (!(horas > 0)) return { ...base, motivoNoAplica: "sin_horas" };
-  // Destajo: solo informativo, no genera cobro (decisión de Fredy, 2026-12-04).
-  if (tipoNomina === "Destajo") return { ...base, informativo: true, motivoNoAplica: "destajo_informativo" };
   if (!TIPOS_NOMINA_COBRAN_PERMISO_HORAS.includes(tipoNomina)) return { ...base, motivoNoAplica: "tipo_nomina" };
-  const usaMinimo = false;
-  const sueldo = Number(t.sueldo) || 0;
+  const sueldoFicha = Number(t.sueldo) || 0;
+  // Destajo sin sueldo en la ficha: valor hora con el salario mínimo (decisión de Fredy, 2026-11-24).
+  const usaMinimo = tipoNomina === "Destajo" && !(sueldoFicha > 0);
+  const sueldo = usaMinimo ? SMMLV_2026 : sueldoFicha;
+  // Destajo sin mínimo garantizado: el cobro depende de lo que produzca en la quincena (ver separarCobrosDestajoSegunMinimo).
+  const condicionalMinimo = tipoNomina === "Destajo" && !t.salarioMinimoGarantizado && !t.pagoPorDia;
   if (!(sueldo > 0)) return { ...base, aplica: true, motivoNoAplica: "sin_sueldo" };
   const valorHora = sueldo / DIVISOR_HORAS_MES_EXTRA;
   const rep = Math.min(horas, Math.max(0, Number(horasRepuestas) || 0));
   const horasACobrar = Math.max(0, horas - rep);
-  return { ...base, aplica: true, cobra: true, usaMinimo, valorHora, horasRepuestas: rep, horasACobrar, valor: Math.round(horasACobrar * valorHora) };
+  return { ...base, aplica: true, cobra: true, usaMinimo, condicionalMinimo, valorHora, horasRepuestas: rep, horasACobrar, valor: Math.round(horasACobrar * valorHora) };
 }
 function textoReferenciaPermiso(a, r) {
   return `${fmtFechaISO(a.fechaInicio)} · ${a.horaInicio}–${a.horaFin} · ${fmtHoras(r.horas)}${r.horasRepuestas > 0 ? ` · repuestas ${fmtHoras(r.horasRepuestas)}` : ""}`;
@@ -5095,14 +5098,7 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
             {diaCompletoPermiso ? "Día completo de ausencia · " : "Permiso de "}<strong>{fmtHoras(cobroPermiso.horas)}</strong>{mostrarDinero ? <> · valor hora <strong>{fmtMoney(Math.round(cobroPermiso.valorHora))}</strong> ({cobroPermiso.usaMinimo ? "salario mínimo, sin sueldo en la ficha" : "sueldo"} ÷ {DIVISOR_HORAS_MES_EXTRA})</> : null}.
             {" "}Si no las repone hasta el <strong>{fmtFechaISO(finQuincenaDeFecha(form.fechaInicio))}</strong> (fin de la quincena), se le descuentan{mostrarDinero ? <> <strong>{fmtMoney(cobroPermiso.valor)}</strong></> : " esas horas"} en la liquidación.
             {" "}Si las repone en otro horario o con horas extras, se canjean hora por hora y el descuento baja.
-          </div>
-        </div>
-      )}
-      {cobroPermiso && cobroPermiso.informativo && (
-        <div style={{ background: C.canvas, border: `1px solid ${C.slate}`, borderRadius: 10, padding: "10px 12px", margin: "0 0 12px" }}>
-          <div style={{ fontSize: 12, fontWeight: 800, color: C.slate, marginBottom: 4 }}>ℹ️ Permiso por horas en Destajo</div>
-          <div style={{ fontSize: 12, color: C.ink, lineHeight: 1.5 }}>
-            {diaCompletoPermiso ? "Día completo de ausencia · " : "Permiso de "}<strong>{fmtHoras(cobroPermiso.horas)}</strong>. Solo informativo: <strong>no se descuenta</strong>. Sirve para saber si el trabajador alcanza el salario mínimo.
+            {cobroPermiso.condicionalMinimo ? <><br /><strong>Destajo sin mínimo garantizado:</strong> este descuento solo se aplica si en la quincena produce menos del salario mínimo; si produce igual o más, no se descuenta.</> : null}
           </div>
         </div>
       )}
@@ -8947,6 +8943,19 @@ function cobrosPendientesDeTrabajador(lotesConCobros, trabajadorId, hastaFecha) 
 function sumaCobrosPendientes(cobrosDetalle) {
   return (cobrosDetalle || []).reduce((s, c) => s + (Number(c.valor) || 0), 0);
 }
+// (2026-12-04, a pedido de Fredy) Destajo: los permisos por horas solo se descuentan si el trabajador NO tiene «Salario mínimo garantizado» y produjo
+// (producción + horas sueltas) MENOS que el mínimo de la quincena (SMMLV ÷ 2 + auxilio de la ficha ÷ 2). Con mínimo garantizado, o si produjo
+// igual o más, el permiso no se descuenta en esa quincena: queda «No descontado, superó el mínimo» (se marca al cerrar la quincena). Los retardos
+// y los cobros de Bodega siempre se descuentan. «Pagar por día» no usa esta regla.
+function minimoQuincenaDestajo(trabajador) {
+  return SMMLV_2026 / 2 + (Number(trabajador?.auxilioTransporte) || 0) / 2;
+}
+function separarCobrosDestajoSegunMinimo(cobrosDetalle, trabajador, totalBruto) {
+  const lista = cobrosDetalle || [];
+  const exime = !!trabajador && !trabajador.salarioMinimoGarantizado && !trabajador.pagoPorDia && (Number(totalBruto) || 0) >= minimoQuincenaDestajo(trabajador);
+  if (!exime) return { aplicados: lista, excluidos: [] };
+  return { aplicados: lista.filter((c) => c.origen !== "permiso"), excluidos: lista.filter((c) => c.origen === "permiso") };
+}
 // (2026-11-20, a pedido de Fredy) El descuento total de «cobros» se parte en tres columnas en las nóminas: lo de Bodega, lo de permisos por
 // horas y lo de retardos. Sirve tanto para una fila recién calculada como para una liquidación ya guardada (usa su cobrosDetalle).
 function partirDescuentosCobros(cobrosDetalle, descuentoTotal) {
@@ -9049,16 +9058,14 @@ function _incapSigDia(iso) {
   d.setDate(d.getDate() + 1);
   return d.toISOString().slice(0, 10);
 }
-// (2026-12-04, a pedido de Fredy) Nómina Destajo: la incapacidad NO lleva el piso del mínimo (SMMLV/30 por día): se paga al porcentaje real y la «garantía» queda en 0.
-function calcularIncapacidadPeriodo(ausencias, trabajador, inicio, fin, tipoNominaForzado) {
+function calcularIncapacidadPeriodo(ausencias, trabajador, inicio, fin) {
   const r = { dias: 0, devengado: 0, empresa: 0, eps: 0, arl: 0, garantia: 0, origenes: [] };
   if (!trabajador) return r;
   const regs = (ausencias || []).filter((a) => a.trabajadorId === trabajador.id && a.motivo === "Incapacidad" && a.fechaInicio && a.fechaFin)
     .sort((x, y) => x.fechaInicio.localeCompare(y.fechaInicio));
   if (!regs.length) return r;
   const baseDia = (Number(trabajador.sueldo) || SMMLV_2026) / 30;
-  const sinPiso = (tipoNominaForzado || trabajador.tipoNomina) === "Destajo";
-  const pisoDia = sinPiso ? 0 : SMMLV_2026 / 30;
+  const pisoDia = SMMLV_2026 / 30;
   const vistos = new Set();
   const origenes = new Set();
   const finEf = _finComercial(fin);
@@ -9112,7 +9119,7 @@ function IncapCelda({ d }) {
     <div style={{ textAlign: "right", lineHeight: 1.25 }} title="Devengado por incapacidad (nunca menos de SMMLV/30 por día)">
       <div><strong style={{ color: C.blue }}>{fmtMoney(d.devengado)}</strong> <span style={{ fontSize: 11, color: C.slate }}>({d.dias} d)</span></div>
       <div style={{ fontSize: 10.5, color: C.slate }}>Empresa {fmtMoney(d.empresa)} · EPS {fmtMoney(d.eps)}</div>
-      <div style={{ fontSize: 10.5, color: C.slate }}>ARL {fmtMoney(d.arl)}{d.garantia > 0 ? <> · Garantía mín. {fmtMoney(d.garantia)}</> : null}</div>
+      <div style={{ fontSize: 10.5, color: C.slate }}>ARL {fmtMoney(d.arl)} · Garantía mín. {fmtMoney(d.garantia)}</div>
     </div>
   );
 }
@@ -9834,7 +9841,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
           inicio, fin, ...calculo,
           confirmadaEn: new Date().toISOString(),
         });
-        if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
+        if (calculo.descuentoCobros > 0 || (calculo.cobrosNoDescontados || []).length > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin, calculo.cobrosNoDescontados || []);
       }
       if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
@@ -10874,7 +10881,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
           inicio, fin, ...calculo,
           confirmadaEn: new Date().toISOString(),
         });
-        if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
+        if (calculo.descuentoCobros > 0 || (calculo.cobrosNoDescontados || []).length > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin, calculo.cobrosNoDescontados || []);
       }
       if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
@@ -11310,7 +11317,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   // (2026-10-30) Incapacidad de la quincena (devengado con piso del minimo; ver calcularIncapacidadPeriodo).
   const filasIncap = (liquidacion.incapDias || 0) > 0 ? `
       <tr><td>Incapacidad (${liquidacion.incapDias} día${liquidacion.incapDias !== 1 ? "s" : ""})</td><td style="text-align:right">${fmtMoney(liquidacion.incapDevengado)}</td></tr>
-      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(liquidacion.incapEmpresa)} · EPS ${fmtMoney(liquidacion.incapEps)} · ARL ${fmtMoney(liquidacion.incapArl)}${liquidacion.incapGarantia > 0 ? ` · Garantía del mínimo ${fmtMoney(liquidacion.incapGarantia)}` : ""}</td></tr>` : "";
+      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(liquidacion.incapEmpresa)} · EPS ${fmtMoney(liquidacion.incapEps)} · ARL ${fmtMoney(liquidacion.incapArl)} · Garantía del mínimo ${fmtMoney(liquidacion.incapGarantia)}</td></tr>` : "";
   // Vacaciones tomadas dentro de la quincena (solo informativo). Fiscal / Fiscal Destajo: desglose con valor dentro del sueldo; el resto, solo los días.
   const vacPeriodo = calcularVacacionesPeriodo(trabajador, liquidacion.inicio, liquidacion.fin);
   const rangoVac = textoRangosVacaciones(vacPeriodo.rangos);
@@ -11854,7 +11861,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
           inicio, fin, ...calculo,
           confirmadaEn: new Date().toISOString(),
         });
-        if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
+        if (calculo.descuentoCobros > 0 || (calculo.cobrosNoDescontados || []).length > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin, calculo.cobrosNoDescontados || []);
       }
       if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
@@ -12326,9 +12333,11 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       // (2026-10-30) Incapacidad: se suma su devengado (con piso del minimo). Si tiene salario minimo garantizado, esos dias se descuentan del pago fijo (SMMLV/30).
       const incap = calcularIncapacidadPeriodo(ausencias, t, inicio, fin);
       const incapNeto = (incap.devengado || 0) - (base.salarioMinimoGarantizado ? (SMMLV_2026 / 30) * incap.dias : 0);
-      const cobrosDetalle = cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin);
+      const sepCobros = separarCobrosDestajoSegunMinimo(cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin), t, netoProduccion + totalHorasQuincena);
+      const cobrosDetalle = sepCobros.aplicados;
+      const cobrosNoDescontados = sepCobros.excluidos.map((c) => String(c.loteId || "").replace(/^manual__/, ""));
       const descuentoCobros = sumaCobrosPendientes(cobrosDetalle);
-      return { trabajador: t, calculo: { ...base, permisoHoras: horasPermisoEnPeriodo(ausencias, t, inicio, fin), causacionManual: tieneCausacionManual, diasInasistencia, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, netoAntesDeAjuste: base.netoBase - descuentoCobros + totalHorasExtra + bonificacionPuntual + incapNeto, ...incapCampos(incap) } };
+      return { trabajador: t, calculo: { ...base, cobrosNoDescontados, permisoHoras: horasPermisoEnPeriodo(ausencias, t, inicio, fin), causacionManual: tieneCausacionManual, diasInasistencia, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, netoAntesDeAjuste: base.netoBase - descuentoCobros + totalHorasExtra + bonificacionPuntual + incapNeto, ...incapCampos(incap) } };
     });
     setResultados(filas);
     setGuardadoOk(false);
@@ -12380,7 +12389,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
           inicio, fin, ...calculo,
           confirmadaEn: new Date().toISOString(),
         });
-        if (calculo.descuentoCobros > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin);
+        if (calculo.descuentoCobros > 0 || (calculo.cobrosNoDescontados || []).length > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin, calculo.cobrosNoDescontados || []);
       }
       if (estaAbierta) setPeriodoAbierto("");
       setGuardadoOk(true);
@@ -16236,7 +16245,7 @@ function armarCorreoDesprendibleHTML({
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0"><tr><td style="background:#EBF7F2;border:1px solid #A9D8C2;border-radius:10px;padding:10px 14px;font-size:13px;color:#1D7A50"><b>🏖️ Vacaciones del período: ${vacCorreo.dias} día${vacCorreo.dias !== 1 ? "s" : ""}</b>${rangoVacCorreo ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:2px">${rangoVacCorreo}</div>` : ""}${vacCorreo.valorDia > 0 ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:2px">Valor de las vacaciones: ${vacCorreo.dias} día${vacCorreo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacCorreo.valorDia)} = <b>${fmtMoney(vacCorreo.valor)}</b> (desprendible de vacaciones aparte; no está sumado al total a pagar)</div>` : ""}</td></tr></table>`
     : "";
   const seccionIncap = incapInfo && incapInfo.dias > 0
-    ? `${titulo(`🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})`)}<div style="font-size:13px">Devengado por incapacidad: <b>${fmtMoney(incapInfo.devengado)}</b></div><div style="font-size:11px;color:#5A5A7A;margin-top:3px">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)}${incapInfo.garantia > 0 ? ` · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}` : ""}</div>`
+    ? `${titulo(`🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})`)}<div style="font-size:13px">Devengado por incapacidad: <b>${fmtMoney(incapInfo.devengado)}</b></div><div style="font-size:11px;color:#5A5A7A;margin-top:3px">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)} · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}</div>`
     : "";
   const tot = [];
   if (salarioMinimoGarantizado) tot.push(["Sueldo + auxilio", fmtMoney((sueldoFijoQuincena || 0) + (auxilioFijoQuincena || 0)), "#EBF1F7", "#3D6B9E"]);
@@ -16386,7 +16395,7 @@ function exportDesprendiblePagoHTML({
     ? `<div class="section-title">🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})</div>
     <table><tbody>
       <tr><td>Devengado por incapacidad (mínimo SMMLV/30 por día)</td><td style="text-align:right;font-weight:700">${fmtMoney(incapInfo.devengado)}</td></tr>
-      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)}${incapInfo.garantia > 0 ? ` · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}` : ""}</td></tr>
+      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)} · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}</td></tr>
     </tbody></table>`
     : "";
   // Tarjetas de totales -- varían según si es salario mínimo garantizado,
@@ -16589,7 +16598,9 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
     return [...mapa.values()]
       .map((g) => {
         const totalBruto = g.totalProduccion + g.totalHoras;
-        const cobrosDetalle = cobrosPendientesDeTrabajador(lotesConCobros, g.trabajadorId, hasta);
+        const cobrosTodos = cobrosPendientesDeTrabajador(lotesConCobros, g.trabajadorId, hasta);
+        // (2026-12-04) Destajo sin mínimo garantizado que produjo igual o más que el mínimo: sin descuento de permisos (ver separarCobrosDestajoSegunMinimo).
+        const cobrosDetalle = tipo === "Destajo" ? separarCobrosDestajoSegunMinimo(cobrosTodos, g.trabajador, totalBruto).aplicados : cobrosTodos;
         const descuentoCobros = sumaCobrosPendientes(cobrosDetalle);
         // (2026-09-19, a pedido de Fredy) Deducciones de seguros -- aplican
         // a Fiscal / Fiscal Destajo y a Prestación de Servicios, nunca a
@@ -16683,7 +16694,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
         // siempre, en los 4 tipos de nómina, se paga siempre en efectivo.
         const bonificacionPuntual = valorBonificacion(bonificaciones, g.trabajadorId, periodoIdActual);
         if (tipo === "Destajo" && g.trabajador) {
-          incapInfo = calcularIncapacidadPeriodo(ausencias, g.trabajador, desde, hasta, "Destajo");
+          incapInfo = calcularIncapacidadPeriodo(ausencias, g.trabajador, desde, hasta);
           if (incapInfo.dias > 0) netoAntesDeAjuste += incapInfo.devengado - (salarioMinimoGarantizado ? (SMMLV_2026 / 30) * incapInfo.dias : 0);
         }
         const totalGeneral = netoAntesDeAjuste + ajusteValor + totalHorasExtra + bonificacionPuntual;
@@ -19509,7 +19520,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       if (hubo) tx.update(ref, { cobrosBodega: nuevos });
     });
   }
-  async function marcarCobrosComoCobrados(trabajadorId, periodoId, hastaFecha) {
+  async function marcarCobrosComoCobrados(trabajadorId, periodoId, hastaFecha, idsNoDescontados = []) {
+    const noDescontados = new Set(idsNoDescontados || []);
     // (2026-09-18, a pedido de Fredy) Cierre por quincena: solo se marca
     // como cobrado lo que tiene fecha hasta el fin de ESA quincena -- lo
     // que quede fechado despues (ej. dia 17 estando en la quincena de
@@ -19528,7 +19540,10 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
     let huboCambios = false;
     cobrosManuales.forEach((c) => {
       if (c.trabajadorId === trabajadorId && c.cobrado !== true && (!hastaFecha || !c.fecha || c.fecha <= hastaFecha)) {
-        batch.set(doc(db, "nomina_cobros_manuales", c.id), { cobrado: true, periodoIdCobrado: periodoId }, { merge: true });
+        // (2026-12-04) Permiso de Destajo que no se descuenta porque produjo igual o más que el mínimo: queda cobrado en $0 y se
+        // guarda el valor original. Al «Abrir quincena para editar» se restaura (ver abrirQuincenaParaEditar).
+        if (noDescontados.has(c.id) && c.origen === "permiso") batch.set(doc(db, "nomina_cobros_manuales", c.id), { cobrado: true, periodoIdCobrado: periodoId, noDescontado: true, valorOriginal: Number(c.valor) || 0, valor: 0 }, { merge: true });
+        else batch.set(doc(db, "nomina_cobros_manuales", c.id), { cobrado: true, periodoIdCobrado: periodoId }, { merge: true });
         huboCambios = true;
       }
     });
@@ -19559,7 +19574,9 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
     let huboCambios = false;
     cobrosManuales.forEach((c) => {
       if (idsSet.has(c.trabajadorId) && c.cobrado === true && c.periodoIdCobrado === periodoId) {
-        batch.set(doc(db, "nomina_cobros_manuales", c.id), { cobrado: false, periodoIdCobrado: "" }, { merge: true });
+        batch.set(doc(db, "nomina_cobros_manuales", c.id), c.noDescontado === true
+          ? { cobrado: false, periodoIdCobrado: "", noDescontado: false, valor: Number(c.valorOriginal) || 0 }
+          : { cobrado: false, periodoIdCobrado: "" }, { merge: true });
         huboCambios = true;
       }
     });
