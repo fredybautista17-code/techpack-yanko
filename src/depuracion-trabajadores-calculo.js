@@ -332,3 +332,43 @@ export function filasPorAnio(docs) {
   }));
   return salida.sort((a, b) => a.anio - b.anio || String(a.nombre).localeCompare(String(b.nombre)));
 }
+
+// ─── Soportes (fotos / PDF de liquidaciones) por período — 2da entrega (2026-12-04) ───────────────────────────────
+export const TIPOS_SOPORTE = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
+export const MAX_FOTO_ORIGINAL = 25 * 1024 * 1024; // la foto se reduce antes de subirla
+export const MAX_PDF = 10 * 1024 * 1024;
+// Valida un archivo elegido ({name,type,size}). Devuelve { ok } o { ok:false, error }.
+export function validarSoporte(f) {
+  const tipo = String((f && f.type) || "").toLowerCase();
+  const nombre = (f && f.name) || "archivo";
+  const esImg = tipo.startsWith("image/");
+  if (!(tipo === "application/pdf" || esImg)) return { ok: false, error: `«${nombre}» no es una foto ni un PDF.` };
+  if (tipo === "application/pdf" && f.size > MAX_PDF) return { ok: false, error: `«${nombre}» pesa más de 10 MB. Sube un PDF más liviano.` };
+  if (esImg && f.size > MAX_FOTO_ORIGINAL) return { ok: false, error: `«${nombre}» es una foto demasiado pesada (más de 25 MB).` };
+  if (!(f.size > 0)) return { ok: false, error: `«${nombre}» está vacío.` };
+  return { ok: true };
+}
+// Nombre apto para una ruta de Storage (sin tildes, espacios ni símbolos raros).
+export function nombreSeguro(nombre) {
+  const base = String(nombre || "archivo").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (base || "archivo").slice(-80);
+}
+export function rutaSoporte(cedula, nombre, ahoraMs) {
+  return `depuracion_soportes/${normCedula(cedula) || "sin_cedula"}/${ahoraMs}_${nombreSeguro(nombre)}`;
+}
+// Tamaño al que se reduce una foto (lado mayor máx. `max`); nunca la agranda.
+export function escalaImagen(w, h, max = 1800) {
+  const m = Math.max(w, h);
+  if (!(m > max)) return { w, h };
+  const k = max / m;
+  return { w: Math.round(w * k), h: Math.round(h * k) };
+}
+// Soportes de UN período de UNA persona, más recientes primero.
+export function soportesDePeriodo(soportes, personaId, periodoClave) {
+  return (soportes || []).filter((s) => s.personaId === personaId && s.periodoClave === periodoClave)
+    .sort((a, b) => String(b.subidoEn || "").localeCompare(String(a.subidoEn || "")));
+}
+export function fmtTamano(bytes) {
+  const n = Number(bytes) || 0;
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}

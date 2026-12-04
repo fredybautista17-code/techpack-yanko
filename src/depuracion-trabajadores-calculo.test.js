@@ -164,3 +164,32 @@ test("filas para el Excel usan las fechas vigentes", () => {
   expect(y).toHaveLength(2 + 3);
   expect(y[0]).toMatchObject({ anio: 2022, empresa: "Indutex" });
 });
+
+import { validarSoporte, nombreSeguro, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano } from "./depuracion-trabajadores-calculo";
+test("validarSoporte: acepta foto y PDF, rechaza lo demás y lo pesado", () => {
+  expect(validarSoporte({ name: "a.jpg", type: "image/jpeg", size: 3e6 }).ok).toBe(true);
+  expect(validarSoporte({ name: "a.pdf", type: "application/pdf", size: 5e6 }).ok).toBe(true);
+  expect(validarSoporte({ name: "a.pdf", type: "application/pdf", size: 11e6 }).ok).toBe(false);
+  expect(validarSoporte({ name: "a.xlsx", type: "application/vnd.ms-excel", size: 1e5 }).ok).toBe(false);
+  expect(validarSoporte({ name: "a.png", type: "image/png", size: 30e6 }).ok).toBe(false);
+  expect(validarSoporte({ name: "a.png", type: "image/png", size: 0 }).ok).toBe(false);
+});
+test("nombreSeguro y rutaSoporte", () => {
+  expect(nombreSeguro("Liquidación Ñandú 2023 (1).pdf")).toBe("Liquidacion_Nandu_2023_1_.pdf");
+  expect(rutaSoporte("60.399.834", "liq 2023.pdf", 123)).toBe("depuracion_soportes/60399834/123_liq_2023.pdf");
+});
+test("escalaImagen reduce el lado mayor y no agranda", () => {
+  expect(escalaImagen(4000, 3000, 1800)).toEqual({ w: 1800, h: 1350 });
+  expect(escalaImagen(1000, 800, 1800)).toEqual({ w: 1000, h: 800 });
+});
+test("soportesDePeriodo filtra por persona y período, nuevos primero", () => {
+  const s = [
+    { id: "1", personaId: "A", periodoClave: "INDUTEX|2022", subidoEn: "2026-12-01" },
+    { id: "2", personaId: "A", periodoClave: "INDUTEX|2022", subidoEn: "2026-12-03" },
+    { id: "3", personaId: "A", periodoClave: "YANKO|2024", subidoEn: "2026-12-02" },
+    { id: "4", personaId: "B", periodoClave: "INDUTEX|2022", subidoEn: "2026-12-02" },
+  ];
+  expect(soportesDePeriodo(s, "A", "INDUTEX|2022").map((x) => x.id)).toEqual(["2", "1"]);
+  expect(fmtTamano(2048)).toBe("2 KB");
+  expect(fmtTamano(3.5 * 1048576)).toBe("3.5 MB");
+});

@@ -4,17 +4,20 @@
 // El administrador sube la base de Contabilidad (Excel) y trae a los de ATLAS. Nunca se pisa lo que ya se confirmó. Lógica en depuracion-trabajadores-calculo.js.
 // No muestra sueldos ni datos de contacto. Colección con prefijo nomina_ (las reglas de Firestore ya la bloquean al rol Cliente).
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { getFirestore, collection, onSnapshot, doc, setDoc, writeBatch } from "firebase/firestore";
+import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch } from "firebase/firestore";
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 import fbApp from "./firebase-init";
 import { hoyBogotaISO } from "./talento-humano-calculo";
 import {
   nombreEmpresa, normEmpresa, idPersona, aISO, fmtFecha, periodosDesdeFilas, revisarDesdeFilas, armarPersonas, planCarga, personasNuevasDesdeAtlas, indexarAtlas,
   fechasVigentes, aplicarRevision, confirmarPersona, resolverAviso, estadoPersona, ROTULO_ESTADO, filtrarPersonas, aniosDisponibles, lineaDeTiempo, traslados,
-  filasHistorial, filasPorAnio,
+  filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
+const storage = getStorage(fbApp);
 const COL = "nomina_depuracion_personas";
+const COL_SOPORTES = "nomina_depuracion_soportes"; // un documento por foto/PDF adjunto (personaId + periodoClave); no lo toca ninguna recarga de la base
 const COL_CARGAS = "nomina_depuracion_cargas";
 const ANIO_ATLAS = 2026;
 const C = {
@@ -46,8 +49,25 @@ function useColeccion(nombre) {
   return { lista, error };
 }
 
+// Reduce una foto (lado mayor 1800 px, JPEG) antes de subirla; el PDF y cualquier fallo dejan el archivo tal cual.
+async function prepararArchivo(file) {
+  const original = { blob: file, tipo: file.type || "application/octet-stream", nombre: file.name };
+  if (!String(file.type).startsWith("image/")) return original;
+  try {
+    const bmp = await window.createImageBitmap(file);
+    const { w, h } = escalaImagen(bmp.width, bmp.height, 1800);
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.82));
+    if (blob && blob.size < file.size) return { blob, tipo: "image/jpeg", nombre: String(file.name).replace(/\.\w+$/, "") + ".jpg" };
+  } catch (e) { /* se sube el original */ }
+  return original;
+}
+
 // Un período: lo que dice Contabilidad, lo que dice ATLAS y el dato correcto que escribe quien depura.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar }) {
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar }) {
+  const [quitando, setQuitando] = useState("");
   const v = fechasVigentes(p);
   const r = p.revision || {};
   const [ingreso, setIngreso] = useState(v.ingreso);
@@ -92,6 +112,33 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar }) {
         <input value={evidencia} onChange={(e) => setEvidencia(e.target.value)} placeholder="Fuente o evidencia (contrato, liquidación, planilla…)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
         <input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Nota (obligatoria si no se pudo confirmar)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
       </div>
+      <div style={{ marginTop: 12, paddingTop: 10, borderTop: `1px dashed ${C.border}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <b style={{ fontSize: 12.5, color: C.ink }}>📎 Liquidaciones y soportes de este período ({soportes.length})</b>
+          <label style={{ ...boton("claro"), display: "inline-flex", alignItems: "center", opacity: subiendo ? 0.6 : 1, cursor: subiendo ? "wait" : "pointer" }}>
+            {subiendo ? "Subiendo…" : "Adjuntar liquidación (foto o PDF)"}
+            <input type="file" accept="image/*,application/pdf" multiple hidden disabled={subiendo} onChange={(e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) onSubir(p, fs); }} />
+          </label>
+        </div>
+        {soportes.map((s) => (
+          <div key={s.id} style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 8, fontSize: 12.5, color: C.slate, flexWrap: "wrap" }}>
+            {String(s.tipo).startsWith("image/")
+              ? <a href={s.url} target="_blank" rel="noopener noreferrer"><img src={s.url} alt={s.nombre} style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 6, border: `1px solid ${C.border}` }} /></a>
+              : <span style={{ width: 44, height: 44, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: 6, background: C.canvas, fontSize: 20 }}>📄</span>}
+            <span style={{ flex: "1 1 200px", minWidth: 0 }}>
+              <a href={s.url} target="_blank" rel="noopener noreferrer" style={{ color: C.ink, fontWeight: 700, wordBreak: "break-all" }}>{s.nombre}</a>
+              <div>{fmtTamano(s.tam)} · lo subió {s.subidoPor || "—"}{s.subidoEn ? ` el ${fmtFecha(String(s.subidoEn).slice(0, 10))}` : ""}</div>
+            </span>
+            {quitando === s.id
+              ? <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                  <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12, color: C.red }} onClick={() => { setQuitando(""); onQuitar(s); }}>Sí, quitar</button>
+                  <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => setQuitando("")}>No</button>
+                </span>
+              : <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => setQuitando(s.id)}>Quitar</button>}
+          </div>
+        ))}
+        {!soportes.length && <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Sin adjuntos. Sube la foto o el PDF de la liquidación de este período; queda guardado aquí como evidencia.</div>}
+      </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
         <button type="button" disabled={ocupado} style={boton("verde")} onClick={() => onGuardar(p.clave, datos("Confirmado"))}>Confirmar período</button>
         <button type="button" disabled={ocupado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("Corregido"))}>Guardar corrección</button>
@@ -102,7 +149,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar }) {
   );
 }
 
-function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPersona, onResolver }) {
+function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar }) {
   const linea = lineaDeTiempo(d);
   const tras = traslados(d);
   const est = estadoPersona(d);
@@ -142,14 +189,14 @@ function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPerson
           <button type="button" disabled={ocupado} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id)}>Ya lo revisé</button>
         </div>
       ))}
-      {(d.periodos || []).map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}`} p={p} atlas={atlas} ocupado={ocupado} onGuardar={onGuardarPeriodo} />)}
+      {(d.periodos || []).map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}`} p={p} atlas={atlas} ocupado={ocupado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} />)}
       {error ? <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>{error}</div> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
         <button type="button" disabled={ocupado} style={boton("verde")} onClick={onConfirmarPersona}>Confirmar persona (todos los períodos)</button>
       </div>
       <div style={{ marginTop: 18, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontSize: 12.5, color: C.slate }}>
         <b style={{ color: C.ink }}>Liquidaciones y soportes</b><br />
-        Las liquidaciones de 2026 ya están en ATLAS (Nómina → Liquidación de Trabajador). Adjuntar foto o PDF de liquidaciones antiguas llega en la siguiente entrega; mientras tanto, anota la evidencia en cada período.
+        Las liquidaciones de 2026 ya están en ATLAS (Nómina → Liquidación de Trabajador). Las liquidaciones antiguas (foto o PDF) se adjuntan dentro de cada período, con el botón «Adjuntar liquidación».
       </div>
     </div>
   );
@@ -158,6 +205,8 @@ function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPerson
 export default function DepuracionTrabajadores({ currentUser, esAdmin = false, onVolver, onLogout }) {
   const { lista: personasRaw, error: errP } = useColeccion(COL);
   const { lista: trabajadores } = useColeccion("nomina_trabajadores");
+  const { lista: soportes } = useColeccion(COL_SOPORTES);
+  const [subiendoClave, setSubiendoClave] = useState("");
   const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "" });
   const [selId, setSelId] = useState("");
   const [ocupado, setOcupado] = useState(false);
@@ -186,6 +235,41 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     setOcupado(false);
   }
   const ahora = () => new Date().toISOString();
+  // Adjuntar fotos / PDF de liquidaciones a un período (Storage + un documento por archivo).
+  async function subirSoportes(periodo, archivos) {
+    if (!sel) return;
+    setSubiendoClave(periodo.clave); setError("");
+    const fallos = [];
+    for (const f of archivos) {
+      const v = validarSoporte(f);
+      if (!v.ok) { fallos.push(v.error); continue; }
+      try {
+        const prep = await prepararArchivo(f);
+        const ruta = rutaSoporte(sel.cedula, prep.nombre, Date.now());
+        const r = storageRef(storage, ruta);
+        await uploadBytes(r, prep.blob, { contentType: prep.tipo });
+        const url = await getDownloadURL(r);
+        await setDoc(doc(collection(db, COL_SOPORTES)), {
+          personaId: sel.id, cedula: sel.cedula, periodoClave: periodo.clave, empresa: periodo.empresa,
+          nombre: f.name, tipo: prep.tipo, tam: prep.blob.size, ruta, url, subidoPor: quien, subidoEn: ahora(),
+        });
+      } catch (e) {
+        console.error(e);
+        fallos.push(`No se pudo subir «${f.name}». Revisa tu conexión; si sigue fallando, avisa al administrador (puede ser el permiso de Storage).`);
+      }
+    }
+    if (fallos.length) setError(fallos.join(" "));
+    setSubiendoClave("");
+  }
+  async function quitarSoporte(s) {
+    setError("");
+    try {
+      try { await deleteObject(storageRef(storage, s.ruta)); } catch (e) { /* si el archivo ya no está, igual se quita el registro */ }
+      await deleteDoc(doc(db, COL_SOPORTES, s.id));
+    } catch (e) {
+      console.error(e); setError("No se pudo quitar el adjunto. Inténtalo otra vez.");
+    }
+  }
   function guardarPeriodo(clave, datos) {
     const r = aplicarRevision(sel, clave, datos, quien, ahora());
     if (!r.ok) { setError(r.error); return; }
@@ -338,7 +422,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
               </div>
             </div>
             {sel ? (
-              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} />
+              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}
