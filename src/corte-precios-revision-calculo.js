@@ -118,3 +118,79 @@ export function planActualizarPreciosCorte({ pedidos, refsMarcadas, precioNuevoP
   });
   return { cambios, pedidosActualizados: cambios.length, cortesActualizados, refsActualizadas, deltaIngreso };
 }
+
+// ─── Ingreso desfasado (2026-12-04) ──────────────────────────────────────────
+// Al corregir cantidades o quitar una referencia de un corte ya registrado, el
+// ingreso (ingresoCorte) quedaba como estaba mientras las unidades cambiaban:
+// el Precio/prenda promedio salía mal (ej. 644 uds con ingreso de 576 × $200 =
+// $179 por prenda). Estas funciones lo detectan y lo corrigen.
+export const claveCorte = (pedidoId, corte, idx) => `${pedidoId}__${corte.id || `i${idx}`}`;
+const sumaRefs = (c) => (c.refs || []).reduce((s, r) => s + num(r.total), 0);
+const ingresoDeRefs = (c) => (c.refs || []).reduce((s, r) => s + num(r.total) * num(r.precio), 0);
+
+// estado: "corregible" (las unidades de las líneas cuadran con totalUnidades: se recalcula el ingreso)
+//         "revisar" (totalUnidades no cuadra con las líneas: se muestra pero no se corrige solo).
+export function analizarIngresosDesfasados({ pedidos }) {
+  const filas = [];
+  (pedidos || []).forEach((p) => {
+    (p.cortesRealizados || []).forEach((c, idx) => {
+      const unidadesLineas = sumaRefs(c);
+      const calculado = ingresoDeRefs(c);
+      const guardado = num(c.ingresoCorte);
+      const diferencia = calculado - guardado;
+      if (Math.abs(diferencia) < 1) return;
+      const cuadra = c.totalUnidades == null || num(c.totalUnidades) === unidadesLineas;
+      filas.push({
+        clave: claveCorte(p.id, c, idx),
+        pedidoId: p.id,
+        pedido: p.numero || p.id,
+        corteId: c.id,
+        fecha: c.fecha || "",
+        lote: c.lote || "",
+        refs: [...new Set((c.refs || []).map((r) => refKey(r.ref)).filter(Boolean))],
+        unidadesLineas,
+        totalUnidades: num(c.totalUnidades),
+        ingresoGuardado: guardado,
+        ingresoCalculado: calculado,
+        diferencia,
+        estado: cuadra ? "corregible" : "revisar",
+      });
+    });
+  });
+  filas.sort((a, b) => Math.abs(b.diferencia) - Math.abs(a.diferencia));
+  return filas;
+}
+
+export function planCorregirIngresosCorte({ pedidos, clavesMarcadas }) {
+  const marcadas = clavesMarcadas instanceof Set ? clavesMarcadas : new Set(clavesMarcadas || []);
+  const cambios = [];
+  let cortesActualizados = 0;
+  let deltaIngreso = 0;
+  (pedidos || []).forEach((p) => {
+    let cambio = false;
+    const cortesNuevos = (p.cortesRealizados || []).map((c, idx) => {
+      if (!marcadas.has(claveCorte(p.id, c, idx))) return c;
+      if (c.totalUnidades != null && num(c.totalUnidades) !== sumaRefs(c)) return c; // «revisar»: no se toca solo
+      const nuevo = ingresoDeRefs(c);
+      if (Math.abs(nuevo - num(c.ingresoCorte)) < 1) return c;
+      cambio = true;
+      cortesActualizados++;
+      deltaIngreso += nuevo - num(c.ingresoCorte);
+      return { ...c, ingresoCorte: nuevo };
+    });
+    if (cambio) cambios.push({ pedidoId: p.id, cortesRealizados: cortesNuevos });
+  });
+  return { cambios, pedidosActualizados: cambios.length, cortesActualizados, deltaIngreso };
+}
+
+export function aplicarCambiosAPedidos(pedidos, cambios) {
+  const por = new Map((cambios || []).map((c) => [c.pedidoId, c.cortesRealizados]));
+  return (pedidos || []).map((p) => (por.has(p.id) ? { ...p, cortesRealizados: por.get(p.id) } : p));
+}
+
+// Une dos listas de cambios; si un pedido está en ambas, gana la segunda (calculada sobre la primera).
+export function fusionarCambios(primeros, segundos) {
+  const m = new Map((primeros || []).map((c) => [c.pedidoId, c]));
+  (segundos || []).forEach((c) => m.set(c.pedidoId, c));
+  return [...m.values()];
+}

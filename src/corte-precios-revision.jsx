@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { collection, getDocs, doc, setDoc } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
-import { analizarPreciosCorte, planActualizarPreciosCorte, refsDeBusqueda, claveBusquedaRef } from "./corte-precios-revision-calculo";
+import { analizarPreciosCorte, planActualizarPreciosCorte, refsDeBusqueda, claveBusquedaRef, analizarIngresosDesfasados, planCorregirIngresosCorte, aplicarCambiosAPedidos, fusionarCambios } from "./corte-precios-revision-calculo";
 
 // (2026-12-03, a pedido de Fredy) Botón + ventana «Revisar precios de corte»:
 // muestra, por referencia, con qué precio quedaron guardados los cortes frente
@@ -25,6 +25,7 @@ export default function RevisionPreciosCorte({ pedidos, db, functionsClient, pue
   const [texto, setTexto] = useState("");
   const [soloDiferencias, setSoloDiferencias] = useState(true);
   const [marcadas, setMarcadas] = useState(() => new Set());
+  const [marcadasCortes, setMarcadasCortes] = useState(() => new Set());
   const [guardando, setGuardando] = useState(false);
   const [resultado, setResultado] = useState(null);
 
@@ -68,11 +69,36 @@ export default function RevisionPreciosCorte({ pedidos, db, functionsClient, pue
   const actualizables = visibles.filter((f) => f.estado === "actualizar");
   const marcadasValidas = actualizables.filter((f) => marcadas.has(f.ref));
   const impactoMarcado = marcadasValidas.reduce((s, f) => s + f.impacto, 0);
+  // Cortes cuyo ingreso guardado no cuadra con unidades × precio (corregir cantidades dejaba el ingreso viejo).
+  const desfasados = useMemo(() => analizarIngresosDesfasados({ pedidos }), [pedidos]);
+  const desfasadosVisibles = useMemo(
+    () => desfasados.filter((d) => (claves.length ? d.refs.some((r) => claves.some((k) => claveBusquedaRef(r).includes(k))) : true)),
+    [desfasados, claves]
+  );
+  const corregibles = desfasadosVisibles.filter((d) => d.estado === "corregible");
+  const cortesMarcados = corregibles.filter((d) => marcadasCortes.has(d.clave));
+  const impactoCortes = cortesMarcados.reduce((s, d) => s + d.diferencia, 0);
+  const totalMarcadas = marcadasValidas.length + cortesMarcados.length;
 
   function alternar(ref) {
     setMarcadas((m) => {
       const n = new Set(m);
       if (n.has(ref)) n.delete(ref); else n.add(ref);
+      return n;
+    });
+  }
+  function alternarCorte(clave) {
+    setMarcadasCortes((m) => {
+      const n = new Set(m);
+      if (n.has(clave)) n.delete(clave); else n.add(clave);
+      return n;
+    });
+  }
+  function marcarTodosCortes() {
+    setMarcadasCortes((m) => {
+      const n = new Set(m);
+      const todos = corregibles.every((d) => n.has(d.clave));
+      corregibles.forEach((d) => (todos ? n.delete(d.clave) : n.add(d.clave)));
       return n;
     });
   }
@@ -85,20 +111,34 @@ export default function RevisionPreciosCorte({ pedidos, db, functionsClient, pue
     });
   }
   async function actualizar() {
-    if (!puedeEditar || !marcadasValidas.length) return;
+    if (!puedeEditar || !totalMarcadas) return;
+    // 1) precios por referencia; 2) ingresos desfasados sobre el resultado del paso 1 (no se pisan entre sí).
     const refs = new Set(marcadasValidas.map((f) => f.ref));
     const nuevos = new Map(marcadasValidas.map((f) => [f.ref, f.precioNuevo]));
-    const plan = planActualizarPreciosCorte({ pedidos, refsMarcadas: refs, precioNuevoPorRef: nuevos });
-    if (!plan.cortesActualizados) return;
-    const lista = marcadasValidas.map((f) => `${f.ref} → ${fmtCOP(f.precioNuevo)}`).join(", ");
-    if (!window.confirm(`Se actualizarán ${plan.refsActualizadas} línea(s) de ${plan.cortesActualizados} corte(s) en ${plan.pedidosActualizados} pedido(s): ${lista}.\n\nEl ingreso de corte cambia en ${fmtCOP(plan.deltaIngreso)}. ¿Continuar?`)) return;
+    const plan1 = planActualizarPreciosCorte({ pedidos, refsMarcadas: refs, precioNuevoPorRef: nuevos });
+    const plan2 = planCorregirIngresosCorte({ pedidos: aplicarCambiosAPedidos(pedidos, plan1.cambios), clavesMarcadas: new Set(cortesMarcados.map((d) => d.clave)) });
+    const cambios = fusionarCambios(plan1.cambios, plan2.cambios);
+    if (!cambios.length) return;
+    const plan = {
+      cambios,
+      pedidosActualizados: cambios.length,
+      cortesActualizados: plan1.cortesActualizados + plan2.cortesActualizados,
+      refsActualizadas: plan1.refsActualizadas,
+      cortesIngresoCorregido: plan2.cortesActualizados,
+      deltaIngreso: plan1.deltaIngreso + plan2.deltaIngreso,
+    };
+    const partes = [];
+    if (plan1.cortesActualizados) partes.push(`precio de ${marcadasValidas.map((f) => `${f.ref} → ${fmtCOP(f.precioNuevo)}`).join(", ")} (${plan1.cortesActualizados} corte(s))`);
+    if (plan2.cortesActualizados) partes.push(`ingreso de ${plan2.cortesActualizados} corte(s) desfasado(s)`);
+    if (!window.confirm(`Se va a corregir: ${partes.join(" y ")}, en ${cambios.length} pedido(s).\n\nEl ingreso de corte cambia en ${fmtCOP(plan.deltaIngreso)}. ¿Continuar?`)) return;
     setGuardando(true);
     try {
-      for (const c of plan.cambios) {
+      for (const c of cambios) {
         await setDoc(doc(db, "pedidos_activos", c.pedidoId), { cortesRealizados: c.cortesRealizados }, { merge: true });
       }
       setResultado(plan);
       setMarcadas(new Set());
+      setMarcadasCortes(new Set());
     } catch (err) {
       setAviso(`No se pudo guardar: ${err?.message || err}`);
     } finally {
@@ -148,7 +188,7 @@ export default function RevisionPreciosCorte({ pedidos, db, functionsClient, pue
             {aviso && <div style={{ margin: "10px 20px 0", padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>{aviso}</div>}
             {resultado && (
               <div style={{ margin: "10px 20px 0", padding: "8px 12px", background: C.greenBg, color: C.green, borderRadius: 8, fontSize: 12.5, fontWeight: 700 }}>
-                ✓ Se actualizaron {resultado.refsActualizadas} línea(s) en {resultado.cortesActualizados} corte(s) de {resultado.pedidosActualizados} pedido(s). El ingreso de corte cambió en {fmtCOP(resultado.deltaIngreso)}.
+                ✓ Se corrigieron {resultado.cortesActualizados} corte(s) en {resultado.pedidosActualizados} pedido(s). El ingreso de corte cambió en {fmtCOP(resultado.deltaIngreso)}.
               </div>
             )}
             <div style={{ overflow: "auto", padding: "8px 20px 0", flex: 1 }}>
@@ -200,15 +240,55 @@ export default function RevisionPreciosCorte({ pedidos, db, functionsClient, pue
                   </tbody>
                 </table>
               )}
+              {desfasadosVisibles.length > 0 && (
+                <div style={{ margin: "18px 0 10px" }}>
+                  <div style={{ fontSize: 14, fontWeight: 900, color: C.ink }}>Cortes con ingreso desfasado ({desfasadosVisibles.length})</div>
+                  <div style={{ fontSize: 12, color: C.slate, margin: "3px 0 8px", maxWidth: 780 }}>
+                    El ingreso guardado de estos cortes no es igual a unidades × precio de sus líneas (pasa cuando se corrigieron cantidades después de registrar el corte). Por eso el Precio/prenda promedio sale distinto al de la ficha.
+                  </div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 820 }}>
+                    <thead>
+                      <tr>
+                        <th style={th}><input type="checkbox" aria-label="Marcar todos los cortes" onChange={marcarTodosCortes} checked={corregibles.length > 0 && corregibles.every((d) => marcadasCortes.has(d.clave))} disabled={!corregibles.length || !puedeEditar} /></th>
+                        <th style={th}>Pedido</th>
+                        <th style={th}>Referencia</th>
+                        <th style={th}>Fecha · lote</th>
+                        <th style={{ ...th, textAlign: "right" }}>Unidades</th>
+                        <th style={{ ...th, textAlign: "right" }}>Ingreso guardado</th>
+                        <th style={{ ...th, textAlign: "right" }}>Ingreso correcto</th>
+                        <th style={{ ...th, textAlign: "right" }}>Diferencia</th>
+                        <th style={th}>Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {desfasadosVisibles.map((d) => (
+                        <tr key={d.clave}>
+                          <td style={td}><input type="checkbox" aria-label={`Marcar corte ${d.pedido} ${d.fecha}`} checked={marcadasCortes.has(d.clave)} onChange={() => alternarCorte(d.clave)} disabled={d.estado !== "corregible" || !puedeEditar} /></td>
+                          <td style={{ ...td, fontWeight: 800 }}>{d.pedido}</td>
+                          <td style={td}>{d.refs.join(", ") || "—"}</td>
+                          <td style={td}>{d.fecha || "—"}{d.lote ? ` · lote ${d.lote}` : ""}</td>
+                          <td style={{ ...td, textAlign: "right" }}>{fmtNum(d.unidadesLineas)}</td>
+                          <td style={{ ...td, textAlign: "right" }}>{fmtCOP(d.ingresoGuardado)}</td>
+                          <td style={{ ...td, textAlign: "right" }}>{fmtCOP(d.ingresoCalculado)}</td>
+                          <td style={{ ...td, textAlign: "right", fontWeight: 700, color: d.diferencia > 0 ? C.green : C.red }}>{fmtCOP(d.diferencia)}</td>
+                          <td style={td}>
+                            {d.estado === "corregible" ? <span style={{ color: C.amber, fontWeight: 700 }}>Se recalcula</span> : <span style={{ color: C.red, fontWeight: 700 }} title={`El corte dice ${fmtNum(d.totalUnidades)} unidades pero sus líneas suman ${fmtNum(d.unidadesLineas)}`}>Revisar a mano ({fmtNum(d.totalUnidades)} vs {fmtNum(d.unidadesLineas)} uds)</span>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
             <div style={{ padding: "12px 20px", borderTop: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <span style={{ fontSize: 12.5, color: C.slate }}>
-                {puedeEditar ? `${marcadasValidas.length} marcada(s) · cambio en ingreso ${fmtCOP(impactoMarcado)}` : "Solo el administrador puede actualizar los precios."}
+                {puedeEditar ? `${totalMarcadas} marcada(s) · cambio en ingreso ${fmtCOP(impactoMarcado + impactoCortes)}` : "Solo el administrador puede actualizar los precios."}
               </span>
               <div style={{ display: "flex", gap: 8 }}>
                 <button onClick={() => setAbierto(false)} style={{ padding: "8px 14px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.white, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Cerrar</button>
                 {puedeEditar && (
-                  <button onClick={actualizar} disabled={!marcadasValidas.length || guardando} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: marcadasValidas.length && !guardando ? C.ink : C.border, color: C.white, fontWeight: 800, fontSize: 13, cursor: marcadasValidas.length && !guardando ? "pointer" : "default" }}>
+                  <button onClick={actualizar} disabled={!totalMarcadas || guardando} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: totalMarcadas && !guardando ? C.ink : C.border, color: C.white, fontWeight: 800, fontSize: 13, cursor: totalMarcadas && !guardando ? "pointer" : "default" }}>
                     {guardando ? "Guardando…" : "Actualizar marcadas"}
                   </button>
                 )}

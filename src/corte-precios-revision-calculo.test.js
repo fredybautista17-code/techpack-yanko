@@ -58,3 +58,41 @@ describe("revisión de precios de corte", () => {
     expect(refsDeBusqueda("")).toEqual([]);
   });
 });
+
+import { analizarIngresosDesfasados, planCorregirIngresosCorte, aplicarCambiosAPedidos, fusionarCambios } from "./corte-precios-revision-calculo";
+
+describe("ingreso desfasado de cortes", () => {
+  // Caso real de Fredy: 644 unidades a $200 pero el ingreso guardado es de 576 unidades.
+  const ped = [
+    { id: "p1996", numero: "1996", cortesRealizados: [
+      { id: "a", fecha: "2026-12-02", totalUnidades: 644, ingresoCorte: 115200, refs: [{ ref: "981182", total: 644, precio: 200 }] },
+      { id: "b", fecha: "2026-12-01", totalUnidades: 100, ingresoCorte: 20000, refs: [{ ref: "981182", total: 100, precio: 200 }] },
+      { id: "c", fecha: "2026-12-01", totalUnidades: 90, ingresoCorte: 10000, refs: [{ ref: "X", total: 80, precio: 100 }] },
+    ] },
+  ];
+  test("detecta el desfase y diferencia el caso corregible del que hay que revisar", () => {
+    const f = analizarIngresosDesfasados({ pedidos: ped });
+    expect(f).toHaveLength(2);
+    const a = f.find((x) => x.corteId === "a");
+    expect(a.estado).toBe("corregible");
+    expect(a.diferencia).toBe(13600);
+    expect(a.ingresoCalculado).toBe(128800);
+    expect(f.find((x) => x.corteId === "c").estado).toBe("revisar");
+  });
+  test("corrige solo lo marcado y no toca los «revisar»", () => {
+    const plan = planCorregirIngresosCorte({ pedidos: ped, clavesMarcadas: new Set(["p1996__a", "p1996__c"]) });
+    expect(plan.cortesActualizados).toBe(1);
+    expect(plan.deltaIngreso).toBe(13600);
+    const cortes = plan.cambios[0].cortesRealizados;
+    expect(cortes[0].ingresoCorte).toBe(128800);
+    expect(cortes[2].ingresoCorte).toBe(10000);
+  });
+  test("aplicar y fusionar cambios", () => {
+    const p1 = [{ pedidoId: "p1996", cortesRealizados: [{ id: "x" }] }, { pedidoId: "otro", cortesRealizados: [] }];
+    const p2 = [{ pedidoId: "p1996", cortesRealizados: [{ id: "y" }] }];
+    const f = fusionarCambios(p1, p2);
+    expect(f).toHaveLength(2);
+    expect(f.find((c) => c.pedidoId === "p1996").cortesRealizados[0].id).toBe("y");
+    expect(aplicarCambiosAPedidos(ped, p2)[0].cortesRealizados[0].id).toBe("y");
+  });
+});

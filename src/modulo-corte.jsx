@@ -10291,8 +10291,10 @@ export default function ModuloCorte({ currentUser, onLogout, onVolver, puedeApro
       cortesActualizados = pedido.cortesRealizados.filter((c) => c.id !== corteId);
     } else {
       const totalUnidades = refsRestantes.reduce((s, r) => s + (r.total || 0), 0);
+      // (2026-12-04) El ingreso del corte se recalcula con lo que queda (antes quedaba el de antes de quitar la referencia).
+      const ingresoCorte = refsRestantes.reduce((s, r) => s + (Number(r.total) || 0) * (Number(r.precio) || 0), 0);
       cortesActualizados = pedido.cortesRealizados.map((c) =>
-        c.id === corteId ? { ...c, refs: refsRestantes, totalUnidades } : c
+        c.id === corteId ? { ...c, refs: refsRestantes, totalUnidades, ingresoCorte } : c
       );
     }
     const totalPedido = pedido.referencias.reduce((s, r) => s + r.total, 0);
@@ -10345,12 +10347,25 @@ export default function ModuloCorte({ currentUser, onLogout, onVolver, puedeApro
     if (!pedido) return;
     const corte = (pedido.cortesRealizados || []).find((c) => c.id === corteId);
     if (!corte) return;
+    // (2026-12-04, a pedido de Fredy) Al corregir cantidades el ingreso del corte
+    // también se recalcula (unidades × precio de cada línea); antes quedaba el
+    // ingreso original y el precio/prenda promedio salía mal (ej. $179 en vez de $200).
+    // Un color agregado al corregir no trae precio: se toma el de otra línea del
+    // mismo corte con la misma referencia o, si no hay, el del archivo de Precios Corte.
+    const precioDeRef = (ref) => {
+      const otra = (corte.refs || []).find((x) => String(x.ref).trim() === String(ref).trim() && Number(x.precio) > 0);
+      if (otra) return Number(otra.precio);
+      const delArchivo = typeof preciosMap !== "undefined" && preciosMap?.get ? preciosMap.get(String(ref).trim()) : 0;
+      return Number(delArchivo) || 0;
+    };
+    refsEditados = refsEditados.map((r) => (Number(r.precio) > 0 ? r : { ...r, precio: precioDeRef(r.ref) }));
     const totalUnidades = refsEditados.reduce((s, r) => s + (r.total || 0), 0);
+    const ingresoCorte = refsEditados.reduce((s, r) => s + (Number(r.total) || 0) * (Number(r.precio) || 0), 0);
     // El cortador es opcional de corregir — si no se tocó el desplegable
     // (undefined) se deja el que ya tenía; si se dejó en blanco a propósito
     // queda sin asignar.
     const cortesActualizados = pedido.cortesRealizados.map((c) =>
-      c.id === corteId ? { ...c, refs: refsEditados, totalUnidades, cortador: cortadorNuevo !== undefined ? cortadorNuevo : c.cortador } : c
+      c.id === corteId ? { ...c, refs: refsEditados, totalUnidades, ingresoCorte, cortador: cortadorNuevo !== undefined ? cortadorNuevo : c.cortador } : c
     );
     const totalPedido = pedido.referencias.reduce((s, r) => s + r.total, 0);
     const totalC = cortesActualizados.reduce((s, c) => s + (c.totalUnidades || 0), 0);
