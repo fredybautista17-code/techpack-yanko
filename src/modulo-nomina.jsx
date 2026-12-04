@@ -5144,9 +5144,9 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
 // uso para autorizar un permiso por encima del tope mensual. Los códigos
 // los guarda/valida el servidor (nominaPermiso* en functions/index.js).
 // ─── AUTORIZACIONES CON CÓDIGO (2026-12-04, a pedido de Fredy) ───
-// Cuatro acciones delicadas piden un código de UN SOLO USO que genera gerencia (pantalla «Códigos de autorización»):
-// enviar a vacaciones, retirar, reactivar y abrir una quincena cerrada. El administrador entra directo, sin código, pero
-// queda registrado. El servidor valida y consume el código (nominaAutorizacionUsar).
+// Cuatro acciones delicadas piden UNA clave fija que solo el administrador pone y cambia (pantalla «Códigos de autorización»):
+// enviar a vacaciones, retirar, reactivar y abrir una quincena cerrada. El administrador entra directo, sin clave, pero
+// queda registrado. El servidor valida la clave (nominaAutorizacionUsar): 5 fallos = 10 minutos de bloqueo.
 const AutorizacionCtx = createContext({ esAdmin: false });
 const ACCIONES_AUTORIZACION = {
   permiso: "Permiso extra",
@@ -5154,6 +5154,7 @@ const ACCIONES_AUTORIZACION = {
   retiro: "Retirar trabajador",
   reactivar: "Reactivar trabajador",
   abrir_quincena: "Abrir quincena cerrada",
+  clave_cambio: "Cambio de clave",
 };
 function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoId, tipo, detalle, onOk, onClose }) {
   const { esAdmin } = useContext(AutorizacionCtx);
@@ -5190,8 +5191,8 @@ function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoI
       {esAdmin ? (
         <div style={{ fontSize: 13, color: C.slate, marginBottom: 12 }}>{enviando && !error ? "Registrando tu autorización…" : "Eres administrador: no necesitas código, pero queda registrado."}</div>
       ) : (
-        <Field label="Código de autorización (lo da gerencia, sirve una sola vez)">
-          <FInput value={codigo} onChange={(v) => setCodigo(String(v).toUpperCase())} placeholder="AU-XXXXXX" />
+        <Field label="Clave de autorización (la da gerencia)">
+          <FInput type="password" value={codigo} onChange={setCodigo} placeholder="Clave" />
         </Field>
       )}
       {error && <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, background: C.redBg, borderRadius: 8, padding: "8px 12px", marginBottom: 12 }}>🚫 {error}</div>}
@@ -5203,9 +5204,7 @@ function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoI
   );
 }
 function CodigosPermisoView({ trabajadores, ausencias, tope }) {
-  const [accion, setAccion] = useState("permiso");
-  const [tipoQ, setTipoQ] = useState("fiscal");
-  const [periodoQ, setPeriodoQ] = useState("");
+  const { esAdmin } = useContext(AutorizacionCtx);
   const [trabId, setTrabId] = useState("");
   const [mes, setMes] = useState(today().slice(0, 7));
   const [generando, setGenerando] = useState(false);
@@ -5216,12 +5215,20 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
   const [copiado, setCopiado] = useState(false);
   const [topeEdit, setTopeEdit] = useState(String(tope));
   const [topeMsg, setTopeMsg] = useState("");
+  // Clave fija de autorización (solo el administrador la cambia).
+  const [claveEstado, setClaveEstado] = useState(null); // { configurada, actualizadaPor, actualizadaEn }
+  const [claveNueva, setClaveNueva] = useState("");
+  const [claveRepetir, setClaveRepetir] = useState("");
+  const [claveGuardando, setClaveGuardando] = useState(false);
+  const [claveMsg, setClaveMsg] = useState({ ok: true, texto: "" });
   useEffect(() => { setTopeEdit(String(tope)); }, [tope]);
   async function cargar() {
     setCargando(true);
     try {
       const resp = await httpsCallable(functionsClient, "nominaPermisoCodigoListar")({});
       setLista(resp.data?.codigos || []);
+      const est = await httpsCallable(functionsClient, "nominaClaveFijaEstado")({});
+      setClaveEstado(est.data || { configurada: false });
       setError("");
     } catch (err) {
       setError(err?.message || String(err));
@@ -5231,30 +5238,14 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
   }
   useEffect(() => { cargar(); }, []);
   const trabajador = trabajadores.find((t) => t.id === trabId);
-  const esQuincena = accion === "abrir_quincena";
-  // Últimas 8 quincenas (la actual y las anteriores) para escoger a cuál sirve el código.
-  const opcionesQuincena = (() => {
-    const hoy = today();
-    let y = Number(hoy.slice(0, 4)), m = Number(hoy.slice(5, 7)), q = Number(hoy.slice(8, 10)) <= 15 ? 1 : 2;
-    const o = [];
-    for (let k = 0; k < 8; k++) {
-      const id = `${y}-${String(m).padStart(2, "0")}-Q${q}`;
-      o.push({ value: id, label: id });
-      if (q === 2) q = 1; else { q = 2; m -= 1; if (m === 0) { m = 12; y -= 1; } }
-    }
-    return o;
-  })();
   const usados = trabajador ? contarPermisosDelMes(ausencias, { trabajadorId: trabajador.id, nombreLibre: "", mes }) : 0;
   async function generar() {
-    if (esQuincena ? !periodoQ : (!trabajador || (accion === "permiso" && !/^\d{4}-\d{2}$/.test(mes)))) return;
+    if (!trabajador || !/^\d{4}-\d{2}$/.test(mes)) return;
     setGenerando(true);
     setError("");
     try {
-      const etiq = esQuincena ? `${periodoQ} · ${ETIQUETA_CLAVE_QUINCENA[tipoQ] || tipoQ}` : trabajador.nombre;
-      const resp = accion === "permiso"
-        ? await httpsCallable(functionsClient, "nominaPermisoCodigoGenerar")({ trabajadorId: trabajador.id, nombre: trabajador.nombre, mes })
-        : await httpsCallable(functionsClient, "nominaAutorizacionGenerar")(esQuincena ? { accion, periodoId: periodoQ, tipo: tipoQ, nombre: ETIQUETA_CLAVE_QUINCENA[tipoQ] || tipoQ } : { accion, trabajadorId: trabajador.id, nombre: trabajador.nombre });
-      setRecien({ codigo: resp.data.codigo, nombre: etiq, mes: accion === "permiso" ? mes : "", accion });
+      const resp = await httpsCallable(functionsClient, "nominaPermisoCodigoGenerar")({ trabajadorId: trabajador.id, nombre: trabajador.nombre, mes });
+      setRecien({ codigo: resp.data.codigo, nombre: trabajador.nombre, mes });
       setCopiado(false);
       cargar();
     } catch (err) {
@@ -5284,60 +5275,80 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
       setTopeMsg(err?.message || "No se pudo guardar.");
     }
   }
-  const colorEstado = { pendiente: C.amber, usado: C.green, anulado: C.slate };
+  async function guardarClave() {
+    if (claveNueva.trim().length < 4) { setClaveMsg({ ok: false, texto: "La clave debe tener al menos 4 caracteres." }); return; }
+    if (claveNueva !== claveRepetir) { setClaveMsg({ ok: false, texto: "Las dos claves no coinciden." }); return; }
+    setClaveGuardando(true);
+    setClaveMsg({ ok: true, texto: "" });
+    try {
+      await httpsCallable(functionsClient, "nominaClaveFijaCambiar")({ clave: claveNueva });
+      setClaveNueva("");
+      setClaveRepetir("");
+      setClaveMsg({ ok: true, texto: "✅ Clave guardada. La anterior ya no sirve." });
+      cargar();
+    } catch (err) {
+      setClaveMsg({ ok: false, texto: err?.message || "No se pudo guardar la clave." });
+    } finally {
+      setClaveGuardando(false);
+    }
+  }
+  const colorEstado = { pendiente: C.amber, usado: C.green, anulado: C.slate, fallido: C.red };
   return (
     <div style={{ maxWidth: 900 }}>
+      <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, padding: 16, marginBottom: 16 }}>
+        <div style={{ fontWeight: 800, color: C.ink, marginBottom: 6 }}>🔐 Clave de autorización</div>
+        <div style={{ fontSize: 12, color: C.slate, marginBottom: 12, maxWidth: 760 }}>
+          Una sola clave fija que piden <strong>enviar a vacaciones</strong>, <strong>retirar</strong>, <strong>reactivar</strong> y <strong>abrir una quincena cerrada</strong>. No cambia hasta que el administrador la cambie. El administrador no la necesita: entra directo y queda en el registro. Quien se equivoque 5 veces queda bloqueado 10 minutos.
+        </div>
+        <div style={{ fontSize: 12.5, fontWeight: 700, color: claveEstado?.configurada ? C.green : C.amber, marginBottom: 10 }}>
+          {claveEstado == null ? "Consultando…" : claveEstado.configurada ? `Clave definida · la cambió ${claveEstado.actualizadaPor || "—"} el ${fmtFechaISO(String(claveEstado.actualizadaEn || "").slice(0, 10))}` : "Todavía no hay clave: nadie (salvo el administrador) puede autorizar."}
+        </div>
+        {esAdmin ? (
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div style={{ flex: "1 1 200px" }}>
+              <Field label={claveEstado?.configurada ? "Clave nueva" : "Definir la clave"}><FInput type="password" value={claveNueva} onChange={setClaveNueva} placeholder="Mínimo 4 caracteres" /></Field>
+            </div>
+            <div style={{ flex: "1 1 200px" }}>
+              <Field label="Repite la clave"><FInput type="password" value={claveRepetir} onChange={setClaveRepetir} placeholder="Otra vez" /></Field>
+            </div>
+            <div style={{ marginBottom: 14 }}>
+              <Btn onClick={guardarClave} disabled={!claveNueva || !claveRepetir || claveGuardando}>{claveGuardando ? "Guardando…" : claveEstado?.configurada ? "Cambiar clave" : "Guardar clave"}</Btn>
+            </div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: C.slate }}>Solo el administrador puede ver este estado y cambiar la clave.</div>
+        )}
+        {claveMsg.texto && <div style={{ fontSize: 12.5, fontWeight: 700, color: claveMsg.ok ? C.green : C.red }}>{claveMsg.texto}</div>}
+        <div style={{ fontSize: 11.5, color: C.slate, marginTop: 6 }}>La clave se guarda cifrada: nadie puede leerla, ni el administrador. Si se olvida, se cambia por otra.</div>
+      </div>
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 760 }}>
-        Aquí gerencia genera los códigos de autorización. Sirven para: <strong>permisos extra</strong>, <strong>enviar a vacaciones</strong>, <strong>retirar</strong> o <strong>reactivar</strong> a un trabajador y <strong>abrir una quincena cerrada</strong>. Cada código es de <strong>un solo uso</strong> y solo sirve para esa acción y esa persona (o esa quincena). El administrador no necesita código: entra directo y queda en el registro de abajo.
-        <br />Permisos: cada trabajador puede tener {tope} permisos al mes sin autorización. Desde el siguiente, quien lo registra debe escribir un código que se genera acá. El código es de <strong>un solo uso</strong> y sirve solo para <strong>ese trabajador</strong> y <strong>ese mes</strong>.
+        Permisos: cada trabajador puede tener {tope} permisos al mes sin autorización. Desde el siguiente, quien lo registra debe escribir un código que se genera acá. El código es de <strong>un solo uso</strong> y sirve solo para <strong>ese trabajador</strong> y <strong>ese mes</strong>.
       </div>
       <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, padding: 16, marginBottom: 16 }}>
-        <div style={{ fontWeight: 800, color: C.ink, marginBottom: 10 }}>Generar un código</div>
+        <div style={{ fontWeight: 800, color: C.ink, marginBottom: 10 }}>Generar un código de permiso</div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
-          <div style={{ flex: "0 0 220px" }}>
-            <Field label="¿Qué autoriza?">
-              <FSel value={accion} onChange={(v) => { setAccion(v); setRecien(null); }} options={Object.entries(ACCIONES_AUTORIZACION).map(([value, label]) => ({ value, label }))} />
+          <div style={{ flex: "1 1 260px" }}>
+            <Field label="Trabajador">
+              <FSel value={trabId} onChange={setTrabId} options={trabajadores.map((t) => ({ value: t.id, label: t.nombre }))} placeholder="Selecciona..." />
             </Field>
           </div>
-          {esQuincena ? (
-            <>
-              <div style={{ flex: "0 0 200px" }}>
-                <Field label="Nómina">
-                  <FSel value={tipoQ} onChange={setTipoQ} options={Object.entries(ETIQUETA_CLAVE_QUINCENA).map(([value, label]) => ({ value, label }))} />
-                </Field>
-              </div>
-              <div style={{ flex: "0 0 180px" }}>
-                <Field label="Quincena">
-                  <FSel value={periodoQ} onChange={setPeriodoQ} options={opcionesQuincena} placeholder="Selecciona..." />
-                </Field>
-              </div>
-            </>
-          ) : (
-            <div style={{ flex: "1 1 260px" }}>
-              <Field label="Trabajador">
-                <FSel value={trabId} onChange={setTrabId} options={trabajadores.map((t) => ({ value: t.id, label: t.nombre }))} placeholder="Selecciona..." />
-              </Field>
-            </div>
-          )}
-          {accion === "permiso" && (
-            <div style={{ flex: "0 0 160px" }}>
-              <Field label="Mes del permiso"><FInput type="month" value={mes} onChange={setMes} /></Field>
-            </div>
-          )}
+          <div style={{ flex: "0 0 160px" }}>
+            <Field label="Mes del permiso"><FInput type="month" value={mes} onChange={setMes} /></Field>
+          </div>
           <div style={{ marginBottom: 14 }}>
-            <Btn onClick={generar} disabled={(esQuincena ? !periodoQ : !trabajador) || generando}>{generando ? "Generando..." : "Generar código"}</Btn>
+            <Btn onClick={generar} disabled={!trabajador || generando}>{generando ? "Generando..." : "Generar código"}</Btn>
           </div>
         </div>
-        {accion === "permiso" && trabajador && (
+        {trabajador && (
           <div style={{ fontSize: 12, fontWeight: 700, color: usados >= tope ? C.amber : C.slate }}>
             {trabajador.nombre} lleva {usados} de {tope} permisos en {mes}.
           </div>
         )}
         {recien && (
           <div style={{ marginTop: 14, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 12, padding: 14 }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{ACCIONES_AUTORIZACION[recien.accion] || "Autorización"} · {recien.nombre}{recien.mes ? ` · ${recien.mes}` : ""}</div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>Código para {recien.nombre} · {recien.mes}</div>
             <div style={{ fontSize: 30, fontWeight: 900, letterSpacing: "0.08em", color: C.ink, margin: "6px 0" }}>{recien.codigo}</div>
-            <Btn small variant="secondary" onClick={() => copiar(`Código de autorización (${(ACCIONES_AUTORIZACION[recien.accion] || "permiso").toLowerCase()}) para ${recien.nombre}${recien.mes ? ` (${recien.mes})` : ""}: ${recien.codigo}. Sirve una sola vez.`)}>{copiado ? "✅ Copiado" : "Copiar mensaje"}</Btn>
+            <Btn small variant="secondary" onClick={() => copiar(`Código de autorización de permiso para ${recien.nombre} (${recien.mes}): ${recien.codigo}`)}>{copiado ? "✅ Copiado" : "Copiar mensaje"}</Btn>
           </div>
         )}
       </div>
@@ -5349,20 +5360,19 @@ function CodigosPermisoView({ trabajadores, ausencias, tope }) {
       </div>
       {error && <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, marginBottom: 12 }}>🚫 {error}</div>}
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-        <div style={{ fontWeight: 800, color: C.ink }}>Registro de códigos y autorizaciones</div>
+        <div style={{ fontWeight: 800, color: C.ink }}>Registro de autorizaciones</div>
         <Btn small variant="secondary" onClick={cargar}>{cargando ? "Cargando..." : "↻ Actualizar"}</Btn>
       </div>
       <Tabla
-        vacio={cargando ? "Cargando..." : "Todavía no se ha generado ningún código."}
+        vacio={cargando ? "Cargando..." : "Todavía no hay autorizaciones registradas."}
         columnas={[
-          { key: "codigo", label: "Código", render: (c) => <span style={{ fontWeight: 800, letterSpacing: "0.05em" }}>{c.codigo}</span> },
           { key: "accion", label: "Acción", render: (c) => ACCIONES_AUTORIZACION[c.accion || "permiso"] || c.accion },
           { key: "nombre", label: "Trabajador / quincena" },
           { key: "mes", label: "Mes", render: (c) => c.mes || "—" },
-          { key: "estado", label: "Estado", render: (c) => <span style={{ fontWeight: 700, color: c.directo ? C.slate : (colorEstado[c.estado] || C.slate) }}>{c.directo ? "directo (admin)" : c.estado}</span> },
-          { key: "creadoPor", label: "Lo generó", render: (c) => c.directo ? "—" : (c.creadoPor || "—") },
-          { key: "uso", label: "Uso", render: (c) => c.estado === "usado" ? `${c.usadoPor || "—"} · ${fmtFechaISO((c.usadoEn || "").slice(0, 10))}` : "—" },
-          { key: "acc", label: "", align: "right", render: (c) => c.estado === "pendiente" ? <span onClick={() => anular(c.codigo)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }}>Anular</span> : null },
+          { key: "estado", label: "Resultado", render: (c) => <span style={{ fontWeight: 700, color: c.estado === "usado" && c.directo ? C.slate : (colorEstado[c.estado] || C.slate) }}>{c.estado === "usado" && c.directo ? "admin (directo)" : c.estado === "usado" && c.accion && c.accion !== "permiso" ? "con clave" : c.estado}</span> },
+          { key: "creadoPor", label: "Código de permiso", render: (c) => (!c.accion || c.accion === "permiso") ? <span style={{ fontWeight: 800, letterSpacing: "0.05em" }}>{c.codigo}</span> : "—" },
+          { key: "uso", label: "Quién y cuándo", render: (c) => c.usadoEn ? `${c.usadoPor || "—"} · ${fmtFechaISO((c.usadoEn || "").slice(0, 10))} ${String(c.usadoEn).slice(11, 16)}` : (c.creadoPor ? `Lo generó ${c.creadoPor}` : "—") },
+          { key: "acc", label: "", align: "right", render: (c) => (!c.accion || c.accion === "permiso") && c.estado === "pendiente" ? <span onClick={() => anular(c.codigo)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }}>Anular</span> : null },
         ]}
         filas={lista}
       />

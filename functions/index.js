@@ -11138,19 +11138,25 @@ exports.nominaPermisoCodigoUsar = onCallAuth(
   }
 );
 
-// ─── CÓDIGOS DE AUTORIZACIÓN GENERALES (Nómina) ─────────────────────────
-// (2026-12-04, a pedido de Fredy) Mismo sistema de códigos de un solo uso,
-// ahora para cuatro acciones delicadas: enviar a vacaciones, retirar a un
-// trabajador, reactivarlo y abrir una quincena ya cerrada. El código va atado
-// a la acción y a UN trabajador (o a UNA quincena). El administrador no
-// necesita código: abre directo, pero queda registrado ("directo": true).
-// Todo vive en la misma colección protegida "nomina_codigos_permiso".
+// ─── AUTORIZACIÓN CON CLAVE FIJA (Nómina) ───────────────────────────────
+// (2026-12-04, a pedido de Fredy) Cuatro acciones delicadas piden UNA clave
+// fija: enviar a vacaciones, retirar, reactivar y abrir una quincena ya
+// cerrada. La clave no cambia hasta que el administrador la cambie. Se guarda
+// solo como hash (scrypt + sal) en la colección protegida
+// "nomina_codigos_permiso" (las reglas la cierran al navegador), así que nadie
+// la puede leer, ni siquiera el administrador: si se olvida, se cambia.
+// El administrador no necesita clave: entra directo y queda registrado.
+// 5 intentos fallidos bloquean 10 minutos a esa cuenta. Todo uso (y todo
+// intento fallido) queda en el registro de la misma colección.
 const ACCIONES_AUTORIZACION = {
   vacaciones: "Enviar a vacaciones",
   retiro: "Retirar trabajador",
   reactivar: "Reactivar trabajador",
   abrir_quincena: "Abrir quincena cerrada",
 };
+const CLAVE_FIJA_DOC = "_CLAVE_FIJA";
+const MAX_INTENTOS_CLAVE = 5;
+const BLOQUEO_CLAVE_MIN = 10;
 function claveAutorizacion(d) {
   const accion = String(d?.accion || "");
   if (accion === "abrir_quincena") {
@@ -11164,98 +11170,110 @@ function etiquetaAutorizacion(d) {
   if (String(d?.accion || "") === "abrir_quincena") return `${String(d?.periodoId || "")} · ${String(d?.nombre || d?.tipo || "").trim()}`.trim();
   return String(d?.nombre || d?.nombreLibre || "").trim();
 }
-exports.nominaAutorizacionGenerar = onCallAuth(
+function hashClaveFija(clave, salt) {
+  return require("crypto").scryptSync(String(clave), salt, 32).toString("hex");
+}
+function registroAutorizacion(d, accion, extra) {
+  return {
+    accion,
+    clave: claveAutorizacion(d),
+    trabajadorId: accion === "abrir_quincena" ? "" : String(d.trabajadorId || ""),
+    nombreLibre: accion === "abrir_quincena" || d.trabajadorId ? "" : String(d.nombreLibre || d.nombre || "").trim(),
+    nombre: etiquetaAutorizacion(d),
+    periodoId: accion === "abrir_quincena" ? String(d.periodoId || "") : "",
+    tipo: accion === "abrir_quincena" ? String(d.tipo || "") : "",
+    mes: "",
+    ...extra,
+  };
+}
+async function nuevoIdRegistro(prefijo) {
+  return `${prefijo}-${Date.now().toString(36).toUpperCase()}${require("crypto").randomBytes(2).toString("hex").toUpperCase()}`;
+}
+async function verificarLlamadorEsAdminClave(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+  const snap = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+  if (snap.empty || !snap.docs[0].data().isAdmin) {
+    throw new HttpsError("permission-denied", "Solo un administrador puede cambiar la clave.");
+  }
+  return snap.docs[0];
+}
+// Solo el administrador pone o cambia la clave fija.
+exports.nominaClaveFijaCambiar = onCallAuth(
   { timeoutSeconds: 30, memory: "256MiB" },
   async (request) => {
-    const userDoc = await verificarLlamadorPuedeAutorizarPermisos(request);
-    const d = request.data || {};
-    const accion = String(d.accion || "");
-    if (!ACCIONES_AUTORIZACION[accion]) throw new HttpsError("invalid-argument", "Acción no válida.");
-    const clave = claveAutorizacion(d);
-    if (!clave) throw new HttpsError("invalid-argument", accion === "abrir_quincena" ? "Falta la quincena." : "Falta el trabajador.");
-    const crypto = require("crypto");
-    const ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    for (let intento = 0; intento < 8; intento++) {
-      let cuerpo = "";
-      const bytes = crypto.randomBytes(6);
-      for (let i = 0; i < 6; i++) cuerpo += ALFABETO[bytes[i] % ALFABETO.length];
-      const codigo = `AU-${cuerpo}`;
-      const ref = db.collection(CODIGOS_PERMISO_COL).doc(codigo);
-      try {
-        await ref.create({
-          codigo,
-          accion,
-          clave,
-          trabajadorId: accion === "abrir_quincena" ? "" : String(d.trabajadorId || ""),
-          nombreLibre: accion === "abrir_quincena" || d.trabajadorId ? "" : String(d.nombreLibre || d.nombre || "").trim(),
-          nombre: etiquetaAutorizacion(d),
-          periodoId: accion === "abrir_quincena" ? String(d.periodoId || "") : "",
-          tipo: accion === "abrir_quincena" ? String(d.tipo || "") : "",
-          mes: "",
-          estado: "pendiente",
-          creadoPor: nombreDeUsuarioDoc(userDoc),
-          creadoEn: new Date().toISOString(),
-        });
-        return { ok: true, codigo, accion };
-      } catch (err) {
-        if (err && (err.code === 6 || /already exists/i.test(String(err.message)))) continue;
-        throw err;
-      }
-    }
-    throw new HttpsError("internal", "No se pudo generar el código, intenta de nuevo.");
+    const userDoc = await verificarLlamadorEsAdminClave(request);
+    const clave = String(request.data?.clave || "").trim();
+    if (clave.length < 4) throw new HttpsError("invalid-argument", "La clave debe tener al menos 4 caracteres.");
+    if (clave.length > 40) throw new HttpsError("invalid-argument", "La clave es muy larga (máximo 40).");
+    const salt = require("crypto").randomBytes(16).toString("hex");
+    const ahora = new Date().toISOString();
+    const quien = nombreDeUsuarioDoc(userDoc);
+    await db.collection(CODIGOS_PERMISO_COL).doc(CLAVE_FIJA_DOC).set({ hash: hashClaveFija(clave, salt), salt, actualizadaPor: quien, actualizadaEn: ahora });
+    const id = await nuevoIdRegistro("CF");
+    await db.collection(CODIGOS_PERMISO_COL).doc(id).create({
+      codigo: id, accion: "clave_cambio", clave: "", trabajadorId: "", nombreLibre: "", nombre: "Clave de autorización", periodoId: "", tipo: "", mes: "",
+      estado: "usado", directo: true, creadoPor: quien, creadoEn: ahora, usadoPor: quien, usadoEn: ahora,
+    });
+    return { ok: true, actualizadaPor: quien, actualizadaEn: ahora };
   }
 );
-// Lo llama quien hace la acción. Administrador: sin código, queda registrado.
-// Los demás: el código se valida y se consume en una transacción (un solo uso).
+// Quién y cuándo cambió la clave por última vez (nunca devuelve la clave).
+exports.nominaClaveFijaEstado = onCallAuth(
+  { timeoutSeconds: 30, memory: "256MiB" },
+  async (request) => {
+    await verificarLlamadorPuedeAutorizarPermisos(request);
+    const s = await db.collection(CODIGOS_PERMISO_COL).doc(CLAVE_FIJA_DOC).get();
+    if (!s.exists) return { configurada: false };
+    const c = s.data();
+    return { configurada: true, actualizadaPor: c.actualizadaPor || "", actualizadaEn: c.actualizadaEn || "" };
+  }
+);
+// Lo llama quien hace la acción. Administrador: sin clave, queda registrado.
+// Los demás: la clave se valida contra el hash; 5 fallos = 10 minutos de bloqueo.
 exports.nominaAutorizacionUsar = onCallAuth(
   { timeoutSeconds: 30, memory: "256MiB" },
   async (request) => {
     const d = request.data || {};
     const accion = String(d.accion || "");
     if (!ACCIONES_AUTORIZACION[accion]) throw new HttpsError("invalid-argument", "Acción no válida.");
-    const clave = claveAutorizacion(d);
-    if (!clave) throw new HttpsError("invalid-argument", "Faltan datos para autorizar.");
+    if (!claveAutorizacion(d)) throw new HttpsError("invalid-argument", "Faltan datos para autorizar.");
     const snapU = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
     if (snapU.empty) throw new HttpsError("permission-denied", "No tienes permiso para hacer esto.");
     const userDoc = snapU.docs[0];
     const quien = nombreDeUsuarioDoc(userDoc);
     const ahora = new Date().toISOString();
-    const codigo = String(d.codigo || "").trim().toUpperCase();
-    if (userDoc.data().isAdmin && !codigo) {
-      const id = `AD-${Date.now().toString(36).toUpperCase()}${require("crypto").randomBytes(2).toString("hex").toUpperCase()}`;
-      await db.collection(CODIGOS_PERMISO_COL).doc(id).create({
-        codigo: id,
-        accion,
-        clave,
-        trabajadorId: accion === "abrir_quincena" ? "" : String(d.trabajadorId || ""),
-        nombreLibre: accion === "abrir_quincena" || d.trabajadorId ? "" : String(d.nombreLibre || d.nombre || "").trim(),
-        nombre: etiquetaAutorizacion(d),
-        periodoId: accion === "abrir_quincena" ? String(d.periodoId || "") : "",
-        tipo: accion === "abrir_quincena" ? String(d.tipo || "") : "",
-        mes: "",
-        estado: "usado",
-        directo: true,
-        creadoPor: quien,
-        creadoEn: ahora,
-        usadoPor: quien,
-        usadoEn: ahora,
-      });
+    const clave = String(d.codigo || "").trim();
+    if (userDoc.data().isAdmin && !clave) {
+      const id = await nuevoIdRegistro("AD");
+      await db.collection(CODIGOS_PERMISO_COL).doc(id).create(registroAutorizacion(d, accion, { codigo: id, estado: "usado", directo: true, creadoPor: quien, creadoEn: ahora, usadoPor: quien, usadoEn: ahora }));
       return { ok: true, codigo: id, autorizadoPor: quien, directo: true };
     }
-    if (!codigo) throw new HttpsError("invalid-argument", "Escribe el código de autorización.");
-    const ref = db.collection(CODIGOS_PERMISO_COL).doc(codigo);
-    const info = await db.runTransaction(async (tx) => {
-      const s = await tx.get(ref);
-      if (!s.exists) throw new HttpsError("not-found", "El código no es válido.");
-      const c = s.data();
-      if (c.estado === "usado") throw new HttpsError("failed-precondition", "Ese código ya fue usado.");
-      if (c.estado === "anulado") throw new HttpsError("failed-precondition", "Ese código fue anulado.");
-      if (c.accion !== accion) throw new HttpsError("permission-denied", `Ese código es para otra acción (${ACCIONES_AUTORIZACION[c.accion] || "permiso"}).`);
-      if (c.clave !== clave) throw new HttpsError("permission-denied", accion === "abrir_quincena" ? "Ese código es de otra quincena." : "Ese código es de otro trabajador.");
-      tx.update(ref, { estado: "usado", usadoPor: quien, usadoEn: ahora });
-      return { autorizadoPor: c.creadoPor || "" };
-    });
-    return { ok: true, codigo, autorizadoPor: info.autorizadoPor };
+    if (!clave) throw new HttpsError("invalid-argument", "Escribe la clave de autorización.");
+    const refInt = db.collection(CODIGOS_PERMISO_COL).doc(`_INTENTOS_${request.auth.uid}`);
+    const sInt = await refInt.get();
+    const intentos = sInt.exists ? sInt.data() : { n: 0, hasta: "" };
+    if (intentos.hasta && intentos.hasta > ahora) {
+      const min = Math.max(1, Math.ceil((new Date(intentos.hasta).getTime() - Date.now()) / 60000));
+      throw new HttpsError("resource-exhausted", `Demasiados intentos. Espera ${min} minuto${min === 1 ? "" : "s"} para volver a intentar.`);
+    }
+    const sClave = await db.collection(CODIGOS_PERMISO_COL).doc(CLAVE_FIJA_DOC).get();
+    if (!sClave.exists) throw new HttpsError("failed-precondition", "Gerencia todavía no ha definido la clave de autorización.");
+    const cfg = sClave.data();
+    const a = Buffer.from(hashClaveFija(clave, cfg.salt), "hex");
+    const b = Buffer.from(String(cfg.hash || ""), "hex");
+    const ok = a.length === b.length && require("crypto").timingSafeEqual(a, b);
+    if (!ok) {
+      const n = (Number(intentos.n) || 0) + 1;
+      const bloquea = n >= MAX_INTENTOS_CLAVE;
+      await refInt.set({ n: bloquea ? 0 : n, hasta: bloquea ? new Date(Date.now() + BLOQUEO_CLAVE_MIN * 60000).toISOString() : "", usuario: quien });
+      const id = await nuevoIdRegistro("FX");
+      await db.collection(CODIGOS_PERMISO_COL).doc(id).create(registroAutorizacion(d, accion, { codigo: id, estado: "fallido", creadoPor: "", creadoEn: ahora, usadoPor: quien, usadoEn: ahora }));
+      throw new HttpsError("permission-denied", bloquea ? `Clave incorrecta. Quedaste bloqueado ${BLOQUEO_CLAVE_MIN} minutos.` : `Clave incorrecta (${n} de ${MAX_INTENTOS_CLAVE} intentos).`);
+    }
+    await refInt.set({ n: 0, hasta: "", usuario: quien });
+    const id = await nuevoIdRegistro("US");
+    await db.collection(CODIGOS_PERMISO_COL).doc(id).create(registroAutorizacion(d, accion, { codigo: id, estado: "usado", creadoPor: "", creadoEn: ahora, usadoPor: quien, usadoEn: ahora }));
+    return { ok: true, codigo: id, autorizadoPor: "Gerencia", directo: false };
   }
 );
 
