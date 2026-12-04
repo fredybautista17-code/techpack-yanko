@@ -4667,12 +4667,12 @@ function esMotivoPermiso(motivo) {
 //  - Aplica a los permisos desde el 16/11/2026, a todos los motivos menos los protegidos (ver MOTIVOS_EXCLUIDOS_DE_PERMISO).
 //  - Solo permisos con hora inicio y fin; el permiso de día completo se trata como hasta hoy.
 //  - Fiscal y Fiscal Destajo: se descuenta (horas no repuestas) × valor hora, con valor hora = sueldo ÷ DIVISOR_HORAS_MES_EXTRA (210).
-//  - Destajo (desde 2026-11-24, a pedido de Fredy): también se descuenta, con el sueldo de la ficha o, si no tiene, el salario mínimo ÷ 210. Las horas siguen viéndose junto a la ayuda.
+//  - Destajo (2026-12-04, a pedido de Fredy; revierte lo del 2026-11-24): NO se descuenta. Las horas son solo informativas (se ven junto a la ayuda) para saber si el trabajador alcanza el mínimo.
 //  - El plazo para reponer termina con la quincena del permiso; la reposición se canjea hora por hora, sin recargo.
 // El cobro se guarda como un cobro manual con id fijo «permiso_<id de la ausencia>» (nomina_cobros_manuales), así entra solo a
 // Deducciones, a las liquidaciones, al recibo y al desprendible. Si ya está cobrado (cobrado === true) nunca se vuelve a tocar.
 const FECHA_INICIO_COBRO_PERMISO_HORAS = "2026-11-16";
-const TIPOS_NOMINA_COBRAN_PERMISO_HORAS = ["Fiscal", "Fiscal Destajo", "Destajo"];
+const TIPOS_NOMINA_COBRAN_PERMISO_HORAS = ["Fiscal", "Fiscal Destajo"];
 const TIPO_COBRO_PERMISO_HORAS = "Permiso (horas)";
 function esPermisoPorHoras(a) {
   if (!a || !esMotivoPermiso(a.motivo)) return false;
@@ -4698,11 +4698,11 @@ function calcularCobroPermisoHoras(a, { trabajadores, areasNomina, turnos }, hor
   const horas = Math.round((m.horas || 0) * 100) / 100;
   const base = { ...vacio, tipoNomina, horas };
   if (!(horas > 0)) return { ...base, motivoNoAplica: "sin_horas" };
+  // Destajo: solo informativo, no genera cobro (decisión de Fredy, 2026-12-04).
+  if (tipoNomina === "Destajo") return { ...base, informativo: true, motivoNoAplica: "destajo_informativo" };
   if (!TIPOS_NOMINA_COBRAN_PERMISO_HORAS.includes(tipoNomina)) return { ...base, motivoNoAplica: "tipo_nomina" };
-  const sueldoFicha = Number(t.sueldo) || 0;
-  // Destajo sin sueldo en la ficha: valor hora con el salario mínimo (decisión de Fredy, 2026-11-24).
-  const usaMinimo = tipoNomina === "Destajo" && !(sueldoFicha > 0);
-  const sueldo = usaMinimo ? SMMLV_2026 : sueldoFicha;
+  const usaMinimo = false;
+  const sueldo = Number(t.sueldo) || 0;
   if (!(sueldo > 0)) return { ...base, aplica: true, motivoNoAplica: "sin_sueldo" };
   const valorHora = sueldo / DIVISOR_HORAS_MES_EXTRA;
   const rep = Math.min(horas, Math.max(0, Number(horasRepuestas) || 0));
@@ -5095,6 +5095,14 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
             {diaCompletoPermiso ? "Día completo de ausencia · " : "Permiso de "}<strong>{fmtHoras(cobroPermiso.horas)}</strong>{mostrarDinero ? <> · valor hora <strong>{fmtMoney(Math.round(cobroPermiso.valorHora))}</strong> ({cobroPermiso.usaMinimo ? "salario mínimo, sin sueldo en la ficha" : "sueldo"} ÷ {DIVISOR_HORAS_MES_EXTRA})</> : null}.
             {" "}Si no las repone hasta el <strong>{fmtFechaISO(finQuincenaDeFecha(form.fechaInicio))}</strong> (fin de la quincena), se le descuentan{mostrarDinero ? <> <strong>{fmtMoney(cobroPermiso.valor)}</strong></> : " esas horas"} en la liquidación.
             {" "}Si las repone en otro horario o con horas extras, se canjean hora por hora y el descuento baja.
+          </div>
+        </div>
+      )}
+      {cobroPermiso && cobroPermiso.informativo && (
+        <div style={{ background: C.canvas, border: `1px solid ${C.slate}`, borderRadius: 10, padding: "10px 12px", margin: "0 0 12px" }}>
+          <div style={{ fontSize: 12, fontWeight: 800, color: C.slate, marginBottom: 4 }}>ℹ️ Permiso por horas en Destajo</div>
+          <div style={{ fontSize: 12, color: C.ink, lineHeight: 1.5 }}>
+            {diaCompletoPermiso ? "Día completo de ausencia · " : "Permiso de "}<strong>{fmtHoras(cobroPermiso.horas)}</strong>. Solo informativo: <strong>no se descuenta</strong>. Sirve para saber si el trabajador alcanza el salario mínimo.
           </div>
         </div>
       )}
@@ -9041,14 +9049,16 @@ function _incapSigDia(iso) {
   d.setDate(d.getDate() + 1);
   return d.toISOString().slice(0, 10);
 }
-function calcularIncapacidadPeriodo(ausencias, trabajador, inicio, fin) {
+// (2026-12-04, a pedido de Fredy) Nómina Destajo: la incapacidad NO lleva el piso del mínimo (SMMLV/30 por día): se paga al porcentaje real y la «garantía» queda en 0.
+function calcularIncapacidadPeriodo(ausencias, trabajador, inicio, fin, tipoNominaForzado) {
   const r = { dias: 0, devengado: 0, empresa: 0, eps: 0, arl: 0, garantia: 0, origenes: [] };
   if (!trabajador) return r;
   const regs = (ausencias || []).filter((a) => a.trabajadorId === trabajador.id && a.motivo === "Incapacidad" && a.fechaInicio && a.fechaFin)
     .sort((x, y) => x.fechaInicio.localeCompare(y.fechaInicio));
   if (!regs.length) return r;
   const baseDia = (Number(trabajador.sueldo) || SMMLV_2026) / 30;
-  const pisoDia = SMMLV_2026 / 30;
+  const sinPiso = (tipoNominaForzado || trabajador.tipoNomina) === "Destajo";
+  const pisoDia = sinPiso ? 0 : SMMLV_2026 / 30;
   const vistos = new Set();
   const origenes = new Set();
   const finEf = _finComercial(fin);
@@ -9102,7 +9112,7 @@ function IncapCelda({ d }) {
     <div style={{ textAlign: "right", lineHeight: 1.25 }} title="Devengado por incapacidad (nunca menos de SMMLV/30 por día)">
       <div><strong style={{ color: C.blue }}>{fmtMoney(d.devengado)}</strong> <span style={{ fontSize: 11, color: C.slate }}>({d.dias} d)</span></div>
       <div style={{ fontSize: 10.5, color: C.slate }}>Empresa {fmtMoney(d.empresa)} · EPS {fmtMoney(d.eps)}</div>
-      <div style={{ fontSize: 10.5, color: C.slate }}>ARL {fmtMoney(d.arl)} · Garantía mín. {fmtMoney(d.garantia)}</div>
+      <div style={{ fontSize: 10.5, color: C.slate }}>ARL {fmtMoney(d.arl)}{d.garantia > 0 ? <> · Garantía mín. {fmtMoney(d.garantia)}</> : null}</div>
     </div>
   );
 }
@@ -11300,7 +11310,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   // (2026-10-30) Incapacidad de la quincena (devengado con piso del minimo; ver calcularIncapacidadPeriodo).
   const filasIncap = (liquidacion.incapDias || 0) > 0 ? `
       <tr><td>Incapacidad (${liquidacion.incapDias} día${liquidacion.incapDias !== 1 ? "s" : ""})</td><td style="text-align:right">${fmtMoney(liquidacion.incapDevengado)}</td></tr>
-      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(liquidacion.incapEmpresa)} · EPS ${fmtMoney(liquidacion.incapEps)} · ARL ${fmtMoney(liquidacion.incapArl)} · Garantía del mínimo ${fmtMoney(liquidacion.incapGarantia)}</td></tr>` : "";
+      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(liquidacion.incapEmpresa)} · EPS ${fmtMoney(liquidacion.incapEps)} · ARL ${fmtMoney(liquidacion.incapArl)}${liquidacion.incapGarantia > 0 ? ` · Garantía del mínimo ${fmtMoney(liquidacion.incapGarantia)}` : ""}</td></tr>` : "";
   // Vacaciones tomadas dentro de la quincena (solo informativo). Fiscal / Fiscal Destajo: desglose con valor dentro del sueldo; el resto, solo los días.
   const vacPeriodo = calcularVacacionesPeriodo(trabajador, liquidacion.inicio, liquidacion.fin);
   const rangoVac = textoRangosVacaciones(vacPeriodo.rangos);
@@ -16226,7 +16236,7 @@ function armarCorreoDesprendibleHTML({
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0"><tr><td style="background:#EBF7F2;border:1px solid #A9D8C2;border-radius:10px;padding:10px 14px;font-size:13px;color:#1D7A50"><b>🏖️ Vacaciones del período: ${vacCorreo.dias} día${vacCorreo.dias !== 1 ? "s" : ""}</b>${rangoVacCorreo ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:2px">${rangoVacCorreo}</div>` : ""}${vacCorreo.valorDia > 0 ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:2px">Valor de las vacaciones: ${vacCorreo.dias} día${vacCorreo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacCorreo.valorDia)} = <b>${fmtMoney(vacCorreo.valor)}</b> (desprendible de vacaciones aparte; no está sumado al total a pagar)</div>` : ""}</td></tr></table>`
     : "";
   const seccionIncap = incapInfo && incapInfo.dias > 0
-    ? `${titulo(`🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})`)}<div style="font-size:13px">Devengado por incapacidad: <b>${fmtMoney(incapInfo.devengado)}</b></div><div style="font-size:11px;color:#5A5A7A;margin-top:3px">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)} · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}</div>`
+    ? `${titulo(`🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})`)}<div style="font-size:13px">Devengado por incapacidad: <b>${fmtMoney(incapInfo.devengado)}</b></div><div style="font-size:11px;color:#5A5A7A;margin-top:3px">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)}${incapInfo.garantia > 0 ? ` · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}` : ""}</div>`
     : "";
   const tot = [];
   if (salarioMinimoGarantizado) tot.push(["Sueldo + auxilio", fmtMoney((sueldoFijoQuincena || 0) + (auxilioFijoQuincena || 0)), "#EBF1F7", "#3D6B9E"]);
@@ -16376,7 +16386,7 @@ function exportDesprendiblePagoHTML({
     ? `<div class="section-title">🩺 Incapacidad (${incapInfo.dias} día${incapInfo.dias !== 1 ? "s" : ""})</div>
     <table><tbody>
       <tr><td>Devengado por incapacidad (mínimo SMMLV/30 por día)</td><td style="text-align:right;font-weight:700">${fmtMoney(incapInfo.devengado)}</td></tr>
-      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)} · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}</td></tr>
+      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Empresa ${fmtMoney(incapInfo.empresa)} · EPS ${fmtMoney(incapInfo.eps)} · ARL ${fmtMoney(incapInfo.arl)}${incapInfo.garantia > 0 ? ` · Garantía del mínimo ${fmtMoney(incapInfo.garantia)}` : ""}</td></tr>
     </tbody></table>`
     : "";
   // Tarjetas de totales -- varían según si es salario mínimo garantizado,
@@ -16673,7 +16683,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
         // siempre, en los 4 tipos de nómina, se paga siempre en efectivo.
         const bonificacionPuntual = valorBonificacion(bonificaciones, g.trabajadorId, periodoIdActual);
         if (tipo === "Destajo" && g.trabajador) {
-          incapInfo = calcularIncapacidadPeriodo(ausencias, g.trabajador, desde, hasta);
+          incapInfo = calcularIncapacidadPeriodo(ausencias, g.trabajador, desde, hasta, "Destajo");
           if (incapInfo.dias > 0) netoAntesDeAjuste += incapInfo.devengado - (salarioMinimoGarantizado ? (SMMLV_2026 / 30) * incapInfo.dias : 0);
         }
         const totalGeneral = netoAntesDeAjuste + ajusteValor + totalHorasExtra + bonificacionPuntual;
