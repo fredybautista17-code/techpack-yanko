@@ -66,6 +66,7 @@ const ModuloPlanta = React.lazy(() => import("./modulo-planta"));
 const ModuloBodega = React.lazy(() => import("./modulo-bodega"));
 const ModuloNomina = React.lazy(() => import("./modulo-nomina"));
 const ModuloTalentoHumano = React.lazy(() => import("./modulo-talento-humano")); // (2026-11-26) Talento Humano deja de ser solo un ítem de Nómina: módulo propio, completo o por área
+const DepuracionTrabajadores = React.lazy(() => import("./depuracion-trabajadores")); // (2026-12-04) Depuración de trabajadores: historial laboral por año y empresa (certificaciones laborales)
 const ModuloInformes = React.lazy(() => import("./modulo-informes"));
 const CotizadorView = React.lazy(() => import("./modulo-cotizador"));
 const firebaseConfig = {
@@ -12908,7 +12909,7 @@ function UsersTab({ users, onUpdateUsers, config, isAdmin, areasNomina, procesos
     setMigrando(false);
   }
   function openNew() { setForm({ name: "", username: "", password: "", role: "Equipo Interno", isAdmin: false, clienteAsociado: "", clientesAsociados: [], modulosCliente: [], soloLecturaCliente: false, clienteProduccion: "", clientesProduccion: [], email: "", areaNomina: "", procesosPlaneacion: [], landingAreas: false, costosPlanta: false, tarjetasMiDia: [] }); setEditUser(null); setShowForm(true); setError(""); }
-  function openEdit(u) { setForm({ name: u.name, username: u.username, password: "", role: u.role, isAdmin: u.isAdmin, clienteAsociado: u.clienteAsociado || "", clientesAsociados: u.clientesAsociados || [], modulosCliente: u.modulosCliente || [], soloLecturaCliente: u.soloLecturaCliente || false, clienteProduccion: u.clienteProduccion || "", clientesProduccion: u.clientesProduccion || [], email: u.email || "", areaNomina: u.areaNomina || "", procesosPlaneacion: u.procesosPlaneacion || [], landingAreas: u.landingAreas || false, costosPlanta: !!u.costosPlanta, actualizaIngresos: !!u.actualizaIngresos, clasificaIngresos: !!u.clasificaIngresos, nominaLiderArea: !!u.nominaLiderArea, nominaLiderAsistencia: !!u.nominaLiderAsistencia, nominaLiderResumen: !!u.nominaLiderResumen, nominaLiquidaciones: !!u.nominaLiquidaciones, nominaTodasAreas: !!u.nominaTodasAreas, centroTalentoHumano: !!u.centroTalentoHumano, costosMuestras: !!u.costosMuestras, tarjetasMiDia: u.tarjetasMiDia || [], areasCumpleanos: u.areasCumpleanos || [], areasAuditoria: u.areasAuditoria || [], modulosPropios: Array.isArray(u.modulosPropios) ? u.modulosPropios : null, correosAcceso: u.correosAcceso || "" }); setEditUser(u); setShowForm(true); setError(""); }
+  function openEdit(u) { setForm({ name: u.name, username: u.username, password: "", role: u.role, isAdmin: u.isAdmin, clienteAsociado: u.clienteAsociado || "", clientesAsociados: u.clientesAsociados || [], modulosCliente: u.modulosCliente || [], soloLecturaCliente: u.soloLecturaCliente || false, clienteProduccion: u.clienteProduccion || "", clientesProduccion: u.clientesProduccion || [], email: u.email || "", areaNomina: u.areaNomina || "", procesosPlaneacion: u.procesosPlaneacion || [], landingAreas: u.landingAreas || false, costosPlanta: !!u.costosPlanta, actualizaIngresos: !!u.actualizaIngresos, clasificaIngresos: !!u.clasificaIngresos, nominaLiderArea: !!u.nominaLiderArea, nominaLiderAsistencia: !!u.nominaLiderAsistencia, nominaLiderResumen: !!u.nominaLiderResumen, nominaLiquidaciones: !!u.nominaLiquidaciones, nominaTodasAreas: !!u.nominaTodasAreas, centroTalentoHumano: !!u.centroTalentoHumano, depuracionBD: !!u.depuracionBD, costosMuestras: !!u.costosMuestras, tarjetasMiDia: u.tarjetasMiDia || [], areasCumpleanos: u.areasCumpleanos || [], areasAuditoria: u.areasAuditoria || [], modulosPropios: Array.isArray(u.modulosPropios) ? u.modulosPropios : null, correosAcceso: u.correosAcceso || "" }); setEditUser(u); setShowForm(true); setError(""); }
   // Crear usuario nuevo pasa por la Cloud Function `adminCrearUsuario` (Fase
   // B): a diferencia de editar, crear SÍ necesita generar una cuenta real de
   // Firebase Auth para que esa persona pueda entrar — eso no lo puede hacer
@@ -12925,7 +12926,7 @@ function UsersTab({ users, onUpdateUsers, config, isAdmin, areasNomina, procesos
       if (!form.name) { setError("El nombre es obligatorio."); return; }
       if (form.email && form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) { setError("El correo no parece válido."); return; }
       const avatar = form.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-      onUpdateUsers(users.map((u) => (u.id === editUser.id ? { ...u, name: form.name, role: form.role, isAdmin: form.isAdmin, clienteAsociado: form.clienteAsociado || "", clientesAsociados: form.clientesAsociados || [], modulosCliente: form.modulosCliente || [], soloLecturaCliente: !!form.soloLecturaCliente, clienteProduccion: form.clienteProduccion || "", clientesProduccion: form.clientesProduccion || [], email: form.email ? form.email.trim() : "", areaNomina: form.areaNomina || "", procesosPlaneacion: form.procesosPlaneacion || [], landingAreas: !!form.landingAreas, costosPlanta: !!form.costosPlanta, actualizaIngresos: !!form.actualizaIngresos, clasificaIngresos: !!form.clasificaIngresos, nominaLiderArea: !!form.nominaLiderArea, nominaLiderAsistencia: !!form.nominaLiderAsistencia, nominaLiderResumen: !!form.nominaLiderResumen, nominaLiquidaciones: !!form.nominaLiquidaciones, nominaTodasAreas: !!form.nominaTodasAreas, centroTalentoHumano: !!form.centroTalentoHumano, costosMuestras: !!form.costosMuestras, tarjetasMiDia: form.tarjetasMiDia || [], areasCumpleanos: form.areasCumpleanos || [], areasAuditoria: form.areasAuditoria || [], modulosPropios: (!esClienteForm && Array.isArray(form.modulosPropios)) ? form.modulosPropios : null, correosAcceso: (!esClienteForm && ["total", "facturas"].includes(form.correosAcceso)) ? form.correosAcceso : "", avatar } : (form.aplicarTarjetasArea && form.areaNomina && u.areaNomina === form.areaNomina ? { ...u, tarjetasMiDia: form.tarjetasMiDia || [] } : u))));
+      onUpdateUsers(users.map((u) => (u.id === editUser.id ? { ...u, name: form.name, role: form.role, isAdmin: form.isAdmin, clienteAsociado: form.clienteAsociado || "", clientesAsociados: form.clientesAsociados || [], modulosCliente: form.modulosCliente || [], soloLecturaCliente: !!form.soloLecturaCliente, clienteProduccion: form.clienteProduccion || "", clientesProduccion: form.clientesProduccion || [], email: form.email ? form.email.trim() : "", areaNomina: form.areaNomina || "", procesosPlaneacion: form.procesosPlaneacion || [], landingAreas: !!form.landingAreas, costosPlanta: !!form.costosPlanta, actualizaIngresos: !!form.actualizaIngresos, clasificaIngresos: !!form.clasificaIngresos, nominaLiderArea: !!form.nominaLiderArea, nominaLiderAsistencia: !!form.nominaLiderAsistencia, nominaLiderResumen: !!form.nominaLiderResumen, nominaLiquidaciones: !!form.nominaLiquidaciones, nominaTodasAreas: !!form.nominaTodasAreas, centroTalentoHumano: !!form.centroTalentoHumano, depuracionBD: !!form.depuracionBD, costosMuestras: !!form.costosMuestras, tarjetasMiDia: form.tarjetasMiDia || [], areasCumpleanos: form.areasCumpleanos || [], areasAuditoria: form.areasAuditoria || [], modulosPropios: (!esClienteForm && Array.isArray(form.modulosPropios)) ? form.modulosPropios : null, correosAcceso: (!esClienteForm && ["total", "facturas"].includes(form.correosAcceso)) ? form.correosAcceso : "", avatar } : (form.aplicarTarjetasArea && form.areaNomina && u.areaNomina === form.areaNomina ? { ...u, tarjetasMiDia: form.tarjetasMiDia || [] } : u))));
       setShowForm(false);
       return;
     }
@@ -21442,6 +21443,8 @@ function AppInner() {
   const canTHCompleto = moduloVisible(userRoleData, "talento_humano", currentUser?.isAdmin) || !!currentUser?.centroTalentoHumano;
   const canTHArea = moduloVisible(userRoleData, "talento_humano_area", currentUser?.isAdmin) && !canTHCompleto;
   const canAccessTalentoHumano = canTHCompleto || canTHArea;
+  // Depuración de trabajadores (2026-12-04, a pedido de Fredy): el administrador y quien tenga el interruptor por persona (Usuarios → Accesos especiales → depuracionBD). Rol Cliente nunca.
+  const canAccessDepuracion = currentUser?.role !== "Cliente" && (!!currentUser?.isAdmin || !!currentUser?.depuracionBD);
   // "nomina_editar_catalogos" (2026-09-09, a pedido de Fredy): permiso
   // para editar/crear/borrar en los catálogos administrativos de Nómina
   // (Trabajadores, Turnos, Motivos de Ausencia, Área Interna, Área TNS,
@@ -21687,8 +21690,8 @@ function AppInner() {
     // dejando espacio para futuros módulos de Talento Humano (contratos,
     // novedades TNS, etc.) sin tocar el ruteo — el id interno sigue siendo
     // "nomina_area" porque isViewActive/navClick ya lo reconocen.
-    ...(canAccessNomina || canAccessTalentoHumano
-      ? [{ id: "nomina_area", icon: "👷", label: "Talento Humano", items: [...(canAccessNomina ? [{ id: "nomina_area", icon: "👷", label: "Nómina" }] : []), ...(canAccessTalentoHumano ? [{ id: "talento_humano_area", icon: "🧭", label: "Centro de Talento Humano" }] : [])] }]
+    ...(canAccessNomina || canAccessTalentoHumano || canAccessDepuracion
+      ? [{ id: "nomina_area", icon: "👷", label: "Talento Humano", items: [...(canAccessNomina ? [{ id: "nomina_area", icon: "👷", label: "Nómina" }] : []), ...(canAccessTalentoHumano ? [{ id: "talento_humano_area", icon: "🧭", label: "Centro de Talento Humano" }] : []), ...(canAccessDepuracion ? [{ id: "depuracion_bd", icon: "🧹", label: "Depuración de trabajadores" }] : [])] }]
       : []),
     // KPIs es su propia área de nivel superior (cubre toda la compañía).
     // A diferencia de Contabilidad/Planeación, no es un módulo externo aparte
@@ -21729,6 +21732,7 @@ function AppInner() {
     if (itemId === "bodega_area") return moduloActivo === "bodega";
     if (itemId === "nomina_area") return moduloActivo === "nomina";
     if (itemId === "talento_humano_area") return moduloActivo === "talento_humano";
+    if (itemId === "depuracion_bd") return moduloActivo === "depuracion_bd";
     if (itemId === "informes_area") return moduloActivo === "informes";
     if (itemId === "areas_internas_area") return moduloActivo === "areas_internas";
     if (itemId === "financiera_area") return moduloActivo === "financiera";
@@ -21745,6 +21749,7 @@ function AppInner() {
     if (itemId === "bodega_area") { setModuloActivo("bodega"); return; }
     if (itemId === "nomina_area") { setModuloActivo("nomina"); return; }
     if (itemId === "talento_humano_area") { setModuloActivo("talento_humano"); return; }
+    if (itemId === "depuracion_bd") { setModuloActivo("depuracion_bd"); return; }
     if (itemId === "informes_area") { setModuloActivo("informes"); return; }
     if (itemId === "areas_internas_area") { setModuloActivo("areas_internas"); return; }
     if (itemId === "financiera_area") { setModuloActivo("financiera"); return; }
@@ -21772,10 +21777,18 @@ function AppInner() {
     !canAccessTalentoHumano &&
     !canAccessKpis &&
     !canAccessInformes;
+  // Quien solo tiene «Depuración de base de datos» (p. ej. la persona que depura la base de trabajadores) entra directo a esa pantalla, sin menú ni otros módulos.
+  const isDepuracionPura = !!currentUser?.depuracionBD && !currentUser?.isAdmin && currentUser?.role !== "Cliente" &&
+    !verAreaContabilidad && !canAccessDiseno && !canAccessCotizador && !canAccessCorte && !canAccessBodega && !canAccessPlanta && !canAccessPlaneacion &&
+    !canAccessNomina && !canAccessTalentoHumano && !canAccessKpis && !canAccessInformes && !canAccessFinanciera && !canAccessAreas && !canAccessPedidosArea &&
+    !currentUser?.landingAreas && !(currentUser?.tarjetasMiDia || []).length && !(currentUser?.procesosPlaneacion || []).length;
   if (appState === "loading") return <LoadingScreen message="Conectando con Firebase..." />;
   if (appState === "login" || !currentUser) return <LoginScreen externalError={loginError} />;
   if (isPlaneadorPuro) {
     return <ModuloCorte currentUser={currentUser} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} puedeAprobarCorte={perms.aprobarCorte} />;
+  }
+  if (isDepuracionPura) {
+    return <DepuracionTrabajadores currentUser={currentUser} esAdmin={false} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
   }
   if (isContabilidadPura) {
     return <ModuloContabilidad currentUser={currentUser} pedidos={pedidos} puedeAdministrarBasesDadoPorCumplido={puedeAdministrarBasesDadoPorCumplido} puedeSincronizarDadoPorCumplido={puedeSincronizarDadoPorCumplido} puedeEditarAprobadosDadoPorCumplido={puedeEditarAprobadosDadoPorCumplido} puedeVerOrdenesCompra={puedeVerOrdenesCompra} soloOrdenesCompra={soloOrdenesCompra} puedeVerCostosMuestras={!!(currentUser?.isAdmin || currentUser?.costosMuestras) && currentUser?.role !== "Cliente"} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
@@ -21841,6 +21854,9 @@ function AppInner() {
   }
   if (moduloActivo === "talento_humano" && canAccessTalentoHumano) {
     return <ModuloTalentoHumano currentUser={currentUser} verTodo={canTHCompleto} areaLider={currentUser?.areaNomina || ""} canNomina={canAccessNomina} onIrANomina={() => setModuloActivo("nomina")} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
+  }
+  if (moduloActivo === "depuracion_bd" && canAccessDepuracion) {
+    return <DepuracionTrabajadores currentUser={currentUser} esAdmin={!!currentUser?.isAdmin} onVolver={() => setModuloActivo("diseno")} onLogout={() => { setCurrentUser(null); setAppState("login"); signOut(auth).catch(() => {}); }} />;
   }
   if (moduloActivo === "nomina" && soloLiderAreaNomina && !currentUser?.areaNomina) {
     // Sin «Área Interna» el menú de líder no tendría a quién filtrar (vería a todos): se pide que el administrador se la asigne.
