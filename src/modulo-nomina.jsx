@@ -9058,9 +9058,13 @@ function _incapSigDia(iso) {
   d.setDate(d.getDate() + 1);
   return d.toISOString().slice(0, 10);
 }
+// (2026-12-04, a pedido de Fredy) La incapacidad SOLO se suma al pago de la quincena en Nómina Fiscal. En Fiscal Destajo y Destajo (con o sin
+// mínimo garantizado) no se suma ni se resta nada (el pago fijo del mínimo garantizado queda completo); la incapacidad sigue registrada en la
+// ausencia y cuenta en las estadísticas, pero no genera «pendiente de cobrar» (calcularRecobrosIncapacidad ya es solo Fiscal).
 function calcularIncapacidadPeriodo(ausencias, trabajador, inicio, fin) {
   const r = { dias: 0, devengado: 0, empresa: 0, eps: 0, arl: 0, garantia: 0, origenes: [] };
   if (!trabajador) return r;
+  if (trabajador.tipoNomina !== "Fiscal") return r;
   const regs = (ausencias || []).filter((a) => a.trabajadorId === trabajador.id && a.motivo === "Incapacidad" && a.fechaInicio && a.fechaFin)
     .sort((x, y) => x.fechaInicio.localeCompare(y.fechaInicio));
   if (!regs.length) return r;
