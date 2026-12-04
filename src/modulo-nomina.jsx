@@ -21,6 +21,7 @@ import GastosTalentoHumanoView from "./talento-gastos";
 import DashboardAusenciasView from "./ausencias-dashboard-view";
 import AuditoriaNominaTNSView from "./auditoria-nomina-tns-view";
 import { consultarBalanceTNS } from "./auditoria-nomina-tns";
+import { vacacionesAparteDeNeto, totalAPagarConVacaciones } from "./nomina-total-con-vacaciones";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
@@ -11084,7 +11085,9 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
       <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Ya está incluido en el sueldo de la quincena (no se suma otra vez). Detalle en el cuadro «Vacaciones de la quincena» y en el desprendible de vacaciones (página siguiente).</td></tr>` : filaVacDias;
   // (2026-11-14) Destajo y pago por día: el valor de las vacaciones no está en el neto de la quincena; va en el desprendible de vacaciones (página siguiente).
   const filaVacAparte = vacPeriodo.dias > 0 && vacPeriodo.valorDia > 0 && !esPrestacionServicios && !esFiscalConSegSocial && !esFiscal ? `
-      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Valor de las vacaciones: ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacPeriodo.valorDia)} = <b>${fmtMoney(vacPeriodo.valor)}</b>. Está en el desprendible de vacaciones (página siguiente) y no se suma al neto de esta quincena.</td></tr>` : "";
+      <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Valor de las vacaciones: ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacPeriodo.valorDia)} = <b>${fmtMoney(vacPeriodo.valor)}</b>. Se paga con el desprendible de vacaciones (página siguiente); el neto de arriba no las incluye. El «Total a pagar» del final sí.</td></tr>` : "";
+  const vacAparte = !esPrestacionServicios && !esFiscalConSegSocial && !esFiscal ? vacacionesAparteDeNeto(vacPeriodo) : { dias: 0, valor: 0 };
+  const totalAPagarReal = totalAPagarConVacaciones(liquidacion.netoAPagar, vacAparte.dias > 0 ? vacPeriodo : null);
   const periodosVacQuincena = !esPrestacionServicios && vacPeriodo.dias > 0 ? periodosVacacionesEnRango(trabajador, liquidacion.inicio, liquidacion.fin) : [];
   const paginaVacaciones = periodosVacQuincena.length
     ? paginaDesprendiblePagoVacaciones({ tipoNomina, trabajador, periodos: periodosVacQuincena, inicio: liquidacion.inicio, fin: liquidacion.fin, periodoId: liquidacion.periodoId, nombreFallback: liquidacion.nombre })
@@ -11105,7 +11108,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
         ${esFiscalConSegSocial ? `<tr>${celda("Salud y pensión sobre las vacaciones (4 % + 4 %)", false, "color:#5A5A7A")}${celda(`-${fmtMoney(epsVac + pensionVac)}`, true, "color:#B23A48")}</tr>
         <tr>${celda("Neto de las vacaciones", false, "border-top:1px solid #A9D8C2;font-weight:800")}${celda(fmtMoney(vacBruto - epsVac - pensionVac), true, "border-top:1px solid #A9D8C2;font-weight:800")}</tr>` : ""}
       </tbody></table>
-      ${conSueldoPartido ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:6px">Total de la quincena: ${diasSueldoVac} día${diasSueldoVac !== 1 ? "s" : ""} de sueldo + ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} de vacaciones = 15 días. El neto a pagar no cambia.</div>` : `<div style="font-size:11.5px;color:#5A5A7A;margin-top:6px">El valor de las vacaciones va en el desprendible de vacaciones (página siguiente) y no se suma al neto de esta quincena.</div>`}
+      ${conSueldoPartido ? `<div style="font-size:11.5px;color:#5A5A7A;margin-top:6px">Total de la quincena: ${diasSueldoVac} día${diasSueldoVac !== 1 ? "s" : ""} de sueldo + ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} de vacaciones = 15 días. El neto a pagar no cambia.</div>` : `<div style="font-size:11.5px;color:#5A5A7A;margin-top:6px">El valor de las vacaciones va en el desprendible de vacaciones (página siguiente); no está en el neto, pero sí en el «Total a pagar» del final.</div>`}
     </div>` : "";
   const filaDescIncap = (liquidacion.descuentoIncap || 0) > 0 ? `
       <tr><td>Descuento días de incapacidad (se pagan aparte)</td><td style="text-align:right;color:#B23A48">-${fmtMoney(liquidacion.descuentoIncap)}</td></tr>` : "";
@@ -11237,6 +11240,8 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
     </tbody></table>` : ""}
     <div class="totales">
       <div class="total-card" style="background:#EBF7F2;color:#2D9E6B"><label>Neto a Pagar</label><div class="val">${fmtMoney(liquidacion.netoAPagar)}</div></div>
+      ${vacAparte.valor > 0 ? `<div class="total-card" style="background:#EBF7F2;color:#2D9E6B"><label>+ Vacaciones (${vacAparte.dias} día${vacAparte.dias !== 1 ? "s" : ""})</label><div class="val">${fmtMoney(vacAparte.valor)}</div></div>
+      <div class="total-card" style="grid-column:1 / -1;background:#1D7A50;color:#fff"><label>Total a pagar (neto + vacaciones)</label><div class="val">${fmtMoney(totalAPagarReal)}</div></div>` : ""}
       ${esPrestacionServicios ? "" : `<div class="total-card" style="background:#F3EEF9;color:#7B5EA7"><label>Total Prestaciones Provisionadas</label><div class="val">${fmtMoney(totalPrestaciones)}</div></div>`}
       ${totalCardAportesPatronales}
     </div>
@@ -12008,6 +12013,9 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("destajo");
   const estaAbierta = periodoAbierto === periodoId;
   const { inicio, fin } = rangoQuincena(anio, mes, quincena);
+  // (2026-12-04, a pedido de RR.HH.) Vacaciones de la quincena: no están en el neto guardado (se pagan con el desprendible de vacaciones),
+  // pero la tabla las muestra y suma el «Total a pagar» real. Solo visual: netoAPagar no cambia.
+  const vacAparte = (f) => { const v = calcularVacacionesPeriodo(f.trabajador, inicio, fin); const a = vacacionesAparteDeNeto(v); return { ...a, total: totalAPagarConVacaciones(f.calculo.netoAPagar, v) }; };
   // (2026-09-22, a pedido de Fredy) Ver comentario junto a
   // cargarLiquidacionesGuardadas mas arriba.
   useEffect(() => {
@@ -12159,18 +12167,20 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       intereses: s.intereses + f.calculo.interesesPeriodo,
       prima: s.prima + f.calculo.primaPeriodo,
       vacaciones: s.vacaciones + f.calculo.vacacionesPeriodo,
-    }), { totalHoras: 0, descuentoCobros: 0, ajustes: 0, ayudaSalarioMinimo: 0, neto: 0, cesantias: 0, intereses: 0, prima: 0, vacaciones: 0 });
+      vacDisfrutadas: s.vacDisfrutadas + vacAparte(f).valor,
+      totalAPagar: s.totalAPagar + vacAparte(f).total,
+    }), { totalHoras: 0, descuentoCobros: 0, ajustes: 0, ayudaSalarioMinimo: 0, neto: 0, cesantias: 0, intereses: 0, prima: 0, vacaciones: 0, vacDisfrutadas: 0, totalAPagar: 0 });
     const tp = sumaPartesCobros(filas.map((f) => f.calculo));
-    const encabezado = ["Nombre", "Días sin justificar", "Días trabajados", "Producción real", "Horas", "Total Horas", "Descuento cobros Bodega", "Desc. permisos (horas)", "Desc. retardos", "Ajuste manual", "Ayuda salario mínimo", "Neto a pagar", "Cesantías (prov.)", "Intereses cesantías", "Prima (prov.)", "Vacaciones (prov.)"];
+    const encabezado = ["Nombre", "Días sin justificar", "Días trabajados", "Producción real", "Horas", "Total Horas", "Descuento cobros Bodega", "Desc. permisos (horas)", "Desc. retardos", "Ajuste manual", "Ayuda salario mínimo", "Neto a pagar", "Vacaciones disfrutadas", "Total a pagar", "Cesantías (prov.)", "Intereses cesantías", "Prima (prov.)", "Vacaciones (prov.)"];
     const filasHoja = filas.map((f) => [
       f.trabajador.nombre, f.calculo.diasInasistencia, f.calculo.diasTrabajados,
       f.calculo.pagoPorDia ? f.calculo.pagoDias : f.calculo.produccionReal,
       f.calculo.horasCant || 0, f.calculo.totalHoras || 0, ...filaPartesCobros(f.calculo),
       f.calculo.salarioMinimoGarantizado ? 0 : (f.calculo.ajusteValor || 0),
       f.calculo.salarioMinimoGarantizado ? (f.calculo.ayudaSalarioMinimo || 0) : 0,
-      f.calculo.netoAPagar, f.calculo.cesantiasPeriodo, f.calculo.interesesPeriodo, f.calculo.primaPeriodo, f.calculo.vacacionesPeriodo,
+      f.calculo.netoAPagar, vacAparte(f).valor, vacAparte(f).total, f.calculo.cesantiasPeriodo, f.calculo.interesesPeriodo, f.calculo.primaPeriodo, f.calculo.vacacionesPeriodo,
     ]);
-    const filaTotal = ["TOTAL", "", "", "", "", t.totalHoras, tp.bodega, tp.permisos, tp.retardos, t.ajustes, t.ayudaSalarioMinimo, t.neto, t.cesantias, t.intereses, t.prima, t.vacaciones];
+    const filaTotal = ["TOTAL", "", "", "", "", t.totalHoras, tp.bodega, tp.permisos, tp.retardos, t.ajustes, t.ayudaSalarioMinimo, t.neto, t.vacDisfrutadas, t.totalAPagar, t.cesantias, t.intereses, t.prima, t.vacaciones];
     await descargarExcel(`Nomina_Destajo_${periodoId}.xlsx`, "Nómina Destajo", [[`NÓMINA DESTAJO — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], filaTotal]);
   }
 
@@ -12369,6 +12379,13 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
               }) },
               { key: "incapacidad", label: "Incapacidad (empresa / EPS / ARL / mín.)", align: "right", render: (f) => <IncapCelda d={incapDeCalculo(f.calculo)} /> },
               { key: "netoAPagar", label: "Neto a pagar", align: "right", render: (f) => <strong>{fmtMoney(f.calculo.netoAPagar)}</strong> },
+              { key: "vacDisfrutadas", label: "Vacaciones (disfrutadas)", align: "right", render: (f) => {
+                const v = vacAparte(f);
+                return v.valor > 0
+                  ? <span style={{ color: C.green, fontWeight: 700, whiteSpace: "nowrap" }} title="Se pagan con el desprendible de vacaciones; no están en el neto">{v.dias} d · {fmtMoney(v.valor)}</span>
+                  : <span style={{ color: C.slate }}>—</span>;
+              } },
+              { key: "totalAPagar", label: "Total a pagar", align: "right", render: (f) => <strong style={{ color: C.green }} title="Neto + vacaciones disfrutadas">{fmtMoney(vacAparte(f).total)}</strong> },
               { key: "cesantiasPeriodo", label: "Cesantías (prov.)", align: "right", render: (f) => fmtMoney(f.calculo.cesantiasPeriodo) },
               { key: "interesesPeriodo", label: "Intereses cesantías", align: "right", render: (f) => fmtMoney(f.calculo.interesesPeriodo) },
               { key: "primaPeriodo", label: "Prima (prov.)", align: "right", render: (f) => fmtMoney(f.calculo.primaPeriodo) },
