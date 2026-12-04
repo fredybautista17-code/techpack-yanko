@@ -9,6 +9,7 @@ import RevisionPreciosCorte from "./corte-precios-revision";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { useVacacionesCorte } from "./use-vacaciones-corte";
 import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
+import { lineasRefsDeCortes, textoRefsCortador } from "./corte-refs-cortador";
 import { costoCorteConVacaciones, costoDiaCorte, corteSinFicha, resumenVacacionesCorte, lecturaCostoPagado, textoDiasAusencia } from "./corte-vacaciones";
 import AvisoVacacionesCorte, { LineaCostoPagado } from "./aviso-vacaciones-corte";
 const firebaseConfig = {
@@ -146,10 +147,11 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
   cortesPeriodo.forEach((c) => {
     const nombre = (c.cortador || "").trim() || "(Sin cortador asignado)";
     const key = norm(nombre);
-    if (!porCortador.has(key)) porCortador.set(key, { nombre, unidades: 0, ingreso: 0 });
+    if (!porCortador.has(key)) porCortador.set(key, { nombre, unidades: 0, ingreso: 0, cortes: [] });
     const acc = porCortador.get(key);
     acc.unidades += c.totalUnidades || 0;
     acc.ingreso += c.ingresoCorte || 0;
+    acc.cortes.push(c);
   });
   const filas = [];
   const usados = new Set();
@@ -157,12 +159,12 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
     const key = norm(t.nombre);
     const datos = porCortador.get(key);
     const aj = costoCorteConVacaciones(t, costoPeriodo(t.sueldo || 0), periodo, { fechaDia, mesSel, anioSel }, vacCtx);
-    filas.push({ nombre: t.nombre, unidades: datos?.unidades || 0, ingreso: datos?.ingreso || 0, costo: aj.costo, costoPagado: aj.costoPagado, vacDias: aj.dias.length, vacDiasVac: aj.diasVac.length, vacDiasLic: aj.diasLic.length, vacReduccion: aj.reduccion, vacReduccionVac: aj.reduccionVac, vacReduccionLic: aj.reduccionLic, enNomina: true });
+    filas.push({ nombre: t.nombre, refs: lineasRefsDeCortes(datos?.cortes), unidades: datos?.unidades || 0, ingreso: datos?.ingreso || 0, costo: aj.costo, costoPagado: aj.costoPagado, vacDias: aj.dias.length, vacDiasVac: aj.diasVac.length, vacDiasLic: aj.diasLic.length, vacReduccion: aj.reduccion, vacReduccionVac: aj.reduccionVac, vacReduccionLic: aj.reduccionLic, enNomina: true });
     usados.add(key);
   });
   porCortador.forEach((datos, key) => {
     if (usados.has(key)) return;
-    filas.push({ nombre: datos.nombre, unidades: datos.unidades, ingreso: datos.ingreso, costo: 0, enNomina: false });
+    filas.push({ nombre: datos.nombre, refs: lineasRefsDeCortes(datos.cortes), unidades: datos.unidades, ingreso: datos.ingreso, costo: 0, enNomina: false });
   });
   filas.sort((a, b) => b.ingreso - a.ingreso);
   const totalUnidades = filas.reduce((s, f) => s + f.unidades, 0);
@@ -247,16 +249,16 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
     const ws2 = XLSX.utils.aoa_to_sheet(aoa2);
     ws2["!cols"] = [{ wch: 12 }, { wch: 14 }, { wch: 26 }, { wch: 9 }, { wch: 14 }, { wch: 30 }, { wch: 11 }, { wch: 14 }, { wch: 16 }];
     // Hoja 3 — Por cortador
-    const aoa3 = [hdr(["Cortador", "Unidades", "Precio/prenda", "Ingreso Corte", "Costo Nómina", "Rentabilidad", "Observación"])];
+    const aoa3 = [hdr(["Cortador", "Unidades", "Precio/prenda", "Ingreso Corte", "Costo Nómina", "Rentabilidad", "Observación", "Referencias (uds · precio)"])];
     filas.forEach((f, i) => {
       const r = i + 2;
-      aoa3.push([t(f.nombre), n(f.unidades), fx(`IF(B${r}>0,D${r}/B${r},0)`, f.unidades > 0 ? f.ingreso / f.unidades : 0), n(f.ingreso), n(f.costo), fx(`D${r}-E${r}`, f.ingreso - f.costo), t(!f.enNomina ? "no está en nómina" : f.unidades === 0 ? "sin cortes en el periodo" : "")]);
+      aoa3.push([t(f.nombre), n(f.unidades), fx(`IF(B${r}>0,D${r}/B${r},0)`, f.unidades > 0 ? f.ingreso / f.unidades : 0), n(f.ingreso), n(f.costo), fx(`D${r}-E${r}`, f.ingreso - f.costo), t(!f.enNomina ? "no está en nómina" : f.unidades === 0 ? "sin cortes en el periodo" : ""), t(textoRefsCortador(f.refs))]);
     });
     const f3 = filas.length + 2;
     aoa3.push([t("TOTAL"), fx(`SUM(B2:B${f3 - 1})`, totalUnidades), fx(`IF(B${f3}>0,D${f3}/B${f3},0)`, totalUnidades > 0 ? totalIngreso / totalUnidades : 0), fx(`SUM(D2:D${f3 - 1})`, totalIngreso), fx(`SUM(E2:E${f3 - 1})`, totalCosto), fx(`D${f3}-E${f3}`, totalIngreso - totalCosto), fx(`IF(E${f3}>0,D${f3}/E${f3},0)`, totalCosto > 0 ? totalIngreso / totalCosto : 0, "0.0%")]);
     aoa3[0][6] = { t: "s", v: "Observación / % cobertura (total)", s: { font: { bold: true } } };
     const ws3 = XLSX.utils.aoa_to_sheet(aoa3);
-    ws3["!cols"] = [{ wch: 36 }, { wch: 11 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 30 }];
+    ws3["!cols"] = [{ wch: 36 }, { wch: 11 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 30 }, { wch: 60 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws1, "Por pedido");
     XLSX.utils.book_append_sheet(wb, ws2, "Detalle de cortes");
@@ -348,7 +350,7 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
           <thead>
             <tr style={{ borderBottom: `2px solid ${C.border}` }}>
-              {th("Cortador")}{th("Unidades", true)}{th("Precio/prenda", true)}{th("Ingreso Corte", true)}{th("Costo Nómina", true)}{th("Rentabilidad", true)}
+              {th("Cortador")}{th("Referencia")}{th("Unidades", true)}{th("Precio/prenda", true)}{th("Ingreso Corte", true)}{th("Costo Nómina", true)}{th("Rentabilidad", true)}
             </tr>
           </thead>
           <tbody>
@@ -365,6 +367,11 @@ export default function CentroCostoCorteEnAreas({ areaNombre, currentUser }) {
                         🏖 {textoDiasAusencia(f)}
                       </span>
                     )}
+                  </td>
+                  <td style={{ padding: "10px", fontSize: 12, color: C.slate }}>
+                    {f.refs && f.refs.length ? f.refs.map((l) => (
+                      <div key={l.ref} style={{ whiteSpace: "nowrap" }}><b style={{ color: C.ink }}>{l.ref}</b> · {fmtNum(l.unidades)} uds · {fmtMoney(l.precio)}</div>
+                    )) : "—"}
                   </td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{fmtNum(f.unidades)}</td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{f.unidades > 0 ? fmtMoney(f.ingreso / f.unidades) : "—"}</td>

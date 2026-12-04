@@ -24,6 +24,7 @@ import { costoCorteConVacaciones, costoDiaCorte, corteSinFicha, resumenVacacione
 import AvisoVacacionesCorte, { LineaCostoPagado } from "./aviso-vacaciones-corte";
 import { conSalidaDeNomina, retiradosPorNomina } from "./corte-retiros";
 import RevisionPreciosCorte from "./corte-precios-revision";
+import { lineasRefsDeCortes } from "./corte-refs-cortador";
 import { CandadoCorteContext, AvisoCandadoCorte, useCandadoCorte } from "./ficha-candado";
 import { marcadaDeColor, opcionesCapasMarcada } from "./corte-capas";
 import { huecosLibres, totalLibreMin, fmtDuracionMin, fmtHoraMin, colorDeLote, nombreMesonBonito, MESON_LIBRE_INICIO_MIN, MESON_LIBRE_FIN_MIN } from "./mesones-libre";
@@ -8897,10 +8898,11 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
   cortesPeriodo.forEach((c) => {
     const nombre = (c.cortador || "").trim() || "(Sin cortador asignado)";
     const key = norm(nombre);
-    if (!porCortador.has(key)) porCortador.set(key, { nombre, unidades: 0, ingreso: 0 });
+    if (!porCortador.has(key)) porCortador.set(key, { nombre, unidades: 0, ingreso: 0, cortes: [] });
     const acc = porCortador.get(key);
     acc.unidades += c.totalUnidades || 0;
     acc.ingreso += c.ingresoCorte || 0;
+    acc.cortes.push(c);
   });
   const filas = [];
   const usados = new Set();
@@ -8910,6 +8912,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
     const aj = costoCorteConVacaciones(t, costoPeriodo(t.sueldo || 0), periodo, { fechaDia, mesSel, anioSel }, vacCtx);
     filas.push({
       nombre: t.nombre,
+      refs: lineasRefsDeCortes(datos?.cortes),
       unidades: datos?.unidades || 0,
       ingreso: datos?.ingreso || 0,
       costo: aj.costo,
@@ -8926,7 +8929,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
   });
   porCortador.forEach((datos, key) => {
     if (usados.has(key)) return;
-    filas.push({ nombre: datos.nombre, unidades: datos.unidades, ingreso: datos.ingreso, costo: 0, enNomina: false });
+    filas.push({ nombre: datos.nombre, refs: lineasRefsDeCortes(datos.cortes), unidades: datos.unidades, ingreso: datos.ingreso, costo: 0, enNomina: false });
   });
   filas.sort((a, b) => b.ingreso - a.ingreso);
   const totalUnidades = filas.reduce((s, f) => s + f.unidades, 0);
@@ -9181,6 +9184,7 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
           <thead>
             <tr style={{ borderBottom: `2px solid ${C.border}` }}>
               <th style={{ textAlign: "left", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Cortador</th>
+              <th style={{ textAlign: "left", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Referencia</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Unidades</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Precio/prenda</th>
               <th style={{ textAlign: "right", padding: "8px 10px", fontSize: 11, color: C.slate, textTransform: "uppercase" }}>Ingreso Corte</th>
@@ -9210,6 +9214,11 @@ function CentroCosto({ pedidos, trabajadores: trabajadoresLista, preciosMap, isA
                         🏖 {textoDiasAusencia(f)}
                       </span>
                     )}
+                  </td>
+                  <td style={{ padding: "10px", fontSize: 12, color: C.slate }}>
+                    {f.refs && f.refs.length ? f.refs.map((l) => (
+                      <div key={l.ref} style={{ whiteSpace: "nowrap" }}><b style={{ color: C.ink }}>{l.ref}</b> · {fmtNum(l.unidades)} uds · {fmtCOP(l.precio)}</div>
+                    )) : "—"}
                   </td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{fmtNum(f.unidades)}</td>
                   <td style={{ padding: "10px", textAlign: "right" }}>{f.unidades > 0 ? fmtCOP(f.ingreso / f.unidades) : "—"}</td>
