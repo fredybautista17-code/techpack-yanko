@@ -18,6 +18,10 @@ export const IMPREVISTOS_PCT = 10;
 export const FILAS_VINILO = [
   { key: "dtf", nombre: "APLIQUE DTF - PAPER PET", tipo: "insumo", buscar: "paper pet" },
   { key: "alta", nombre: "APLIQUE EN ALTA", tipo: "insumo", buscar: "alta" },
+  // (2026-12-05, a pedido de Fredy) Una prenda puede llevar hasta 3 vinilos en alta: 2 renglones extra, sin marcar por defecto.
+  // Cada uno se busca en Busint con su 🔎 y lleva su propio consumo; comparten el BASE del concepto «alta».
+  { key: "alta2", nombre: "APLIQUE EN ALTA 2", tipo: "insumo", buscar: "alta", extra: true },
+  { key: "alta3", nombre: "APLIQUE EN ALTA 3", tipo: "insumo", buscar: "alta", extra: true },
   { key: "poliamida", nombre: "POLIAMIDA - FAST DRY", tipo: "insumo", buscar: "poliamida" },
   { key: "corte", nombre: "CORTE VINILO", tipo: "proceso", valor: 103 },
   { key: "descartonado", nombre: "DESCARTONADO", tipo: "proceso", valor: 20 },
@@ -33,8 +37,8 @@ export const FILAS_VINILO = [
   { key: "reflectivo", nombre: "CONS VINILO REFLECTIVO (CURVA)", tipo: "insumo", buscar: "reflect" },
 ];
 
-// Grupo de una fila: las 5 bajadas comparten el concepto "bajada" (bases y cotización).
-export const grupoFila = (f) => (/^bajada\d*$/.test(String(f?.key || "")) ? "bajada" : f?.key);
+// Grupo de una fila: las 5 bajadas comparten el concepto "bajada" y los 3 vinilos en alta el concepto "alta" (bases).
+export const grupoFila = (f) => { const m = /^(bajada|alta)\d*$/.exec(String(f?.key || "")); return m ? m[1] : f?.key; };
 const nombreFila = (f) => (f.key === "bajada" ? "BAJADA DE VINILO 1" : f.nombre);
 
 export function filasViniloVacias() {
@@ -51,9 +55,11 @@ export function filasViniloVacias() {
 export function normalizarFilas(filas) {
   const guardadas = filas || [];
   const b1 = guardadas.find((x) => x.key === "bajada");
+  const a1 = guardadas.find((x) => x.key === "alta");
   return FILAS_VINILO.map((def) => {
     const f = guardadas.find((x) => x.key === def.key);
     if (f) return def.key === "bajada" ? { ...f, nombre: nombreFila(def) } : f;
+    if (def.extra && def.tipo === "insumo") return { key: def.key, nombre: nombreFila(def), tipo: "insumo", usa: false, codigo: "", costoMP: "", unidad: "", consumo: "", valor: "", base: a1 ? a1.base : 0, fuente: "" };
     if (def.extra) return { key: def.key, nombre: nombreFila(def), tipo: "proceso", usa: false, codigo: "", costoMP: "", unidad: "", consumo: "", valor: b1 ? b1.valor : def.valor, base: b1 ? b1.base : 0, fuente: "Valor fijo" };
     return { key: def.key, nombre: nombreFila(def), tipo: def.tipo, usa: true, codigo: "", costoMP: "", unidad: "", consumo: "", valor: def.tipo === "proceso" ? def.valor : "", base: 0, fuente: def.tipo === "proceso" ? "Valor fijo" : "" };
   });

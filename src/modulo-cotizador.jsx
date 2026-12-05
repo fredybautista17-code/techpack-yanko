@@ -2138,6 +2138,16 @@ function MiniVinilo({ currentUser, notify, onPasar, refInicial, inicialId, etiqu
                   <td style={td}><input value={f.base} onChange={(e) => cambiar(f.key, "base", e.target.value)} style={cel} /></td>
                   <td style={{ ...td, textAlign: "right", fontWeight: 800, fontSize: 13 }}>{money(calc.detalle[i].total)}</td>
                 </tr>
+                {f.key === "alta3" && (() => {
+                  const marcadas = filas.filter((x) => grupoFila(x) === "alta" && x.usa !== false).length;
+                  const suma = filas.reduce((a, x, j) => a + (grupoFila(x) === "alta" && x.usa !== false ? calc.detalle[j].total : 0), 0);
+                  return (
+                    <tr style={{ background: "#FFF3B0", borderTop: `1px solid ${C.border}` }}>
+                      <td colSpan={7} style={{ ...td, textAlign: "right", fontWeight: 800, padding: 8 }}>TOTAL EN ALTA ({marcadas} de 3 vinilos)</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{money(suma)}</td>
+                    </tr>
+                  );
+                })()}
                 {f.key === "bajada5" && (() => {
                   const marcadas = filas.filter((x) => grupoFila(x) === "bajada" && x.usa !== false).length;
                   const suma = filas.reduce((a, x, j) => a + (grupoFila(x) === "bajada" && x.usa !== false ? calc.detalle[j].total : 0), 0);
@@ -2251,7 +2261,7 @@ function BasesVinilo({ currentUser, puedeEditar, notify }) {
                 return (
                   <FragmentFila key={f.key}>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}>
-                      <td style={{ ...td, padding: "10px 6px" }}><div style={{ fontWeight: 700, fontSize: 13 }}>{f.nombre}</div><div style={{ fontSize: 11, color: C.slate }}>{f.key === "bajada" ? "Proceso · rige para cada una de las 5 bajadas" : f.tipo === "proceso" ? "Proceso" : "Insumo (Busint)"}</div></td>
+                      <td style={{ ...td, padding: "10px 6px" }}><div style={{ fontWeight: 700, fontSize: 13 }}>{f.nombre}</div><div style={{ fontSize: 11, color: C.slate }}>{f.key === "bajada" ? "Proceso · rige para cada una de las 5 bajadas" : f.key === "alta" ? "Insumo (Busint) · el BASE rige para cada uno de los 3 vinilos en alta" : f.tipo === "proceso" ? "Proceso" : "Insumo (Busint)"}</div></td>
                       <td style={{ ...td, textAlign: "right" }}>{f.tipo === "proceso" ? (v?.valor != null ? money(v.valor) : <span style={{ color: C.slate }}>{money(f.valor)} (estándar)</span>) : "—"}</td>
                       <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{v ? money(v.base) : <span style={{ color: C.amber, fontWeight: 600 }}>Sin registrar</span>}</td>
                       <td style={{ ...td, fontSize: 12, color: C.slate }}>{v ? fmtFecha(v.desde) : "—"}</td>
