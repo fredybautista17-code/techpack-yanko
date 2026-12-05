@@ -377,7 +377,18 @@ function Modal({ title, onClose, children, width = 560 }) {
     </div>
   );
 }
-function KPI({ icon, label, value, color, bg, sub }) {
+function KPI({ icon, label, value, color, bg, sub, destacado }) {
+  // destacado: tarjeta oscura para la cifra principal (ej. «Total a pagar»).
+  if (destacado) {
+    return (
+      <div style={{ background: C.ink, borderRadius: 12, padding: "16px 22px", border: `1px solid ${C.ink}`, minWidth: 220 }}>
+        <div style={{ fontSize: 22, marginBottom: 4 }}>{icon}</div>
+        <div style={{ fontSize: 26, fontWeight: 900, color: "#fff", lineHeight: 1 }}>{value}</div>
+        <div style={{ fontSize: 11, color: "#ffffffcc", marginTop: 4, fontWeight: 600 }}>{label}</div>
+        {sub && <div style={{ fontSize: 11, color: "#ffffffcc", fontWeight: 700, marginTop: 2 }}>{sub}</div>}
+      </div>
+    );
+  }
   return (
     <div style={{ background: bg || C.canvas, borderRadius: 12, padding: "16px 18px", border: `1px solid ${color}22` }}>
       <div style={{ fontSize: 22, marginBottom: 4 }}>{icon}</div>
@@ -12416,7 +12427,11 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
     intereses: s.intereses + r.calculo.interesesPeriodo,
     prima: s.prima + r.calculo.primaPeriodo,
     vacaciones: s.vacaciones + r.calculo.vacacionesPeriodo,
-  }), { neto: 0, descuentoCobros: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, ajustes: 0, ayudaSalarioMinimo: 0, cesantias: 0, intereses: 0, prima: 0, vacaciones: 0 }) : null;
+    // (2026-12-05, a pedido de Fredy) Vacaciones disfrutadas (se pagan aparte del neto) y total real a pagar. Solo visual.
+    vacDisfrutadas: s.vacDisfrutadas + vacAparte(r).valor,
+    personasVac: s.personasVac + (vacAparte(r).valor > 0 ? 1 : 0),
+    totalAPagar: s.totalAPagar + vacAparte(r).total,
+  }), { neto: 0, descuentoCobros: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, ajustes: 0, ayudaSalarioMinimo: 0, cesantias: 0, intereses: 0, prima: 0, vacaciones: 0, vacDisfrutadas: 0, personasVac: 0, totalAPagar: 0 }) : null;
   const busquedaNorm = normalizarNombreParaComparar(busqueda);
   const resultadosFinalFiltrados = resultadosFinal && busquedaNorm ? resultadosFinal.filter((f) => normalizarNombreParaComparar(f.trabajador.nombre).includes(busquedaNorm)) : resultadosFinal;
   async function exportarExcel() {
@@ -12590,7 +12605,9 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       {resultados && (
         <>
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
+            <KPI destacado icon="✅" label="Total a pagar (neto + vacaciones)" value={fmtMoney(totales.totalAPagar)} />
             <KPI icon="💵" label="Neto a pagar (producción)" value={fmtMoney(totales.neto)} color={C.green} bg={C.greenBg} />
+            <KPI icon="🏖️" label="Vacaciones disfrutadas" value={fmtMoney(totales.vacDisfrutadas)} sub={totales.personasVac > 0 ? `${totales.personasVac} trabajador${totales.personasVac !== 1 ? "es" : ""}` : undefined} color={C.green} bg={C.greenBg} />
             <KPI icon="⏱" label="Horas sueltas pagadas" value={fmtMoney(totales.totalHoras)} color={C.blue} bg={C.blueBg} />
             {totales.totalHorasExtra > 0 && <KPI icon="🕐" label="Horas Extras pagadas" value={fmtMoney(totales.totalHorasExtra)} color={C.amber} bg={C.amberBg} />}
             {totales.bonificacionPuntual > 0 && <KPI icon="🎯" label="Bonificación puntual" value={fmtMoney(totales.bonificacionPuntual)} color={C.green} bg={C.greenBg} />}
