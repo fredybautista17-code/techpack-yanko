@@ -53,6 +53,8 @@ const ProgramadorProcesosStandalone = React.lazy(() => import("./modulo-planeaci
 const AreasStandalone = React.lazy(() => import("./modulo-planeacion").then((m) => ({ default: m.AreasStandalone })));
 const MiDiaNominaStandalone = React.lazy(() => import("./modulo-planeacion").then((m) => ({ default: m.MiDiaNominaStandalone })));
 const MiDiaTarjetasStandalone = React.lazy(() => import("./mi-dia-tarjetas"));
+// (2026-12-05, a pedido de Fredy) Manuales por área: pantalla «📖 Manuales» de la barra principal (solo lectura; contenido en manuales-contenido.js).
+const ManualesView = React.lazy(() => import("./manuales"));
 // (2026-11-22, a pedido de Fredy) Ficha de inicio del pedido: semáforo de 9 pasos + asistente + bibliotecas de colores y vinilos (dentro de cada preorden aprobada).
 const FichaInicioPreorden = React.lazy(() => import("./ficha-inicio"));
 const SeguimientoPedido = React.lazy(() => import("./ficha-inicio").then((m) => ({ default: m.SeguimientoPedido })));
@@ -21958,6 +21960,9 @@ function AppInner() {
           </div>
           <button onClick={() => setShowCambiarClave(true)} style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "6px 12px", border: "none", borderRadius: 8, cursor: "pointer", background: "transparent", color: "rgba(200,184,162,0.5)", fontWeight: 600, fontSize: 11, marginBottom: 12, textAlign: "left" }}>🔑 Cambiar contraseña</button>
           <button onClick={() => setView("dashboard")} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "9px 12px", border: "none", borderRadius: 8, cursor: "pointer", background: view === "dashboard" ? T.seam : "transparent", color: view === "dashboard" ? T.ink : "#8888AA", fontWeight: view === "dashboard" ? 800 : 500, fontSize: 13, textAlign: "left", marginBottom: 8 }}><span style={{ fontSize: 15 }}>◉</span> Dashboard</button>
+          {currentUser?.role !== "Cliente" && (
+            <button onClick={() => setView("manuales")} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "9px 12px", border: "none", borderRadius: 8, cursor: "pointer", background: view === "manuales" ? T.seam : "transparent", color: view === "manuales" ? T.ink : "#8888AA", fontWeight: view === "manuales" ? 800 : 500, fontSize: 13, textAlign: "left", marginBottom: 8 }}><span style={{ fontSize: 15 }}>📖</span> Manuales</button>
+          )}
           {/* (2026-08-31) "Mi Día" antes solo era para el usuario literal
               "planeadora" (regex de abajo). Ahora también entra cualquier
               líder con procesos asignados en "Procesos que puede
@@ -22015,6 +22020,9 @@ function AppInner() {
         )}
         <div style={{ flex: 1, padding: "28px 32px", overflow: "auto", minWidth: 0 }}>
           <div style={{ maxWidth: 1020, margin: "0 auto" }}>
+            {view === "manuales" && currentUser?.role !== "Cliente" && (
+              <ManualesView T={T} esAdmin={!!currentUser?.isAdmin} puedeVerArea={(area) => (area === "nomina" ? canAccessNomina : false)} />
+            )}
             {view === "dashboard" && (
               <HomeView cotPorAprobar={cotPorAprobar} currentUser={currentUser} perms={perms} canAccessCorte={canAccessCorte} canAccessContabilidad={verAreaContabilidad} canAccessPlaneacion={canAccessPlaneacion} canAccessPlanta={canAccessPlanta} canAccessBodega={canAccessBodega} canAccessNomina={canAccessNomina} canAccessDiseno={canAccessDiseno} canAccessPedidosArea={canAccessPedidosArea} canGestionPedido={canGestionPedido} canAccessKpis={canAccessKpis} canAccessInformes={canAccessInformes} canAccessAreas={canAccessAreas} canAccessCotizador={canAccessCotizador}
                 onGoArea={(id) => {
