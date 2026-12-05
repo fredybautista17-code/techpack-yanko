@@ -18372,31 +18372,85 @@ function ProvisionLiquidacionesView({ trabajadores, ausencias, areasNomina, turn
     filas.sort((a, b) => b.calculo.totalAPagar - a.calculo.totalAPagar);
     setResultado(filas);
   }
-  // (2026-12-05, a pedido de Fredy) Descarga en Excel lo que está en pantalla: fecha de corte, área, una fila por trabajador y la fila TOTAL;
-  // los que no tienen Fecha de Ingreso (no se calculan) van en una segunda hoja.
+  // (2026-12-05, a pedido de Fredy) Descarga en Excel lo que está en pantalla, con formato: título, fecha de corte y área, tabla con encabezado
+  // oscuro y filas alternas, pesos con separador de miles, fila TOTAL destacada, fila de títulos congelada y filtro automático. Los que no tienen
+  // Fecha de Ingreso (no se calculan) van en una segunda hoja. Los valores son números (se pueden sumar y filtrar).
   async function descargarProvisionExcel() {
     if (!resultado || !resultado.length) return;
-    const XLSX = await import("xlsx");
+    const XLSX = await import("xlsx-js-style");
+    const rgb = (hex) => hex.replace("#", "");
     const redondo = (n) => Math.round(Number(n) || 0);
+    const THIN = { style: "thin", color: { rgb: rgb(C.border) } };
+    const BOX = { top: THIN, bottom: THIN, left: THIN, right: THIN };
+    const FMT_PESOS = '"$" #,##0';
+    const relleno = (hex) => ({ patternType: "solid", fgColor: { rgb: rgb(hex) } });
+    const nombreArea = areaFiltro || "Todas las áreas";
+    const fechaTexto = fechaCorte ? fechaCorte.split("-").reverse().join("/") : "";
+    const ENC = ["Trabajador", "Área", "Tipo Nómina", "Fecha de ingreso", "Días", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total"];
+    const NC = ENC.length;
+    const FILA_ENC = 3;
     const aoa = [
-      ["Provisión de liquidaciones (cesantías, intereses, prima y vacaciones)"],
-      ["Fecha de corte", fechaCorte],
-      ["Área", areaFiltro || "Todas las áreas"],
+      ["Provisión de liquidaciones"],
+      [`Fecha de corte: ${fechaTexto}   ·   Área: ${nombreArea}   ·   ${resultado.length} trabajador${resultado.length === 1 ? "" : "es"}`],
       [],
-      ["Trabajador", "Área", "Tipo Nómina", "Fecha de ingreso", "Días", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total"],
+      ENC,
       ...resultado.map((f) => [
         f.trabajador.nombre, f.trabajador.area || "Sin asignar", f.trabajador.tipoNomina, f.trabajador.fechaIngreso || "", f.calculo.diasBase,
         redondo(f.calculo.cesantias), redondo(f.calculo.intereses), redondo(f.calculo.prima), redondo(f.calculo.vacaciones), redondo(f.calculo.totalAPagar),
       ]),
       ["TOTAL", "", "", "", "", redondo(totales.cesantias), redondo(totales.intereses), redondo(totales.prima), redondo(totales.vacaciones), redondo(totales.total)],
     ];
-    const wb = XLSX.utils.book_new();
+    const ult = aoa.length - 1;
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = [{ wch: 38 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 7 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+    ws["!cols"] = [{ wch: 40 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 8 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 17 }];
+    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: NC - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: NC - 1 } }];
+    ws["!freeze"] = { xSplit: 1, ySplit: FILA_ENC + 1 };
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: FILA_ENC, c: 0 }, e: { r: ult - 1, c: NC - 1 } }) };
+    ws["!rows"] = aoa.map((_, i) => (i === 0 ? { hpt: 28 } : i === FILA_ENC ? { hpt: 24 } : { hpt: 19 }));
+    for (let r = 0; r <= ult; r++) {
+      for (let c = 0; c < NC; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        if (!ws[addr]) ws[addr] = { t: "s", v: "" };
+        let st = { alignment: { vertical: "center", horizontal: c >= 5 ? "right" : c >= 3 ? "center" : "left" } };
+        if (r === 0) st = { font: { bold: true, sz: 16, color: { rgb: rgb(C.ink) } }, alignment: { vertical: "center", horizontal: "left" } };
+        else if (r === 1) st = { font: { sz: 11, color: { rgb: rgb(C.slate) } }, fill: relleno(C.canvas), alignment: { vertical: "center", horizontal: "left" } };
+        else if (r === 2) st = {};
+        else if (r === FILA_ENC) st = { font: { bold: true, sz: 11, color: { rgb: "FFFFFF" } }, fill: relleno(C.ink), border: BOX, alignment: { vertical: "center", horizontal: c >= 5 ? "right" : c >= 3 ? "center" : "left" } };
+        else if (r === ult) {
+          st = { font: { bold: true, sz: 12, color: { rgb: rgb(C.green) } }, fill: relleno(C.greenBg), border: { top: { style: "medium", color: { rgb: rgb(C.green) } }, bottom: THIN, left: THIN, right: THIN }, alignment: st.alignment };
+        } else {
+          st = { font: c === 9 ? { bold: true } : {}, fill: relleno((r - FILA_ENC) % 2 === 0 ? C.canvas : "FFFFFF"), border: BOX, alignment: st.alignment };
+        }
+        if (r > FILA_ENC && c >= 5) ws[addr].z = FMT_PESOS;
+        if (r > FILA_ENC && c === 4 && r < ult) ws[addr].z = "0";
+        ws[addr].s = st;
+      }
+    }
+    const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Provisión");
     if (sinFechaIngreso.length) {
-      const ws2 = XLSX.utils.aoa_to_sheet([["Sin Fecha de Ingreso (no se incluyen en la provisión)"], [], ["Trabajador", "Área", "Tipo Nómina"], ...sinFechaIngreso.map((t) => [t.nombre, t.area || "Sin asignar", t.tipoNomina])]);
-      ws2["!cols"] = [{ wch: 38 }, { wch: 18 }, { wch: 16 }];
+      const aoa2 = [
+        ["Sin Fecha de Ingreso"],
+        ["No se incluyen en la provisión: complétales la Fecha de Ingreso en su ficha para calcularlos."],
+        [],
+        ["Trabajador", "Área", "Tipo Nómina"],
+        ...sinFechaIngreso.map((t) => [t.nombre, t.area || "Sin asignar", t.tipoNomina]),
+      ];
+      const ws2 = XLSX.utils.aoa_to_sheet(aoa2);
+      ws2["!cols"] = [{ wch: 40 }, { wch: 18 }, { wch: 16 }];
+      ws2["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 2 } }];
+      ws2["!freeze"] = { xSplit: 0, ySplit: 4 };
+      ws2["!rows"] = aoa2.map((_, i) => (i === 0 ? { hpt: 28 } : { hpt: 19 }));
+      for (let r = 0; r < aoa2.length; r++) {
+        for (let c = 0; c < 3; c++) {
+          const addr = XLSX.utils.encode_cell({ r, c });
+          if (!ws2[addr]) ws2[addr] = { t: "s", v: "" };
+          if (r === 0) ws2[addr].s = { font: { bold: true, sz: 16, color: { rgb: rgb(C.ink) } }, alignment: { vertical: "center" } };
+          else if (r === 1) ws2[addr].s = { font: { sz: 11, color: { rgb: rgb(C.amber) } }, fill: relleno(C.amberBg), alignment: { vertical: "center", wrapText: true } };
+          else if (r === 3) ws2[addr].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: relleno(C.ink), border: BOX, alignment: { vertical: "center" } };
+          else if (r > 3) ws2[addr].s = { fill: relleno((r - 3) % 2 === 0 ? C.canvas : "FFFFFF"), border: BOX, alignment: { vertical: "center" } };
+        }
+      }
       XLSX.utils.book_append_sheet(wb, ws2, "Sin fecha de ingreso");
     }
     XLSX.writeFile(wb, `provision-liquidaciones_${fechaCorte || today()}.xlsx`);
