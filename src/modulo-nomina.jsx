@@ -11202,9 +11202,28 @@ function textoRangosVacaciones(rangos) {
 // necesita un desprendible propio: período disfrutado día por día, regreso a labores, valor del día (sueldo ÷ 30), valor de las vacaciones y,
 // en nómina Fiscal, los descuentos de salud y pensión (4 % + 4 %, como el resto de la tirilla). Se saca desde Novedades → Vacaciones
 // (por período) y sale solo como página extra al imprimir el Recibo de Liquidación de una quincena con vacaciones. No cambia el neto de nadie.
+// (2026-12-05, a pedido de Fredy) Razón social del empleador que sale en el encabezado y el pie de los recibos, según el campo «empleador» de la
+// ficha del trabajador (EMPLEADORES). Sin empleador en la ficha se deja «Industrias Yanko» y se avisa en pantalla (el aviso no se imprime).
+const RAZON_SOCIAL_EMPLEADOR = { YANKO: "Industrias Yanko BC SAS", INDUTEX: "INDUTEX FB SAS" };
+function empleadorRecibo(trabajador) {
+  const nombre = RAZON_SOCIAL_EMPLEADOR[String(trabajador?.empleador || "").trim().toUpperCase()];
+  return nombre ? { nombre, sinAsignar: false } : { nombre: "Industrias Yanko", sinAsignar: true };
+}
+const avisoEmpleadorHTML = (e) => (e && e.sinAsignar ? ' <span class="no-imprimir">· ⚠ empleador sin asignar</span>' : "");
+// Texto «Se hace constar» de la liquidación de retiro (texto de Fredy, tal cual).
+const SE_HACE_CONSTAR_RETIRO = [
+  "1º Que el Empleador ha incorporado en la presente liquidación los importes correspondientes a salarios, horas extras, descansos compensatorios, cesantías, vacaciones, prima de servicios, auxilio de transporte, y en sí, todo concepto relacionado con salarios, prestaciones o indemnizaciones causadas al quedar extinguido el contrato de trabajo.",
+  "2° Se hace constar por las partes que con el pago de la suma de dinero a que hace referencia la presente liquidación, queda transada cualquier diferencia relativa al contrato de trabajo que ha quedado terminado, pues ha sido su común animo transar definitivamente, como en efecto se transa, todo reclamo pasado, presente o futuro que tenga por causa del mencionado contrato. Por consiguiente, esta transacción tiene como efecto la extinción de las obligaciones provenientes de la relación laboral que existió entre empleador y trabajador, quienes recíprocamente se declaran a paz y salvo por los conceptos expresados.",
+  "3° En consideración a que la obtención de los datos contables, elaboración y revisión de la presente liquidación, su aprobación el giro de cheques, ha exigido varios días por lo cual ha sido físicamente imposible, pagar en el instante de la terminación de contrato, el trabajador acepta expresamente que el termino transcurrido entre la terminación del contrato, y la fecha de pago de esta liquidación ha sido el necesario, razonable y prudencial para estos efectos y en consecuencia esta justificado el tiempo transcurrido para el mismo.",
+  "4° Se deja constancia, igualmente, que al trabajador se le dio la orden para examen médico de egreso.",
+];
+const seHaceConstarRetiroHTML = () => `<div style="margin-top:20px;border:1px solid #1A1A2E;border-radius:8px;padding:14px 16px">
+      <div style="font-size:13px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:8px">Se hace constar</div>
+      ${SE_HACE_CONSTAR_RETIRO.map((t) => `<p style="font-size:12px;line-height:1.55;text-align:justify;margin:0 0 8px">${t}</p>`).join("")}
+    </div>`;
 const ESTILOS_RECIBO_LIQUIDACION = `  *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Segoe UI',Arial,sans-serif;background:#F7F4F0;color:#1A1A2E;padding:32px}
-  @media print{body{padding:0;background:#fff}}
+  @media print{body{padding:0;background:#fff}.no-imprimir{display:none}}
   .page{max-width:820px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 4px 32px rgba(26,26,46,0.1)}
   .header{background:linear-gradient(135deg,#1A1A2E 0%,#2D1B69 100%);padding:28px 32px;display:flex;justify-content:space-between;align-items:center}
   .header-left h1{color:#fff;font-size:20px;font-weight:800;letter-spacing:-0.3px}
@@ -11301,7 +11320,7 @@ function paginaDesprendiblePagoVacaciones({ tipoNomina, trabajador, periodos, in
   ${filasResumen}
   <div style="display:flex;gap:40px;margin-top:34px;font-size:11.5px"><div style="flex:1;border-top:1px solid #000;padding-top:4px;text-align:center">Firma del trabajador</div><div style="flex:1;border-top:1px solid #000;padding-top:4px;text-align:center">Recursos Humanos</div></div>
   <div class="footer" style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#5A5A7A;background:none;padding:0">
-    <span>ATLAS · Industrias Yanko · Generado el ${new Date().toLocaleDateString("es-CO", { dateStyle: "long" })}</span>
+    <span>ATLAS · ${empleadorRecibo(trabajador).nombre} · Generado el ${new Date().toLocaleDateString("es-CO", { dateStyle: "long" })}</span>
     <button onclick="window.print()" style="background:#1A1A2E;color:#C8B8A2;border:none;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🖨 Imprimir / PDF</button>
   </div>
 </div>`;
@@ -11450,7 +11469,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   <div class="header">
     <div class="header-left">
       <h1>🧾 Recibo de Liquidación</h1>
-      <p>Industrias Yanko · Nómina ${tipoNomina}</p>
+      <p>${empleadorRecibo(trabajador).nombre} · Nómina ${tipoNomina}${avisoEmpleadorHTML(empleadorRecibo(trabajador))}</p>
     </div>
     <div class="header-right">
       <div class="badge">${liquidacion.periodoId || ""}</div>
@@ -11509,7 +11528,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
     </div>
   </div>
   <div class="footer">
-    <span>ATLAS · Industrias Yanko</span>
+    <span>ATLAS · ${empleadorRecibo(trabajador).nombre}</span>
     <span>Período: ${liquidacion.inicio ? fmtFechaISO(liquidacion.inicio) : ""} — ${liquidacion.fin ? fmtFechaISO(liquidacion.fin) : ""} · Generado el ${new Date().toLocaleDateString("es-CO", { dateStyle: "long" })}</span>
     <button onclick="window.print()" style="background:#1A1A2E;color:#C8B8A2;border:none;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🖨 Imprimir / PDF</button>
   </div>
@@ -11598,7 +11617,7 @@ function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Segoe UI',Arial,sans-serif;background:#F7F4F0;color:#1A1A2E;padding:32px}
-  @media print{body{padding:0;background:#fff}}
+  @media print{body{padding:0;background:#fff}.no-imprimir{display:none}}
   .page{max-width:820px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 4px 32px rgba(26,26,46,0.1)}
   .header{background:linear-gradient(135deg,#1A1A2E 0%,#2D1B69 100%);padding:28px 32px;display:flex;justify-content:space-between;align-items:center}
   .header-left h1{color:#fff;font-size:20px;font-weight:800;letter-spacing:-0.3px}
@@ -11628,7 +11647,7 @@ function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
   <div class="header">
     <div class="header-left">
       <h1>🧾 Recibo de Liquidación de Retiro</h1>
-      <p>Industrias Yanko · Nómina ${tipoNomina}</p>
+      <p>${empleadorRecibo(trabajador).nombre} · Nómina ${tipoNomina}${avisoEmpleadorHTML(empleadorRecibo(trabajador))}</p>
     </div>
     <div class="header-right">
       <div class="badge">Retiro</div>
@@ -11670,13 +11689,14 @@ function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
     <div class="totales">
       <div class="total-card" style="background:#EBF7F2;color:#2D9E6B"><label>Total a Pagar</label><div class="val">${fmtMoney(liquidacion.totalAPagar)}</div></div>
     </div>
+    ${seHaceConstarRetiroHTML()}
     <div class="firma">
       <div>Firma del Trabajador</div>
       <div>Firma quien Autoriza</div>
     </div>
   </div>
   <div class="footer">
-    <span>ATLAS · Industrias Yanko</span>
+    <span>ATLAS · ${empleadorRecibo(trabajador).nombre}</span>
     <span>Generado el ${new Date().toLocaleDateString("es-CO", { dateStyle: "long" })}</span>
     <button onclick="window.print()" style="background:#1A1A2E;color:#C8B8A2;border:none;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🖨 Imprimir / PDF</button>
   </div>
@@ -16444,7 +16464,7 @@ function exportDesprendiblePagoHTML({
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Segoe UI',Arial,sans-serif;background:#F7F4F0;color:#1A1A2E;padding:32px}
-  @media print{body{padding:0;background:#fff}}
+  @media print{body{padding:0;background:#fff}.no-imprimir{display:none}}
   .page{max-width:820px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 4px 32px rgba(26,26,46,0.1)}
   .header{background:linear-gradient(135deg,#1A1A2E 0%,#2D1B69 100%);padding:28px 32px;display:flex;justify-content:space-between;align-items:center}
   .header-left h1{color:#fff;font-size:20px;font-weight:800;letter-spacing:-0.3px}
@@ -16474,7 +16494,7 @@ function exportDesprendiblePagoHTML({
   <div class="header">
     <div class="header-left">
       <h1>👷 Desprendible de Pago</h1>
-      <p>Industrias Yanko · Nómina por producción (pago por pieza)</p>
+      <p>${empleadorRecibo(trabajador).nombre} · Nómina por producción (pago por pieza)${avisoEmpleadorHTML(empleadorRecibo(trabajador))}</p>
     </div>
     <div class="header-right">
       <div class="badge">${label}</div>
@@ -16501,7 +16521,7 @@ function exportDesprendiblePagoHTML({
     </div>
   </div>
   <div class="footer">
-    <span>ATLAS · Industrias Yanko</span>
+    <span>ATLAS · ${empleadorRecibo(trabajador).nombre}</span>
     <span>Período: ${fmtFechaISO(desde)} — ${fmtFechaISO(hasta)} · Generado el ${new Date().toLocaleDateString("es-CO", { dateStyle: "long" })}</span>
     <button onclick="window.print()" style="background:#1A1A2E;color:#C8B8A2;border:none;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🖨 Imprimir / PDF</button>
   </div>
