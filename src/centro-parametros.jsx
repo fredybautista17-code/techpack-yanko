@@ -5,6 +5,18 @@
 // bodega_config/main y corte_config/main. Las filas de Administración tienen botón «Abrir»; las de otros módulos dicen en texto dónde se edita.
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
+import { getApps } from "firebase/app";
+import { getFunctions, httpsCallable } from "firebase/functions";
+
+// (2026-12-05, a pedido de Fredy) Copias de las constantes de Nómina que usa la sección «Nómina: reglas de pago» (solo para mostrar).
+// Si cambian en modulo-nomina.jsx (SMMLV_2026, DIVISOR_HORAS_MES_EXTRA, RETARDOS_LIBRES_POR_MES, FECHA_INICIO_COBRO_PERMISO_HORAS,
+// TOPE_PERMISOS_POR_MES), hay que cambiarlas también acá.
+const NOM_SMMLV = 1750905;
+const NOM_DIVISOR_HORAS = 210;
+const NOM_RETARDOS_LIBRES = 3;
+const NOM_TOPE_PERMISOS = 3;
+const NOM_FECHA_INICIO = "2026-11-16";
+const pesos = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CO");
 
 const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 const lista = (v) => (Array.isArray(v) ? v : []);
@@ -26,6 +38,18 @@ async function leerDoc(db, col, id) {
     return { ok: true, existe: s.exists(), data: s.exists() ? s.data() : null };
   } catch (e) {
     return { ok: false, existe: false, data: null, error: e?.message || "sin permiso" };
+  }
+}
+
+// Estado de la clave fija de autorización (la colección es solo del servidor: se pregunta con la función; solo la ve el administrador).
+async function leerEstadoClave() {
+  try {
+    const app = getApps()[0];
+    if (!app) return { ok: false, error: "sin conexión a las funciones" };
+    const r = await httpsCallable(getFunctions(app), "nominaClaveFijaEstado")({});
+    return { ok: true, ...(r.data || {}) };
+  } catch (e) {
+    return { ok: false, error: e?.message || "sin permiso" };
   }
 }
 
@@ -121,6 +145,45 @@ export function construirParametros({ config, users, datos }) {
   else nomina.push(noLeido(dTu, "Turnos", "Nómina → Administrativo → Turnos"));
   secciones.push({ id: "nomina", titulo: "Nómina", icono: "👷", filas: nomina });
 
+  // ── Nómina: reglas de pago (2026-12-05) ───────────────────────────────────
+  // Reglas fijas en el código de Nómina (solo consulta). Lo que sí se lee en vivo: cuántos Destajo tienen mínimo garantizado, el tope de
+  // permisos, las quincenas abiertas y si ya hay clave de autorización.
+  const reglas = [];
+  const dTope = datos.topePermisos, dAb = datos.quincenasAbiertas, dCl = datos.claveEstado;
+  const tope = dTope && dTope.ok && dTope.existe && Number(dTope.data?.tope) >= 0 ? Number(dTope.data.tope) : NOM_TOPE_PERMISOS;
+  const minQuincena = NOM_SMMLV / 2;
+  reglas.push(fila("rp_permisos", "Permisos por horas", "info",
+    `Rige desde el ${NOM_FECHA_INICIO}. Valor hora = sueldo ÷ ${NOM_DIVISOR_HORAS} (si no hay sueldo, salario mínimo ÷ ${NOM_DIVISOR_HORAS} = ${pesos(NOM_SMMLV / NOM_DIVISOR_HORAS)}). Se descuentan las horas no repuestas a Fiscal, Fiscal Destajo y Destajo con mínimo garantizado. Destajo sin mínimo garantizado: solo si en la quincena produjo menos del mínimo. Alerta desde el permiso n.º ${tope + 1} del mes.`,
+    "Nómina → Novedades → Permisos (tope de permisos por mes: botón del calendario). El resto es regla fija del cálculo"));
+  reglas.push(fila("rp_retardos", "Retardos", "info",
+    `Sin tolerancia (7:01 ya es retardo). Los ${NOM_RETARDOS_LIBRES} primeros del mes son libres; desde el ${NOM_RETARDOS_LIBRES + 1}.º cada retardo descuenta 1 hora (sueldo ÷ ${NOM_DIVISOR_HORAS}). Aplica a todos y siempre se descuenta, también en Destajo.`,
+    "Nómina → Novedades → Retardos del mes (Talento Humano puede forzar un descuento). El resto es regla fija"));
+  reglas.push(fila("rp_dia", "Día completo sin venir", "info", "Licencia No Remunerada: se descuenta sueldo ÷ 30 (y auxilio ÷ 30) de ese día; también en Destajo con mínimo garantizado. No se puede reponer con horas.", "Nómina → Novedades → Permisos → «Día completo». Regla fija"));
+  reglas.push(fila("rp_incap", "Incapacidad", "info", "Solo suma al pago de la quincena en Nómina Fiscal (con piso del mínimo, SMMLV ÷ 30 por día). En Fiscal Destajo y Destajo no se suma ni se resta; sigue registrada y cuenta en las estadísticas. «Incapacidades por cobrar» (EPS/ARL) es solo Fiscal.", "Nómina → Novedades → Permisos (registro) · Liquidaciones → Incapacidades por cobrar. Regla fija"));
+  if (dTr.ok) {
+    const destajo = dTr.data.filter((t) => t.activo !== false && t.tipoNomina === "Destajo");
+    const conMin = destajo.filter((t) => t.salarioMinimoGarantizado);
+    const porDia = destajo.filter((t) => t.pagoPorDia);
+    reglas.push(fila("rp_minimo", "Salario mínimo garantizado (Destajo)", "info",
+      `Salario mínimo 2026: ${pesos(NOM_SMMLV)}; mínimo de la quincena: ${pesos(minQuincena)} más el auxilio de la ficha ÷ 2. De ${plural(destajo.length, "Destajo activo", "Destajo activos")}: ${conMin.length} con mínimo garantizado, ${porDia.length} con «Pagar por día» y ${destajo.length - conMin.length - porDia.length} pagados por lo que producen. La ayuda de salario mínimo es la diferencia entre el mínimo y lo producido.`,
+      "Nómina → Administrativo → Trabajadores → ficha del trabajador"));
+  } else reglas.push(noLeido(dTr, "Salario mínimo garantizado (Destajo)", "Nómina → Administrativo → Trabajadores"));
+  if (dCl) {
+    reglas.push(!dCl.ok
+      ? fila("rp_clave", "Clave de autorización (vacaciones, retiro, reactivar, abrir quincena)", "aviso", "No se pudo consultar (" + (dCl.error || "sin permiso") + ")", "Nómina → Novedades → Códigos de autorización")
+      : fila("rp_clave", "Clave de autorización (vacaciones, retiro, reactivar, abrir quincena)", dCl.configurada ? "ok" : "falta",
+        dCl.configurada ? `Definida${dCl.actualizadaPor ? " por " + dCl.actualizadaPor : ""}. El administrador no la necesita; 5 intentos fallidos bloquean 10 minutos.` : "Sin definir: nadie, salvo el administrador, puede autorizar esas acciones",
+        "Nómina → Novedades → Códigos de autorización (solo el administrador la cambia)"));
+  }
+  if (dAb) {
+    reglas.push(!dAb.ok
+      ? noLeido(dAb, "Quincenas abiertas para editar", "Nómina → cada pantalla de nómina")
+      : fila("rp_abiertas", "Quincenas abiertas para editar", dAb.data.length ? "aviso" : "ok",
+        dAb.data.length ? `${dAb.data.length} abierta${dAb.data.length === 1 ? "" : "s"}: ${muestra(dAb.data.map((a) => a.id), 4)}. Hay que volver a calcular y confirmar para cerrarlas.` : "Ninguna",
+        "Nómina → cada pantalla de nómina → «Abrir quincena para editar»"));
+  }
+  secciones.push({ id: "nomina_reglas", titulo: "Nómina: reglas de pago", icono: "💵", filas: reglas });
+
   // ── Planta Yanko ──────────────────────────────────────────────────────────
   const dPl = datos.planta;
   const planta = [];
@@ -180,11 +243,12 @@ export default function CentroParametros({ db, T, config, users, onIrTab }) {
 
   const cargar = useCallback(async () => {
     setCargando(true);
-    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte] = await Promise.all([
+    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado] = await Promise.all([
       leerColeccion(db, "nomina_trabajadores"), leerColeccion(db, "nomina_areas"), leerColeccion(db, "nomina_turnos"), leerColeccion(db, "nomina_grupos_trabajo"),
       leerDoc(db, "config", "planta_modulos"), leerColeccion(db, "cotizador_parametros"), leerDoc(db, "bodega_config", "main"), leerDoc(db, "corte_config", "main"),
+      leerDoc(db, "config", "nomina_permisos"), leerColeccion(db, "nomina_quincenas_abiertas"), leerEstadoClave(),
     ]);
-    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte });
+    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado });
     setLeidoEn(new Date());
     setCargando(false);
   }, [db]);
