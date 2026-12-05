@@ -18372,6 +18372,35 @@ function ProvisionLiquidacionesView({ trabajadores, ausencias, areasNomina, turn
     filas.sort((a, b) => b.calculo.totalAPagar - a.calculo.totalAPagar);
     setResultado(filas);
   }
+  // (2026-12-05, a pedido de Fredy) Descarga en Excel lo que está en pantalla: fecha de corte, área, una fila por trabajador y la fila TOTAL;
+  // los que no tienen Fecha de Ingreso (no se calculan) van en una segunda hoja.
+  async function descargarProvisionExcel() {
+    if (!resultado || !resultado.length) return;
+    const XLSX = await import("xlsx");
+    const redondo = (n) => Math.round(Number(n) || 0);
+    const aoa = [
+      ["Provisión de liquidaciones (cesantías, intereses, prima y vacaciones)"],
+      ["Fecha de corte", fechaCorte],
+      ["Área", areaFiltro || "Todas las áreas"],
+      [],
+      ["Trabajador", "Área", "Tipo Nómina", "Fecha de ingreso", "Días", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total"],
+      ...resultado.map((f) => [
+        f.trabajador.nombre, f.trabajador.area || "Sin asignar", f.trabajador.tipoNomina, f.trabajador.fechaIngreso || "", f.calculo.diasBase,
+        redondo(f.calculo.cesantias), redondo(f.calculo.intereses), redondo(f.calculo.prima), redondo(f.calculo.vacaciones), redondo(f.calculo.totalAPagar),
+      ]),
+      ["TOTAL", "", "", "", "", redondo(totales.cesantias), redondo(totales.intereses), redondo(totales.prima), redondo(totales.vacaciones), redondo(totales.total)],
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 38 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 7 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, ws, "Provisión");
+    if (sinFechaIngreso.length) {
+      const ws2 = XLSX.utils.aoa_to_sheet([["Sin Fecha de Ingreso (no se incluyen en la provisión)"], [], ["Trabajador", "Área", "Tipo Nómina"], ...sinFechaIngreso.map((t) => [t.nombre, t.area || "Sin asignar", t.tipoNomina])]);
+      ws2["!cols"] = [{ wch: 38 }, { wch: 18 }, { wch: 16 }];
+      XLSX.utils.book_append_sheet(wb, ws2, "Sin fecha de ingreso");
+    }
+    XLSX.writeFile(wb, `provision-liquidaciones_${fechaCorte || today()}.xlsx`);
+  }
   const totales = resultado ? resultado.reduce((s, f) => ({
     cesantias: s.cesantias + f.calculo.cesantias,
     intereses: s.intereses + f.calculo.intereses,
@@ -18392,6 +18421,7 @@ function ProvisionLiquidacionesView({ trabajadores, ausencias, areasNomina, turn
           <FSel value={areaFiltro} onChange={(v) => { setAreaFiltro(v); setResultado(null); }} options={(areasNomina || []).map((a) => a.nombre)} placeholder="Todas las áreas" />
         </Field>
         <Btn onClick={calcular} disabled={personas.length === 0}>🧮 Calcular provisión</Btn>
+        {resultado && resultado.length > 0 && <Btn variant="success" onClick={descargarProvisionExcel}>⬇ Descargar Excel</Btn>}
       </div>
       {sinFechaIngreso.length > 0 && (
         <div style={{ fontSize: 11.5, color: C.amber, marginBottom: 16, maxWidth: 820 }}>
