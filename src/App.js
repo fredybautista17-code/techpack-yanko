@@ -15728,6 +15728,24 @@ function BusintCatalogoTestView() {
       setCargandoOrdenCompra(false);
     }
   }
+  // (2026-12-07) DIAGNOSTICO del inventario de una tela (ver diagnosticarInventarioTelaBusint en functions/index.js): ATLAS dice que hay y en bodega no hay.
+  const [invTela, setInvTela] = useState({ texto: "", color: "", codcomp: "", saldoKardex: "" });
+  const [cargandoInvTela, setCargandoInvTela] = useState(false);
+  const [invTelaResultado, setInvTelaResultado] = useState(null);
+  async function diagnosticarInventarioTela() {
+    setCargandoInvTela(true);
+    setError("");
+    setInvTelaResultado(null);
+    try {
+      const llamar = httpsCallable(functionsClient, "diagnosticarInventarioTelaBusint", { timeout: 540000 });
+      const resp = await llamar(invTela);
+      setInvTelaResultado(resp.data);
+    } catch (err) {
+      setError(err?.message || "No se pudo consultar el inventario de la tela.");
+    } finally {
+      setCargandoInvTela(false);
+    }
+  }
   // (2026-10-18) DIAGNOSTICO de la integracion de un lote en Busint (ver depurarIntegracionLoteBusint en functions/index.js).
   const [numLoteIntegracion, setNumLoteIntegracion] = useState("");
   const [cargandoIntegracion, setCargandoIntegracion] = useState(false);
@@ -16979,6 +16997,70 @@ function BusintCatalogoTestView() {
               )}
               {t.cantidadCoincidencias === 0 && t.primerasFilas?.length > 0 && (
                 <div style={{ fontSize: 12, color: T.slate }}>Sin coincidencias. Primeras filas de la tabla, para ver cómo vienen: <code>{JSON.stringify(t.primerasFilas)}</code></div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ height: 1, background: T.border, margin: "24px 0" }} />
+      <div style={{ fontWeight: 700, fontSize: 15, color: T.ink, marginBottom: 6 }}>Inventario de una tela (¿ATLAS dice que hay y en bodega no hay?)</div>
+      <div style={{ fontSize: 13, color: T.slate, marginBottom: 16 }}>
+        Escribe parte del nombre de la tela y el color (o el código de Busint) y, si lo tienes, el saldo que da el kardex de Busint. Muestra el inventario que lee ATLAS, la fecha de su último movimiento y los cortes hechos después, y cuál cálculo se parece más al kardex. Puede tardar un par de minutos. Solo lee.
+      </div>
+      <div style={{ display: "flex", gap: 10, alignItems: "end", marginBottom: 16, flexWrap: "wrap" }}>
+        <Field label="Tela (nombre)"><FInput value={invTela.texto} onChange={(v) => setInvTela((x) => ({ ...x, texto: v }))} placeholder="ej. AMORELA" /></Field>
+        <Field label="Color"><FInput value={invTela.color} onChange={(v) => setInvTela((x) => ({ ...x, color: v }))} placeholder="ej. NEGRO" /></Field>
+        <Field label="Código (opcional)"><FInput value={invTela.codcomp} onChange={(v) => setInvTela((x) => ({ ...x, codcomp: v }))} placeholder="ej. 26" /></Field>
+        <Field label="Saldo del kardex (opcional)"><FInput value={invTela.saldoKardex} onChange={(v) => setInvTela((x) => ({ ...x, saldoKardex: v }))} placeholder="ej. 73,78" /></Field>
+        <div style={{ marginBottom: 14 }}>
+          <Btn onClick={diagnosticarInventarioTela} disabled={cargandoInvTela || !(invTela.texto.trim() || invTela.color.trim() || invTela.codcomp.trim())}>{cargandoInvTela ? "Consultando..." : "🔎 Ver inventario"}</Btn>
+        </div>
+      </div>
+      {invTelaResultado && (
+        <div style={{ marginBottom: 24, display: "grid", gap: 14 }}>
+          {(invTelaResultado.errores || []).length > 0 && (
+            <div style={{ fontSize: 12.5, color: T.coral }}>No se pudieron leer: {invTelaResultado.errores.join(" · ")}</div>
+          )}
+          <div style={{ fontSize: 12, color: T.slate }}>
+            Filas leídas: inventario {invTelaResultado.filasLeidas?.inventario} · cortes {invTelaResultado.filasLeidas?.cortes} · órdenes {invTelaResultado.filasLeidas?.ordenes}
+            {invTelaResultado.columnaFechaCorte ? ` · fecha del corte tomada de la columna «${invTelaResultado.columnaFechaCorte}»` : " · fecha del corte tomada de «orden produccion» (FechaCorte)"}
+          </div>
+          {(invTelaResultado.avisos || []).map((a, i) => <div key={i} style={{ fontSize: 12.5, color: T.amber, background: T.amberBg, borderRadius: 8, padding: "6px 10px" }}>{a}</div>)}
+          {(invTelaResultado.telas || []).map((t) => (
+            <div key={t.codcomp} style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: 14 }}>
+              <div style={{ fontWeight: 800, fontSize: 14, color: T.ink }}>{t.componente} · {t.color} <span style={{ fontWeight: 400, color: T.slate }}>— código {t.codcomp}{t.ancho ? ` · ancho ${t.ancho}` : ""}{t.activo ? "" : " · INACTIVA"}</span></div>
+              <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 8px" }}>
+                ICant {t.icant} → ATLAS muestra <b style={{ color: T.ink }}>{t.ml} m</b> · último movimiento (Ufecha): <b style={{ color: T.ink }}>{t.ufecha || "sin dato"}</b>{t.fecha ? ` · Fecha: ${t.fecha}` : ""}
+              </div>
+              <div style={{ fontSize: 13, color: T.ink, marginBottom: 8 }}>
+                Cortes de esta tela en Busint: {t.cortesTotal.cantidad} ({t.cortesTotal.metros} m). Después de esa fecha: <b>{t.cortesDespuesDeLaFecha.cantidad} ({t.cortesDespuesDeLaFecha.metros} m)</b>
+                {t.cortesElMismoDia.cantidad ? ` · el mismo día: ${t.cortesElMismoDia.cantidad} (${t.cortesElMismoDia.metros} m)` : ""}
+                {t.cortesSinFecha.cantidad ? ` · sin fecha: ${t.cortesSinFecha.cantidad} (${t.cortesSinFecha.metros} m)` : ""}.
+                {" "}Saldo estimado = <b>{t.saldoEstimado} m</b>.
+              </div>
+              <div style={{ overflowX: "auto", marginBottom: 8 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                  <thead><tr><th style={{ textAlign: "left", padding: "4px 6px", color: T.slate }}>Cálculo</th><th style={{ textAlign: "right", padding: "4px 6px", color: T.slate }}>Valor</th><th style={{ textAlign: "right", padding: "4px 6px", color: T.slate }}>Contra el kardex</th></tr></thead>
+                  <tbody>
+                    {t.candidatos.map((c) => (
+                      <tr key={c.clave} style={{ background: t.mejorCoincidencia && t.mejorCoincidencia.clave === c.clave ? T.jadeBg : "transparent" }}>
+                        <td style={{ padding: "4px 6px" }}>{c.texto}</td>
+                        <td style={{ padding: "4px 6px", textAlign: "right" }}>{c.valor}</td>
+                        <td style={{ padding: "4px 6px", textAlign: "right" }}>{c.diferenciaConKardex === undefined ? "—" : c.diferenciaConKardex}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {t.mejorCoincidencia && <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 8 }}>El que más se parece al kardex: <b style={{ color: T.ink }}>{t.mejorCoincidencia.texto}</b> (diferencia {t.mejorCoincidencia.diferencia}).</div>}
+              {t.ultimosCortes.length > 0 && (
+                <div style={{ overflowX: "auto" }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: T.slate, marginBottom: 4 }}>Últimos cortes de esta tela</div>
+                  <table style={{ borderCollapse: "collapse", fontSize: 12.5 }}>
+                    <thead><tr><th style={{ textAlign: "left", padding: "3px 10px 3px 0", color: T.slate }}>Fecha</th><th style={{ textAlign: "left", padding: "3px 10px", color: T.slate }}>Lote</th><th style={{ textAlign: "right", padding: "3px 0 3px 10px", color: T.slate }}>Metros</th></tr></thead>
+                    <tbody>{t.ultimosCortes.map((c, i) => <tr key={i}><td style={{ padding: "3px 10px 3px 0" }}>{c.fecha || "sin fecha"}</td><td style={{ padding: "3px 10px" }}>{c.lote}</td><td style={{ padding: "3px 0 3px 10px", textAlign: "right" }}>{c.metros}</td></tr>)}</tbody>
+                  </table>
+                </div>
               )}
             </div>
           ))}

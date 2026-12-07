@@ -18993,3 +18993,38 @@ exports.getDiagnosticoLoteSublimacionBusint = onCallAuth(
     };
   }
 );
+
+// ─── Diagnóstico del inventario de una tela (Busint) — «ATLAS dice que hay NEGRO y no hay» ──────────────────────
+// (2026-12-07, a pedido de Fredy) Solo lectura, solo administrador. ATLAS toma el inventario de "estandar componentes prod" (ICant, ×2 = metros lineales),
+// tabla que puede no descontar los cortes posteriores a su último movimiento (ver getTelasStockBusintBD). Esto lee esa fila, los cortes de
+// "orden produccion detalles telas" (+ fecha de "orden produccion") y compara contra el saldo del kardex que escribe el usuario.
+// Entrada: { texto, color, codcomp, saldoKardex }. Cálculo puro en inventario-tela-diagnostico.js.
+const inventarioTelaDiag = require("./inventario-tela-diagnostico");
+exports.diagnosticarInventarioTelaBusint = onCallAuth(
+  {
+    secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY],
+    timeoutSeconds: 540,
+    memory: "1GiB",
+  },
+  async (request) => {
+    await verificarLlamadorEsAdmin(request);
+    const buscar = {
+      texto: String(request.data?.texto ?? "").trim().slice(0, 80),
+      color: String(request.data?.color ?? "").trim().slice(0, 80),
+      codcomp: String(request.data?.codcomp ?? "").trim().slice(0, 20),
+      saldoKardex: String(request.data?.saldoKardex ?? "").trim().slice(0, 20),
+    };
+    if (!buscar.texto && !buscar.color && !buscar.codcomp) throw new HttpsError("invalid-argument", "Escribe el nombre de la tela, el color o el código.");
+    const errores = [];
+    const leer = async (nombre) => {
+      try { return (await consultarTablaBusintBDCompleta(nombre)).map(_diagLimpiarFila); }
+      catch (err) { errores.push(`${nombre}: ${err?.message || String(err)}`); return []; }
+    };
+    const [filasInventario, filasCortes, filasOrden] = await Promise.all([
+      leer("estandar componentes prod"), leer("orden produccion detalles telas"), leer("orden produccion"),
+    ]);
+    if (!filasInventario.length) throw new HttpsError("unavailable", `No se pudo leer el inventario de Busint. ${errores.join(" · ")}`);
+    const r = inventarioTelaDiag.armarDiagnosticoInventarioTela({ filasInventario, filasCortes, filasOrden, buscar });
+    return { ok: true, buscar, errores, filasLeidas: { inventario: filasInventario.length, cortes: filasCortes.length, ordenes: filasOrden.length }, ...r };
+  }
+);
