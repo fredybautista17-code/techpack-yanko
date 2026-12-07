@@ -3,6 +3,8 @@
 // La persona que depura (p. ej. Xiomara) ve SOLO esta pantalla: confirma o corrige ingreso y retiro de cada período con su evidencia.
 // El administrador sube la base de Contabilidad (Excel) y trae a los de ATLAS. Nunca se pisa lo que ya se confirmó. Lógica en depuracion-trabajadores-calculo.js.
 // (2026-12-07) Además: agregar y separar períodos a mano, tipo de nómina por período (Fiscal / Fiscal Destajo / Destajo) y «Aprobar trabajador» (depuración terminada, bloqueada).
+// (2026-12-07) La empresa y los años también se corrigen, SIN dañar la base: la corrección va en campos aparte (empresaOk, años derivados de las fechas), cada cambio queda en un registro
+// y «↩ Volver al dato de la base» deshace solo esa corrección. Las tarjetas de año de arriba se pueden pulsar para ver solo los períodos de ese año.
 // No muestra sueldos ni datos de contacto. Colección con prefijo nomina_ (las reglas de Firestore ya la bloquean al rol Cliente).
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch } from "firebase/firestore";
@@ -15,6 +17,7 @@ import {
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
+  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, aniosVigentes, datoBase, etiquetaBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
@@ -82,6 +85,7 @@ async function prepararArchivo(file) {
 function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo }) {
   const [quitando, setQuitando] = useState("");
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
+  const [empresa, setEmpresa] = useState(empresaVigente(p));
   const [tipo, setTipo] = useState(tipoVigente(p));
   const [area, setArea] = useState(areaVigente(p));
   const [cargo, setCargo] = useState(cargoVigente(p));
@@ -92,60 +96,97 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const [evidencia, setEvidencia] = useState(r.evidencia || "");
   const [nota, setNota] = useState(r.nota || "");
   const est = r.estado || "Pendiente";
-  const hayAtlas = !!atlas && normEmpresa(atlas.empleador) === p.empresa;
-  const deAtlas = String(p.fuentes || "").startsWith("ATLAS") || !!p.origen; // período creado desde ATLAS, agregado o separado a mano: no hay dato de Contabilidad
-  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, tipoNomina: tipo, area, cargo });
+  const hayAtlas = !!atlas && normEmpresa(atlas.empleador) === empresaVigente(p);
+  const bs = datoBase(p); // lo que dijo Contabilidad (si el período se separó, la copia guardada): nunca se modifica
+  const deAtlas = String(p.fuentes || "").startsWith("ATLAS") || (!!p.origen && !p.baseOriginal); // período creado desde ATLAS, agregado o separado a mano: no hay dato de Contabilidad
+  const esBase = !p.origen || !!p.baseOriginal; // solo estos se comparan contra la base para marcar lo corregido
+  const corrEmpresa = esBase && empresaCorregida(p);
+  const corrTipo = esBase && tipoVigente(p) !== tipoNominaDesdeTexto(bs.formaPago);
+  const corrArea = esBase && areaVigente(p) !== String(bs.area || "").trim();
+  const corrCargo = esBase && cargoVigente(p) !== String(bs.cargo || "").trim();
+  const av = aniosVigentes(p);
+  const log = p.historialCambios || [];
+  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, empresa, tipoNomina: tipo, area, cargo });
+  // «↩ Volver al dato de la base»: guarda lo ya guardado tal cual, salvo ese campo, que vuelve a lo que dijo Contabilidad (y queda en el registro).
+  const volverBase = (campoClave, valor) => onGuardar(p.clave, { estado: est, ingresoOk: v.ingreso, retiroOk: v.retiro, evidencia: r.evidencia || "", nota: r.nota || "", empresa: empresaVigente(p), tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), [campoClave]: valor });
+  const botonVolver = (campoClave, valor) => (est === "Pendiente" ? null : (
+    <button type="button" disabled={ocupado || bloqueado} onClick={() => volverBase(campoClave, valor)} title="Borra solo esta corrección; el período recupera lo que dice Contabilidad" style={{ display: "block", marginTop: 4, border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 8px", fontSize: 11.5, fontWeight: 700, cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit" }}>↩ Volver al dato de la base</button>
+  ));
+  const celdaCorr = (corr) => (corr ? { ...td, background: C.amberBg } : td);
+  const tachado = (corr, txtV) => (corr ? <span style={{ textDecoration: "line-through", color: C.slate }}>{txtV}</span> : txtV);
   const deshabilitado = ocupado || bloqueado;
   const origen = origenPeriodo(p);
-  const ce = colorEmpresa(p.empresa);
+  const ce = colorEmpresa(empresaVigente(p));
   return (
     <div style={{ ...tarjeta, padding: 14, marginTop: 12, borderLeft: `4px solid ${ce.fg}` }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <div style={{ fontWeight: 800, fontSize: 14, color: C.ink, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <span>{nombreEmpresa(p.empresa)} · {p.primerAnio === p.ultimoAnio ? p.primerAnio : `${p.primerAnio} – ${p.ultimoAnio}`}</span>
+          <span>{nombreEmpresa(empresaVigente(p))} · {av.primero === av.ultimo ? av.primero : `${av.primero} – ${av.ultimo}`}</span>
           <TipoTag tipo={tipoVigente(p)} />
           {p.origen ? <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 20, background: C.indutexBg, color: C.indutex }}>{origen}</span> : null}
         </div>
         <Pill est={est === "Pendiente" ? "pendiente" : est === "No se pudo confirmar" ? "no_confirmado" : "confirmado"} texto={est} />
+      </div>
+      {tieneCorreccion(p) || p.baseOriginal ? (
+        <div style={{ background: C.canvas, borderRadius: 8, padding: "6px 10px", marginTop: 8, fontSize: 12.5, color: C.slate }}>
+          🛈 Base original: <b style={{ color: C.ink }}>{etiquetaBase(p)}</b> · la base no se modifica; lo corregido va aparte{corrEmpresa || av.primero !== p.primerAnio || av.ultimo !== p.ultimoAnio ? " y los años salen de las fechas confirmadas" : ""}.
+        </div>
+      ) : null}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 6, marginTop: 8 }}>
+        {[["Ingreso", v.ingreso ? fmtFecha(v.ingreso) : "—"], ["Retiro", v.retiro ? fmtFecha(v.retiro) : "—"], ["Adjuntos", String(soportes.length)], ["Cambios", String(log.length)]].map(([t, x]) => (
+          <div key={t} style={{ background: C.canvas, borderRadius: 7, padding: "4px 9px", fontSize: 12.5 }}><span style={{ display: "block", fontSize: 10, fontWeight: 800, color: C.slate, textTransform: "uppercase", letterSpacing: 0.4 }}>{t}</span>{x}</div>
+        ))}
       </div>
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
           <thead><tr><th style={th}>Dato</th><th style={th}>Contabilidad</th><th style={th}>ATLAS</th><th style={th}>Dato correcto</th></tr></thead>
           <tbody>
             <tr>
+              <td style={td}>Empresa</td>
+              <td style={td}>{deAtlas ? "—" : tachado(corrEmpresa, nombreEmpresa(bs.empresa))}</td>
+              <td style={td}>{atlas ? nombreEmpresa(normEmpresa(atlas.empleador)) : "—"}</td>
+              <td style={celdaCorr(corrEmpresa)}>
+                <select value={empresa} disabled={bloqueado} onChange={(e) => setEmpresa(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Empresa correcta">
+                  {Object.keys(EMPRESAS).map((k) => <option key={k} value={k}>{EMPRESAS[k]}</option>)}
+                </select>
+                {corrEmpresa ? botonVolver("empresa", "") : null}
+              </td>
+            </tr>
+            <tr>
               <td style={td}>Ingreso</td>
-              <td style={td}>{deAtlas ? "—" : fmtFecha(p.ingreso)}</td>
+              <td style={td}>{deAtlas ? "—" : fmtFecha(bs.ingreso)}</td>
               <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaIngreso)) : "—"}</td>
               <td style={td}><input type="date" value={ingreso} onChange={(e) => setIngreso(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de ingreso correcta" disabled={bloqueado} /></td>
             </tr>
             <tr>
               <td style={td}>Retiro</td>
-              <td style={td}>{deAtlas ? "—" : fmtFecha(p.retiro)}</td>
+              <td style={td}>{deAtlas ? "—" : fmtFecha(bs.retiro)}</td>
               <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—"}</td>
               <td style={td}><input type="date" value={retiro} onChange={(e) => setRetiro(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de retiro correcta" disabled={bloqueado} /><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>Déjalo vacío si sigue vinculado o no hay retiro.</div></td>
             </tr>
             <tr>
               <td style={td}>Tipo de nómina</td>
-              <td style={td}>{deAtlas ? "—" : (p.formaPago || "—")}</td>
+              <td style={td}>{deAtlas ? "—" : (bs.formaPago || "—")}</td>
               <td style={td}>{hayAtlas ? (atlas.tipoNomina || "—") : "—"}</td>
-              <td style={td}>
+              <td style={celdaCorr(corrTipo)}>
                 <select value={tipo} disabled={bloqueado} onChange={(e) => setTipo(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Tipo de nómina correcto">
                   <option value="">Sin definir</option>
                   {TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
+                {corrTipo ? botonVolver("tipoNomina", "") : null}
               </td>
             </tr>
             <tr>
               <td style={td}>Área</td>
-              <td style={td}>{deAtlas ? "—" : (p.area || "—")}</td>
+              <td style={td}>{deAtlas ? "—" : (bs.area || "—")}</td>
               <td style={td}>{hayAtlas ? (atlas.area || "—") : "—"}</td>
-              <td style={td}><input value={area} disabled={bloqueado} onChange={(e) => setArea(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Área correcta" /></td>
+              <td style={celdaCorr(corrArea)}><input value={area} disabled={bloqueado} onChange={(e) => setArea(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Área correcta" />{corrArea ? botonVolver("area", null) : null}</td>
             </tr>
             <tr>
               <td style={td}>Cargo</td>
-              <td style={td}>{deAtlas ? "—" : (p.cargo || "—")}</td>
+              <td style={td}>{deAtlas ? "—" : (bs.cargo || "—")}</td>
               <td style={td}>{hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—"}</td>
-              <td style={td}><input value={cargo} disabled={bloqueado} onChange={(e) => setCargo(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Cargo correcto" /></td>
+              <td style={celdaCorr(corrCargo)}><input value={cargo} disabled={bloqueado} onChange={(e) => setCargo(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Cargo correcto" />{corrCargo ? botonVolver("cargo", null) : null}</td>
             </tr>
           </tbody>
         </table>
@@ -158,6 +199,28 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
         <input value={evidencia} disabled={bloqueado} onChange={(e) => setEvidencia(e.target.value)} placeholder="Fuente o evidencia (contrato, liquidación, planilla…)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
         <input value={nota} disabled={bloqueado} onChange={(e) => setNota(e.target.value)} placeholder="Nota (obligatoria si no se pudo confirmar)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
       </div>
+      {log.length ? (
+        <details style={{ marginTop: 10 }}>
+          <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 700, color: C.ink }}>🕘 Registro de cambios de este período ({log.length})</summary>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 6 }}>
+              <thead><tr><th style={th}>Cuándo</th><th style={th}>Quién</th><th style={th}>Campo</th><th style={th}>Antes</th><th style={th}>Después</th></tr></thead>
+              <tbody>
+                {[...log].reverse().map((c, i) => (
+                  <tr key={`${c.cuando}|${c.campo}|${i}`}>
+                    <td style={{ ...td, whiteSpace: "nowrap", color: C.slate }}>{c.cuando ? `${fmtFecha(String(c.cuando).slice(0, 10))} ${String(c.cuando).slice(11, 16)}`.trim() : "—"}</td>
+                    <td style={td}>{c.por || "—"}</td>
+                    <td style={td}>{c.campo}</td>
+                    <td style={td}>{c.antes}</td>
+                    <td style={td}><b>{c.despues}</b>{c.marca ? <span style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, padding: "1px 7px", borderRadius: 20, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{c.marca}</span> : null}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div style={{ fontSize: 11, color: C.slate, marginTop: 4 }}>El registro solo se agrega: no se borra ni se edita.</div>
+          </div>
+        </details>
+      ) : null}
       <div style={{ marginTop: 12, paddingTop: 10, borderTop: `1px dashed ${C.border}` }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <b style={{ fontSize: 12.5, color: C.ink }}>📎 Liquidaciones y soportes de este período ({soportes.length})</b>
@@ -290,13 +353,23 @@ function SepararModal({ d, p, onGuardar, onCerrar }) {
   );
 }
 
-function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onAprobar, onReabrir }) {
+function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onAprobar, onReabrir }) {
   const linea = lineaDeTiempo(d);
   const tras = traslados(d);
   const est = estadoPersona(d);
   const avisos = (d.revisar || []).filter((r) => r.estado !== "Resuelto");
-  const empresas = [...new Set((d.periodos || []).map((p) => p.empresa))];
+  const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
   const bloqueado = estaBloqueada(d);
+  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año
+  const bloquePeriodos = useRef(null);
+  useEffect(() => { setAnioSel(null); }, [d.id]);
+  const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
+  const verAnio = anioSel && delAnio.length ? anioSel : null;
+  const periodosVista = verAnio ? delAnio : (d.periodos || []);
+  function pulsarAnio(y) {
+    setAnioSel((a) => (a === y ? null : y));
+    if (typeof window !== "undefined" && window.innerWidth < 760 && bloquePeriodos.current && bloquePeriodos.current.scrollIntoView) bloquePeriodos.current.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   const motivos = bloqueado ? [] : motivosSinAprobar(d);
   const [modal, setModal] = useState(null); // { tipo: "agregar" } | { tipo: "separar", p }
   const [reabriendo, setReabriendo] = useState(false);
@@ -317,15 +390,20 @@ function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPerson
         {linea.map((x) => {
           const c = colorEmpresa(x.empresas[0]);
           const esAtlas = x.anio === ANIO_ATLAS && !!atlas;
+          const clic = x.periodos > 0;
+          const elegida = verAnio === x.anio;
           return (
-            <div key={x.anio} style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}` }}>
-              <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
+            <div key={x.anio} role={clic ? "button" : undefined} tabIndex={clic ? 0 : undefined} aria-pressed={clic ? elegida : undefined}
+              title={clic ? (elegida ? "Pulsa otra vez para ver todos los períodos" : `Ver solo los períodos de ${x.anio}`) : undefined}
+              onClick={clic ? () => pulsarAnio(x.anio) : undefined} onKeyDown={clic ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pulsarAnio(x.anio); } } : undefined}
+              style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
+              <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
             </div>
           );
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS</div>
+      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · Pulsa un año para ver solo sus períodos</div>
       {atlas && (
         <div style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
           En ATLAS: {nombreEmpresa(normEmpresa(atlas.empleador))} · ingreso {fmtFecha(aISO(atlas.fechaIngreso))} · retiro {fmtFecha(aISO(atlas.fechaRetiro))}{atlas.tipoNomina ? ` · ${atlas.tipoNomina}` : ""}
@@ -343,11 +421,20 @@ function Detalle({ d, atlas, ocupado, error, onGuardarPeriodo, onConfirmarPerson
           <button type="button" disabled={ocupado || bloqueado} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id)}>Ya lo revisé</button>
         </div>
       ))}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
-        <b style={{ fontSize: 13.5, color: C.ink }}>Períodos de trabajo ({(d.periodos || []).length})</b>
+      <div ref={bloquePeriodos} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <b style={{ fontSize: 13.5, color: C.ink }}>Períodos de trabajo ({verAnio ? `${periodosVista.length} de ${(d.periodos || []).length}` : (d.periodos || []).length})</b>
+          {verAnio ? (
+            <span style={{ display: "inline-flex", gap: 8, alignItems: "center", background: C.ink, color: C.white, borderRadius: 20, padding: "3px 5px 3px 12px", fontSize: 12, fontWeight: 700 }}>
+              Viendo solo {verAnio}
+              <button type="button" onClick={() => setAnioSel(null)} style={{ border: "none", background: C.white, color: C.ink, borderRadius: 20, padding: "2px 10px", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>✕ Ver todos</button>
+            </span>
+          ) : null}
+        </div>
         <button type="button" disabled={ocupado || bloqueado} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar" })}>➕ Agregar período</button>
       </div>
-      {(d.periodos || []).map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${bloqueado ? "b" : ""}`} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} />)}
+      {periodosVista.map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${bloqueado ? "b" : ""}`} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} />)}
+      {avisoCruce ? <div style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", marginTop: 10, fontSize: 12.5 }}>⚠ {avisoCruce} Quedó guardado; es solo un aviso para que revises si el período está repetido o falta separarlo.</div> : null}
       {error ? <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>{error}</div> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
         <button type="button" disabled={ocupado || bloqueado} style={boton("verde")} onClick={onConfirmarPersona}>Confirmar persona (todos los períodos)</button>
@@ -395,6 +482,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
+  const [avisoCruce, setAvisoCruce] = useState("");
   const [preview, setPreview] = useState(null); // { tipo, archivo, plan }
   const fileRef = useRef(null);
   const quien = currentUser?.name || currentUser?.username || "";
@@ -458,6 +546,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   function guardarPeriodo(clave, datos) {
     const r = aplicarRevision(sel, clave, datos, quien, ahora());
     if (!r.ok) { setError(r.error); return; }
+    setAvisoCruce((r.avisos || []).join(" "));
     guardar(sel.id, r.doc);
   }
   function confirmarTodo() {
@@ -498,7 +587,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
       const periodos = periodosDesdeFilas(filasP);
       if (!periodos.length) throw new Error("La hoja «Períodos» no tiene filas con cédula, empresa y primer año.");
       const revisar = revisarDesdeFilas(hoja("por revisar") || []);
-      setPreview({ tipo: "excel", archivo: archivo.name, plan: planCarga(mapaDocs, armarPersonas(periodos, revisar)) });
+      setPreview({ tipo: "excel", archivo: archivo.name, plan: planCarga(mapaDocs, armarPersonas(periodos, revisar), ahora()) });
     } catch (err) {
       setError(err.message || String(err));
     }
@@ -507,7 +596,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   function verAtlas() {
     setError(""); setAviso("");
     const nuevas = personasNuevasDesdeAtlas(trabajadores || [], ANIO_ATLAS, mapaDocs);
-    const plan = planCarga(mapaDocs, nuevas);
+    const plan = planCarga(mapaDocs, nuevas, ahora());
     if (!plan.escribir.length) { setAviso(`Todos los trabajadores de ${ANIO_ATLAS} que hay en ATLAS ya están en la base.`); return; }
     setPreview({ tipo: "atlas", archivo: "", plan });
   }
@@ -544,9 +633,9 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     const h = filasHistorial(docs).sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)) || a.primerAnio - b.primerAnio);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, hoja(
-      ["Cédula", "Nombre", "Empresa", "Tipo de nómina", "Cargo", "Área", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
-      h.map((x) => [x.cedula, x.nombre, x.empresa, x.tipoNomina || "Sin definir", x.cargo, x.area, x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
-      [14, 38, 18, 20, 26, 20, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
+      ["Cédula", "Nombre", "Empresa (vigente)", "Empresa (base)", "Empresa (corregida)", "Tipo de nómina", "Cargo", "Área", "Años (base)", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
+      h.map((x) => [x.cedula, x.nombre, x.empresa, x.empresaBase, x.empresaCorregida, x.tipoNomina || "Sin definir", x.cargo, x.area, x.aniosBase, x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
+      [14, 38, 18, 18, 20, 20, 26, 20, 12, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
     XLSX.utils.book_append_sheet(wb, hoja(
       ["Año", "Empresa", "Cédula", "Nombre", "Ingreso", "Retiro", "Estado de revisión"],
       filasPorAnio(docs).map((x) => [x.anio, x.empresa, x.cedula, x.nombre, f(x.ingreso), f(x.retiro), x.estado]),
@@ -555,6 +644,10 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
       ["Tipo de nómina", "Cédula", "Nombre", "Empresa", "Cargo", "Área", "Ingreso", "Retiro", "Estado"],
       filasPorTipo(docs).map((x) => [x.tipo, x.cedula, x.nombre, x.empresa, x.cargo, x.area, f(x.ingreso), f(x.retiro), x.estado]),
       [22, 14, 38, 18, 26, 20, 12, 12, 20]), "Por tipo de nómina");
+    XLSX.utils.book_append_sheet(wb, hoja(
+      ["Cédula", "Nombre", "Período", "Cuándo", "Quién", "Campo", "Antes", "Después", "Marca"],
+      filasCambios(docs).map((x) => [x.cedula, x.nombre, x.periodo, x.cuando ? `${fmtFecha(String(x.cuando).slice(0, 10))} ${String(x.cuando).slice(11, 16)}`.trim() : "", x.por, x.campo, x.antes, x.despues, x.marca]),
+      [14, 38, 26, 18, 18, 18, 24, 24, 22]), "Cambios");
     XLSX.writeFile(wb, `Historial_laboral_${hoyBogotaISO()}.xlsx`);
   }
 
@@ -613,14 +706,18 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                 {personasRaw === null ? <div style={{ padding: 14, color: C.slate }}>Cargando…</div> : null}
                 {lista.map((d) => {
                   const est = estadoPersona(d);
-                  const emp = [...new Set((d.periodos || []).map((p) => p.empresa))];
+                  const emp = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
+                  const nCorr = periodosConCorreccion(d);
                   return (
-                    <div key={d.id} onClick={() => { setSelId(d.id); setError(""); }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") { setSelId(d.id); setError(""); } }}
+                    <div key={d.id} onClick={() => { setSelId(d.id); setError(""); setAvisoCruce(""); }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") { setSelId(d.id); setError(""); setAvisoCruce(""); } }}
                       style={{ padding: "10px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", gap: 8, background: d.id === selId ? "#EFEAF7" : C.white }}>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 700, fontSize: 13 }}>{d.nombre}</div>
                         <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2 }}>{d.cedula} · {emp.map((e) => nombreEmpresa(e).replace("Industrias ", "")).join(" → ")} · {d.anioMin === d.anioMax ? d.anioMin : `${d.anioMin}–${d.anioMax}`}</div>
-                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>{tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}</div>
+                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                          {tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}
+                          {nCorr ? <span title="Períodos con la empresa o los años corregidos (la base original se conserva)" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>✎ {nCorr} {nCorr === 1 ? "corregido" : "corregidos"}</span> : null}
+                        </div>
                       </div>
                       <Pill est={est} />
                     </div>
@@ -630,7 +727,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
               </div>
             </div>
             {sel ? (
-              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onAprobar={aprobarFn} onReabrir={reabrirFn} />
+              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onAprobar={aprobarFn} onReabrir={reabrirFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}

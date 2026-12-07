@@ -161,8 +161,9 @@ test("filas para el Excel usan las fechas vigentes", () => {
   expect(h[0]).toMatchObject({ empresa: "Indutex", ingreso: "2022-06-01", retiro: "2024-01-08", estado: "Corregido", evidencia: "Contrato", por: "Xiomara" });
   expect(h[1]).toMatchObject({ empresa: "Industrias Yanko", estado: "Pendiente" });
   const y = filasPorAnio([doc]);
-  expect(y).toHaveLength(2 + 3);
+  expect(y).toHaveLength(3 + 3); // el retiro corregido (2024) lleva el último año de Indutex a 2024; la base decía 2023
   expect(y[0]).toMatchObject({ anio: 2022, empresa: "Indutex" });
+  expect(h[0]).toMatchObject({ aniosBase: "2022–2023", primerAnio: 2022, ultimoAnio: 2024 });
 });
 
 import { validarSoporte, nombreSeguro, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano } from "./depuracion-trabajadores-calculo";
@@ -412,4 +413,129 @@ test("agregar período con cargo y filas del Excel con cargo y área vigentes", 
   expect(cargoVigente(nuevo)).toBe("Líder");
   expect(filasHistorial([a.doc]).find((x) => x.origen === "Agregado a mano")).toMatchObject({ cargo: "Líder", area: "Calidad" });
   expect(filasPorTipo([a.doc])[0]).toMatchObject({ tipo: "Fiscal", cargo: "Líder", area: "Calidad" });
+});
+
+
+// ---- Empresa corregible con la base intacta, años vigentes, registro de cambios (2026-12-07) ----
+import { empresaVigente, empresaCorregida, aniosVigentes, datoBase, etiquetaBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios } from "./depuracion-trabajadores-calculo";
+
+test("empresa corregida: va en empresaOk, la base no se toca y la recarga no la pisa", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const r = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "YANKO" }, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(r.ok).toBe(true);
+  const p = r.doc.periodos.find((x) => x.clave === "INDUTEX|2022");
+  expect(p.empresa).toBe("INDUTEX"); // base intacta
+  expect(p.empresaOk).toBe("YANKO");
+  expect(empresaVigente(p)).toBe("YANKO");
+  expect(empresaCorregida(p)).toBe(true);
+  expect(datoBase(p).empresa).toBe("INDUTEX");
+  expect(etiquetaBase(p)).toBe("Indutex 2022–2023");
+  const rec = fusionarPersona(r.doc, base()).doc.periodos.find((x) => x.clave === "INDUTEX|2022");
+  expect(rec).toMatchObject({ empresa: "INDUTEX", empresaOk: "YANKO" });
+  expect(filasHistorial([r.doc])[0]).toMatchObject({ empresa: "Industrias Yanko", empresaBase: "Indutex", empresaCorregida: "Industrias Yanko" });
+  expect(lineaDeTiempo(r.doc)[0].empresas).toEqual(["YANKO"]);
+  expect(filtrarPersonas([r.doc], { empresa: "INDUTEX" })).toHaveLength(0);
+  expect(filtrarPersonas([r.doc], { empresa: "YANKO" })).toHaveLength(1);
+});
+
+test("empresa: valida, y «volver a la base» borra solo la corrección", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  expect(aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", empresa: "OTRA" }, "X", "t").error).toMatch(/empresa/);
+  const a = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "Industrias Yanko" }, "X", "t1").doc;
+  expect(a.periodos[0].empresaOk).toBe("YANKO");
+  const b = aplicarRevision(a, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "" }, "X", "t2");
+  expect(b.doc.periodos[0].empresaOk).toBe("");
+  expect(empresaVigente(b.doc.periodos[0])).toBe("INDUTEX");
+  const log = b.doc.periodos[0].historialCambios;
+  expect(log.map((c) => `${c.campo}:${c.antes}→${c.despues}`)).toEqual(["Empresa:Indutex (base)→Industrias Yanko", "Empresa:Industrias Yanko→Indutex"]);
+  expect(log[1].marca).toBe("volvió a la base");
+  // corregir a la misma empresa de la base equivale a no corregir
+  expect(aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "INDUTEX" }, "X", "t").doc.periodos[0].empresaOk).toBe("");
+});
+
+test("volver a la base en cargo y área con null", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const a = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", cargo: "Operaria", area: "Costura" }, "X", "t").doc;
+  expect(cargoVigente(a.periodos[0])).toBe("Operaria");
+  const b = aplicarRevision(a, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", cargo: null, area: null }, "X", "t2").doc;
+  expect(cargoVigente(b.periodos[0])).toBe(b.periodos[0].cargo || "");
+  expect(areaVigente(b.periodos[0])).toBe(b.periodos[0].area || "");
+  expect(b.periodos[0].historialCambios.some((c) => c.campo === "Cargo" && c.marca === "volvió a la base")).toBe(true);
+});
+
+test("años vigentes: salen de las fechas corregidas; sin corrección, los de la base", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  expect(aniosVigentes(doc0.periodos[0])).toEqual({ primero: 2022, ultimo: 2023 });
+  const c = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2021-03-15" }, "X", "t").doc;
+  expect(aniosVigentes(c.periodos[0])).toEqual({ primero: 2021, ultimo: 2023 }); // sin retiro, el último año queda como en la base
+  expect(c.periodos[0].primerAnio).toBe(2022); // base intacta
+  expect(c.anioMin).toBe(2021);
+  expect(aniosDisponibles([c]).includes(2021)).toBe(true);
+  expect(periodosDelAnio(c, 2021).map((p) => p.clave)).toEqual(["INDUTEX|2022"]);
+  expect(periodosDelAnio(c, 2024).map((p) => p.clave)).toEqual(["YANKO|2024"]);
+  expect(tieneCorreccion(c.periodos[0])).toBe(true);
+  expect(tieneCorreccion(c.periodos[1])).toBe(false);
+  expect(periodosConCorreccion(c)).toBe(1);
+  // confirmar con la misma fecha de la base no mueve los años
+  const k = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: doc0.periodos[0].ingreso }, "X", "t").doc;
+  expect(aniosVigentes(k.periodos[0])).toEqual({ primero: 2022, ultimo: 2023 });
+});
+
+test("registro de cambios: solo se agrega; guarda antes, después, quién y cuándo", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const a = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "YANKO", tipoNomina: "Fiscal" }, "Xiomara", "2026-12-07T10:42:00Z").doc;
+  const log = a.periodos[0].historialCambios;
+  expect(log).toEqual(expect.arrayContaining([
+    expect.objectContaining({ campo: "Empresa", antes: "Indutex (base)", despues: "Industrias Yanko", por: "Xiomara", cuando: "2026-12-07T10:42:00Z" }),
+    expect.objectContaining({ campo: "Tipo de nómina", despues: "Fiscal" }),
+  ]));
+  // guardar sin cambiar nada no agrega filas
+  const b = aplicarRevision(a, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23" }, "Xiomara", "2026-12-07T11:00:00Z").doc;
+  expect(b.periodos[0].historialCambios).toHaveLength(log.length);
+  expect(filasCambios([b]).length).toBe(log.length);
+  expect(filasCambios([b])[0]).toMatchObject({ nombre: "PERSONA UNO", periodo: expect.stringContaining("Industrias Yanko") });
+});
+
+test("recargar la base: si cambia un dato original queda anotado y la corrección sigue", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const a = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", empresa: "YANKO" }, "X", "t").doc;
+  const nueva = armarPersonas(periodosDesdeFilas([filaP({ Retiro: "30/11/2023" }), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "09/01/2024" })]), [])["12345678"];
+  const r = fusionarPersona(a, nueva, "2027-01-09T09:00:00Z").doc.periodos.find((p) => p.clave === "INDUTEX|2022");
+  expect(r.empresaOk).toBe("YANKO");
+  expect(r.retiro).toBe("2023-11-30");
+  expect(r.historialCambios.find((c) => c.campo === "Retiro (base)")).toMatchObject({ por: "Sistema", antes: "—", despues: "2023-11-30", marca: "cambió en la base", cuando: "2027-01-09T09:00:00Z" });
+});
+
+test("aviso de cruce al cambiar empresa o fechas, sin impedir guardar", () => {
+  const doc0 = confirmada();
+  const r = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", retiroOk: "2024-06-30" }, "X", "t");
+  expect(r.ok).toBe(true);
+  expect(r.avisos.length).toBe(1);
+  expect(r.avisos[0]).toMatch(/Se cruza con/);
+  const sinCambio = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", nota: "ok" }, "X", "t");
+  expect(sinCambio.avisos).toEqual([]);
+});
+
+test("separar período: guarda lo que decía la base en baseOriginal y los años siguen a las fechas", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const original = { ingreso: doc0.periodos[0].ingreso, retiro: doc0.periodos[0].retiro };
+  const c = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2021-03-15", empresa: "YANKO" }, "X", "t").doc;
+  const r = separarPeriodo(c, "INDUTEX|2022", { retiroPrimero: "2022-12-31", ingresoSegundo: "2023-02-01", nota: "n" }, "X", "t2");
+  expect(r.ok).toBe(true);
+  const p1 = r.doc.periodos.find((p) => p.clave === "INDUTEX|2022");
+  const p2 = r.doc.periodos.find((p) => p.clave === r.clave);
+  expect(p1.baseOriginal).toMatchObject({ empresa: "INDUTEX", primerAnio: 2022, ingreso: original.ingreso, retiro: original.retiro });
+  expect(etiquetaBase(p1)).toBe("Indutex 2022–2023");
+  expect(aniosVigentes(p1)).toEqual({ primero: 2021, ultimo: 2022 });
+  expect(empresaVigente(p1)).toBe("YANKO");
+  expect(empresaVigente(p2)).toBe("YANKO"); // el 2.º tramo hereda la empresa vigente
+  expect(p2.clave.startsWith("YANKO|2023")).toBe(true);
+  expect(p1.historialCambios.some((c) => c.campo === "Retiro" && c.marca === "separado en dos períodos")).toBe(true);
+  expect(p2.historialCambios[0]).toMatchObject({ campo: "Período" });
+});
+
+test("aprobado: la empresa tampoco se puede corregir", () => {
+  const ap = aprobarPersona(aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", tipoNomina: "Destajo" }, "X", "t").doc, "Xiomara", "t");
+  expect(ap.ok).toBe(true);
+  expect(aplicarRevision(ap.doc, "INDUTEX|2022", { estado: "Corregido", empresa: "YANKO" }, "X", "t").ok).toBe(false);
 });

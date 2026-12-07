@@ -4,7 +4,8 @@
 // Colección `nomina_depuracion_personas/{cédula}`: una persona por documento.
 //   { cedula, nombre, anioMin, anioMax,
 //     periodos: [{ clave, empresa, codigoOriginal, primerAnio, ultimoAnio, ingreso, retiro, estadoBase, formaPago, area, cargo, fuentes, observaciones,
-//                  tipoNominaOk / cargoOk / areaOk (correcciones de quien depura; mandan sobre la base), origen ("Manual" | "Separado"; vacío = viene de la base), creado (true si se agregó a mano),
+//                  tipoNominaOk / cargoOk / areaOk / empresaOk (correcciones de quien depura, en campos APARTE: la base original nunca se sobrescribe; null o vacío = sin corrección),
+//                  baseOriginal (copia de lo que dijo la base, solo si el período se separó), historialCambios [{ cuando, por, campo, antes, despues, marca }] (solo se agrega), origen ("Manual" | "Separado"; vacío = viene de la base), creado (true si se agregó a mano),
 //                  revision: { estado, ingresoOk, retiroOk, evidencia, nota, por, cuando } }],
 //     revisar:  [{ id, anio, empresa, texto, fuente, estado, nota }],
 //     aprobacion: { por, cuando } | null   (trabajador aprobado = depuración terminada y bloqueada), historialAprobacion: [{ accion, por, cuando, nota }] }
@@ -109,14 +110,22 @@ export function revisarDesdeFilas(filas) {
 
 const CAMPOS_BASE = ["empresa", "codigoOriginal", "primerAnio", "ultimoAnio", "ingreso", "retiro", "estadoBase", "formaPago", "area", "cargo", "fuentes", "observaciones"];
 const pickBase = (p) => { const o = {}; CAMPOS_BASE.forEach((c) => { o[c] = p[c] == null ? "" : p[c]; }); return o; };
+// Si al recargar la base cambia un dato original, se anota en el registro del período (la corrección de quien depura no se pisa).
+const ETQ_BASE = { ingreso: "Ingreso (base)", retiro: "Retiro (base)", formaPago: "Forma de pago (base)", area: "Área (base)", cargo: "Cargo (base)", ultimoAnio: "Último año (base)" };
+const vTxt = (v) => (v == null || v === "" ? "—" : String(v));
+function cambiosDeBase(ant, b, cuando) {
+  return Object.keys(ETQ_BASE)
+    .filter((c) => (ant[c] == null ? "" : ant[c]) !== (b[c] == null ? "" : b[c]))
+    .map((c) => ({ cuando: cuando || "", por: "Sistema", campo: ETQ_BASE[c], antes: vTxt(ant[c]), despues: vTxt(b[c]), marca: "cambió en la base" }));
+}
 export const revisionVacia = () => ({ estado: "Pendiente", ingresoOk: "", retiroOk: "", evidencia: "", nota: "", por: "", cuando: "" });
 
 function derivados(doc) {
   const ps = doc.periodos || [];
-  const anios = ps.flatMap((p) => [p.primerAnio, p.ultimoAnio]).filter(Boolean);
+  const anios = ps.flatMap((p) => { const a = aniosVigentes(p); return [a.primero, a.ultimo]; }).filter(Boolean);
   return { ...doc, anioMin: anios.length ? Math.min(...anios) : null, anioMax: anios.length ? Math.max(...anios) : null };
 }
-const ordenarPeriodos = (ps) => [...ps].sort((a, b) => (a.primerAnio || 0) - (b.primerAnio || 0) || String(a.empresa).localeCompare(String(b.empresa)));
+const ordenarPeriodos = (ps) => [...ps].sort((a, b) => (aniosVigentes(a).primero || 0) - (aniosVigentes(b).primero || 0) || String(empresaVigente(a)).localeCompare(String(empresaVigente(b))));
 
 // Agrupa períodos y pendientes por persona: { [idPersona]: { cedula, nombre, periodos, revisar } }.
 export function armarPersonas(periodos, revisar) {
@@ -133,7 +142,7 @@ export function armarPersonas(periodos, revisar) {
 }
 
 // Une lo que trae el Excel (`nueva`) con lo que ya hay guardado (`existente`) SIN pisar la revisión.
-export function fusionarPersona(existente, nueva) {
+export function fusionarPersona(existente, nueva, cuando = "") {
   const prev = existente || {};
   if (prev.aprobacion) return { doc: prev, nuevos: 0, actualizados: 0, revisarNuevos: 0, cambio: false }; // aprobado: la base no lo toca
   const porClave = new Map((prev.periodos || []).map((p) => [p.clave, p]));
@@ -146,7 +155,8 @@ export function fusionarPersona(existente, nueva) {
     if (ant) {
       if (ant.origen) { periodos.push(ant); return; } // agregado o separado a mano: la base no lo pisa
       if (CAMPOS_BASE.some((c) => (ant[c] == null ? "" : ant[c]) !== (b[c] == null ? "" : b[c]))) actualizados++;
-      periodos.push({ ...ant, ...pickBase(b) });
+      const bitacora = cambiosDeBase(ant, b, cuando);
+      periodos.push({ ...ant, ...pickBase(b), ...(bitacora.length ? { historialCambios: [...(ant.historialCambios || []), ...bitacora] } : {}) });
     } else {
       nuevos++;
       periodos.push({ clave: b.clave, ...pickBase(b), revision: revisionVacia() });
@@ -171,12 +181,12 @@ export function fusionarPersona(existente, nueva) {
 }
 
 // Plan de carga: qué documentos escribir y el resumen para mostrar antes de confirmar.
-export function planCarga(existentes, personasNuevas) {
+export function planCarga(existentes, personasNuevas, cuando = "") {
   const escribir = [];
   const resumen = { personas: 0, personasNuevas: 0, personasConCambios: 0, sinCambios: 0, periodosNuevos: 0, periodosActualizados: 0, revisarNuevos: 0 };
   Object.keys(personasNuevas || {}).forEach((id) => {
     resumen.personas++;
-    const r = fusionarPersona((existentes || {})[id], personasNuevas[id]);
+    const r = fusionarPersona((existentes || {})[id], personasNuevas[id], cuando);
     if (!r.cambio) { resumen.sinCambios++; return; }
     if (!(existentes || {})[id]) resumen.personasNuevas++; else resumen.personasConCambios++;
     resumen.periodosNuevos += r.nuevos; resumen.periodosActualizados += r.actualizados; resumen.revisarNuevos += r.revisarNuevos;
@@ -244,6 +254,13 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   const nota = txt(datos.nota), evidencia = txt(datos.evidencia);
   const tipoNomina = txt(datos.tipoNomina);
   if (tipoNomina && !TIPOS_NOMINA.includes(tipoNomina)) return { ok: false, error: "El tipo de nómina no es válido." };
+  // Empresa corregida: se guarda en `empresaOk`; la `empresa` de la base no se toca. "" o null = volver al dato de la base.
+  let empresaOk;
+  if (datos.empresa !== undefined) {
+    const e = datos.empresa === null || txt(datos.empresa) === "" ? "" : normEmpresa(datos.empresa);
+    if (e && !EMPRESAS[e]) return { ok: false, error: "La empresa no es válida." };
+    empresaOk = e && e !== p.empresa ? e : "";
+  }
   if (estado === "No se pudo confirmar") {
     if (!nota) return { ok: false, error: "Escribe en la nota por qué no se pudo confirmar." };
   } else {
@@ -251,21 +268,32 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
     if (!ing) return { ok: false, error: "Falta la fecha de ingreso: escríbela para poder confirmar." };
     if (retiroOk && retiroOk < ing) return { ok: false, error: "El retiro no puede ser anterior al ingreso." };
   }
-  const nuevo = reemplazarPeriodo(doc, clave, (x) => ({
-    ...x,
-    ...(datos.tipoNomina !== undefined ? { tipoNominaOk: tipoNomina } : {}),
-    ...(datos.cargo !== undefined ? { cargoOk: txt(datos.cargo) } : {}),
-    ...(datos.area !== undefined ? { areaOk: txt(datos.area) } : {}),
-    revision: { estado, ingresoOk: estado === "No se pudo confirmar" ? (ingresoOk || "") : (ingresoOk || x.ingreso || ""), retiroOk, evidencia, nota, por: usuario || "", cuando: cuando || "" },
-  }));
-  return { ok: true, error: "", doc: nuevo };
+  let cambios = [], avisos = [];
+  const nuevo = reemplazarPeriodo(doc, clave, (x) => {
+    const nx = {
+      ...x,
+      ...(datos.tipoNomina !== undefined ? { tipoNominaOk: tipoNomina } : {}),
+      ...(datos.cargo !== undefined ? { cargoOk: datos.cargo === null ? null : txt(datos.cargo) } : {}),
+      ...(datos.area !== undefined ? { areaOk: datos.area === null ? null : txt(datos.area) } : {}),
+      ...(empresaOk !== undefined ? { empresaOk } : {}),
+      revision: { estado, ingresoOk: estado === "No se pudo confirmar" ? (ingresoOk || "") : (ingresoOk || x.ingreso || ""), retiroOk, evidencia, nota, por: usuario || "", cuando: cuando || "" },
+    };
+    cambios = diferenciasVigentes(x, nx, usuario, cuando);
+    return cambios.length ? { ...nx, historialCambios: [...(x.historialCambios || []), ...cambios] } : nx;
+  });
+  if (cambios.some((c) => ["Empresa", "Ingreso", "Retiro"].includes(c.campo))) {
+    const np = nuevo.periodos.find((x) => x.clave === clave);
+    const v = fechasVigentes(np);
+    avisos = crucesPeriodo(nuevo, v.ingreso, v.retiro, clave).map((o) => `Se cruza con «${etiquetaPeriodo(o)}».`);
+  }
+  return { ok: true, error: "", avisos, doc: nuevo };
 }
 
 // «Confirmar persona»: da por buenos todos los períodos pendientes con la fecha de la base y resuelve los avisos.
 export function confirmarPersona(doc, usuario, cuando) {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO, doc };
   const sinIngreso = (doc.periodos || []).filter((p) => (!p.revision || p.revision.estado === "Pendiente") && !p.ingreso);
-  if (sinIngreso.length) return { ok: false, error: `Falta la fecha de ingreso de ${sinIngreso.map((p) => `${nombreEmpresa(p.empresa)} ${p.primerAnio}`).join(", ")}: escríbela y usa «Guardar corrección».`, doc };
+  if (sinIngreso.length) return { ok: false, error: `Falta la fecha de ingreso de ${sinIngreso.map((p) => etiquetaPeriodo(p)).join(", ")}: escríbela y usa «Guardar corrección».`, doc };
   const periodos = (doc.periodos || []).map((p) => (!p.revision || p.revision.estado === "Pendiente"
     ? { ...p, revision: { estado: "Confirmado", ingresoOk: p.ingreso, retiroOk: p.retiro || "", evidencia: (p.revision && p.revision.evidencia) || "", nota: (p.revision && p.revision.nota) || "", por: usuario || "", cuando: cuando || "" } }
     : p));
@@ -305,8 +333,50 @@ export function origenPeriodo(p) {
 const MSG_BLOQUEADO = "Este trabajador ya está aprobado y bloqueado. Un administrador debe reabrirlo para poder cambiarlo.";
 export const estaBloqueada = (doc) => !!(doc && doc.aprobacion);
 const anioDe = (iso) => Number(String(iso).slice(0, 4));
-const rangoAnios = (p) => (p.primerAnio === p.ultimoAnio ? `${p.primerAnio}` : `${p.primerAnio}–${p.ultimoAnio}`);
-export const etiquetaPeriodo = (p) => `${nombreEmpresa(p.empresa)} ${rangoAnios(p)}`;
+
+// ---- Dato vigente vs dato de la base (2026-12-07): la base nunca se sobrescribe; la corrección vive aparte ----
+// Empresa que vale hoy: la corregida (`empresaOk`) si existe; si no, la de la base (`empresa`).
+export const empresaVigente = (p) => (p && p.empresaOk && EMPRESAS[p.empresaOk] ? p.empresaOk : (p && p.empresa) || "");
+export const empresaCorregida = (p) => !!(p && p.empresaOk && EMPRESAS[p.empresaOk] && p.empresaOk !== p.empresa);
+// Lo que dijo la base originalmente (si el período se separó, se guardó una copia en `baseOriginal`).
+export const datoBase = (p) => (p && p.baseOriginal) || p || {};
+// Años que valen hoy: salen de las fechas CORREGIDAS (ingreso → primer año; retiro → último año). Sin corrección de fechas, los de la base.
+export function aniosVigentes(p) {
+  const r = (p && p.revision) || {};
+  let primero = p ? p.primerAnio : undefined, ultimo = p ? p.ultimoAnio : undefined;
+  if (p && (r.estado === "Confirmado" || r.estado === "Corregido")) {
+    if (r.ingresoOk && r.ingresoOk !== p.ingreso && /^\d{4}-/.test(r.ingresoOk)) primero = anioDe(r.ingresoOk);
+    if (r.retiroOk && r.retiroOk !== p.retiro && /^\d{4}-/.test(r.retiroOk)) ultimo = anioDe(r.retiroOk);
+  }
+  if (primero && ultimo && ultimo < primero) primero = ultimo;
+  return { primero, ultimo };
+}
+export const aniosCorregidos = (p) => { const a = aniosVigentes(p); return a.primero !== p.primerAnio || a.ultimo !== p.ultimoAnio; };
+const rangoDe = (a, b) => (a === b ? `${a}` : `${a}–${b}`);
+const rangoAnios = (p) => { const a = aniosVigentes(p); return rangoDe(a.primero, a.ultimo); };
+export const etiquetaPeriodo = (p) => `${nombreEmpresa(empresaVigente(p))} ${rangoAnios(p)}`;
+export const etiquetaBase = (p) => { const b = datoBase(p); return `${nombreEmpresa(b.empresa)} ${rangoDe(b.primerAnio, b.ultimoAnio)}`; };
+// ¿Tiene alguna corrección en empresa o años (lo nuevo)?
+export const tieneCorreccion = (p) => empresaCorregida(p) || aniosCorregidos(p);
+export const periodosConCorreccion = (doc) => ((doc && doc.periodos) || []).filter(tieneCorreccion).length;
+
+// Registro de cambios (solo se agrega): compara lo vigente antes y después de guardar.
+function vigentesDe(p) {
+  const v = fechasVigentes(p);
+  return {
+    "Empresa": nombreEmpresa(empresaVigente(p)), "Ingreso": v.ingreso ? fmtFecha(v.ingreso) : "Sin fecha", "Retiro": v.retiro ? fmtFecha(v.retiro) : "—",
+    "Tipo de nómina": tipoVigente(p) || "Sin definir", "Área": areaVigente(p) || "—", "Cargo": cargoVigente(p) || "—",
+  };
+}
+function diferenciasVigentes(antes, despues, usuario, cuando) {
+  const a = vigentesDe(antes), d = vigentesDe(despues);
+  const confAntes = antes.revision && (antes.revision.estado === "Confirmado" || antes.revision.estado === "Corregido");
+  const sinCorreccionAntes = { "Empresa": !antes.empresaOk, "Tipo de nómina": !antes.tipoNominaOk, "Área": antes.areaOk == null, "Cargo": antes.cargoOk == null, "Ingreso": !confAntes, "Retiro": !confAntes };
+  const volvio = { "Empresa": !!antes.empresaOk && !despues.empresaOk, "Tipo de nómina": !!antes.tipoNominaOk && !despues.tipoNominaOk, "Área": antes.areaOk != null && despues.areaOk == null, "Cargo": antes.cargoOk != null && despues.cargoOk == null };
+  return Object.keys(a).filter((c) => a[c] !== d[c]).map((c) => ({
+    cuando: cuando || "", por: usuario || "", campo: c, antes: a[c] + (sinCorreccionAntes[c] ? " (base)" : ""), despues: d[c], marca: volvio[c] ? "volvió a la base" : "",
+  }));
+}
 
 function claveNueva(doc, empresa, anio) {
   const usadas = new Set((doc.periodos || []).map((p) => p.clave));
@@ -348,6 +418,7 @@ export function agregarPeriodo(doc, datos, usuario, cuando) {
   const periodo = {
     clave, empresa, codigoOriginal: "", primerAnio, ultimoAnio, ingreso, retiro, estadoBase: "", formaPago: "", area: txt(datos.area), cargo: txt(datos.cargo),
     fuentes: "Agregado a mano", observaciones: "", origen: "Manual", creado: true, tipoNominaOk: tipo,
+    historialCambios: [{ cuando: cuando || "", por: usuario || "", campo: "Período", antes: "—", despues: "Agregado a mano", marca: "" }],
     revision: { estado: "Corregido", ingresoOk: ingreso, retiroOk: retiro, evidencia: txt(datos.evidencia), nota, por: usuario || "", cuando: cuando || "" },
   };
   const avisos = crucesPeriodo(doc, ingreso, retiro).map((p) => `Se cruza con «${etiquetaPeriodo(p)}».`);
@@ -374,14 +445,19 @@ export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   const evidencia = txt(datos.evidencia) || ((p.revision && p.revision.evidencia) || "");
   const tipo = tipoVigente(p);
   const primerAnio2 = anioDe(ing2);
+  const av = aniosVigentes(p), emp = empresaVigente(p);
+  // El primer tramo conserva la clave, los adjuntos y el historial; lo que decía la base se guarda en `baseOriginal` antes de ajustar sus fechas.
   const primero = {
-    ...p, ingreso: v.ingreso, retiro: ret1, ultimoAnio: Math.max(p.primerAnio, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
+    ...p, ...(!p.origen && !p.baseOriginal ? { baseOriginal: pickBase(p) } : {}),
+    ingreso: v.ingreso, retiro: ret1, primerAnio: av.primero, ultimoAnio: Math.max(av.primero, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
+    historialCambios: [...(p.historialCambios || []), { cuando: cuando || "", por: usuario || "", campo: "Retiro", antes: v.retiro ? fmtFecha(v.retiro) : "—", despues: fmtFecha(ret1), marca: "separado en dos períodos" }],
     revision: { estado: "Corregido", ingresoOk: v.ingreso, retiroOk: ret1, evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
   const segundo = {
-    clave: claveNueva(doc, p.empresa, primerAnio2), empresa: p.empresa, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,
-    ultimoAnio: Math.max(primerAnio2, v.retiro ? anioDe(v.retiro) : p.ultimoAnio), ingreso: ing2, retiro: v.retiro || "", estadoBase: "", formaPago: p.formaPago || "",
+    clave: claveNueva(doc, emp, primerAnio2), empresa: emp, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,
+    ultimoAnio: Math.max(primerAnio2, v.retiro ? anioDe(v.retiro) : av.ultimo), ingreso: ing2, retiro: v.retiro || "", estadoBase: "", formaPago: p.formaPago || "",
     area: txt(datos.areaSegundo) || areaVigente(p), cargo: txt(datos.cargoSegundo) || cargoVigente(p), fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo,
+    historialCambios: [{ cuando: cuando || "", por: usuario || "", campo: "Período", antes: "—", despues: `Separado de ${etiquetaPeriodo(p)}`, marca: "" }],
     revision: { estado: "Corregido", ingresoOk: ing2, retiroOk: v.retiro || "", evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
   const periodos = (doc.periodos || []).map((x) => (x.clave === clave ? primero : x)).concat([segundo]);
@@ -445,8 +521,8 @@ export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", est
   return (docs || [])
     .filter((d) => {
       if (t && !(sinAcentos(d.nombre).includes(t) || String(d.cedula || "").toLowerCase().includes(t))) return false;
-      if (a && !(d.periodos || []).some((p) => p.primerAnio <= a && a <= p.ultimoAnio)) return false;
-      if (empresa && !(d.periodos || []).some((p) => p.empresa === empresa)) return false;
+      if (a && !(d.periodos || []).some((p) => { const v = aniosVigentes(p); return v.primero <= a && a <= v.ultimo; })) return false;
+      if (empresa && !(d.periodos || []).some((p) => empresaVigente(p) === empresa)) return false;
       if (estado && estadoPersona(d) !== estado) return false;
       if (tipo && !(d.periodos || []).some((p) => (tipo === TIPO_SIN_DEFINIR ? !tipoVigente(p) : tipoVigente(p) === tipo))) return false; // «alguna vez» fue de ese tipo
       return true;
@@ -456,8 +532,13 @@ export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", est
 
 export function aniosDisponibles(docs) {
   const s = new Set();
-  (docs || []).forEach((d) => (d.periodos || []).forEach((p) => { for (let y = p.primerAnio; y <= p.ultimoAnio; y++) s.add(y); }));
+  (docs || []).forEach((d) => (d.periodos || []).forEach((p) => { const v = aniosVigentes(p); for (let y = v.primero; y <= v.ultimo; y++) s.add(y); }));
   return [...s].sort((a, b) => b - a);
+}
+
+// Períodos que cubren un año (con los años vigentes). Sirve para la línea de tiempo y para las tarjetas de año con clic.
+export function periodosDelAnio(doc, anio) {
+  return ((doc && doc.periodos) || []).filter((p) => { const v = aniosVigentes(p); return v.primero <= anio && anio <= v.ultimo; });
 }
 
 // Línea de tiempo: un casillero por año con la(s) empresa(s) de ese año.
@@ -465,9 +546,9 @@ export function lineaDeTiempo(doc) {
   if (!doc || !doc.anioMin) return [];
   const salida = [];
   for (let y = doc.anioMin; y <= doc.anioMax; y++) {
-    const delAnio = (doc.periodos || []).filter((p) => p.primerAnio <= y && y <= p.ultimoAnio);
-    const empresas = [...new Set(delAnio.map((p) => p.empresa))];
-    salida.push({ anio: y, empresas, periodos: delAnio.length });
+    const delAnio = periodosDelAnio(doc, y);
+    const empresas = [...new Set(delAnio.map((p) => empresaVigente(p)))];
+    salida.push({ anio: y, empresas, periodos: delAnio.length, corregidos: delAnio.filter(tieneCorreccion).length });
   }
   return salida;
 }
@@ -476,7 +557,7 @@ export function lineaDeTiempo(doc) {
 export function traslados(doc) {
   const ps = ordenarPeriodos((doc && doc.periodos) || []);
   const salida = [];
-  for (let i = 1; i < ps.length; i++) if (ps[i].empresa !== ps[i - 1].empresa) salida.push({ de: ps[i - 1].empresa, a: ps[i].empresa, anio: ps[i].primerAnio });
+  for (let i = 1; i < ps.length; i++) if (empresaVigente(ps[i]) !== empresaVigente(ps[i - 1])) salida.push({ de: empresaVigente(ps[i - 1]), a: empresaVigente(ps[i]), anio: aniosVigentes(ps[i]).primero });
   return salida;
 }
 
@@ -486,7 +567,9 @@ export function filasHistorial(docs) {
   (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
     const v = fechasVigentes(p), r = p.revision || {};
     const ap = d.aprobacion || null;
-    salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), primerAnio: p.primerAnio, ultimoAnio: p.ultimoAnio, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "",
+    const av = aniosVigentes(p), bs = datoBase(p);
+    salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(empresaVigente(p)), empresaBase: nombreEmpresa(bs.empresa), empresaCorregida: empresaCorregida(p) ? nombreEmpresa(p.empresaOk) : "",
+      aniosBase: rangoDe(bs.primerAnio, bs.ultimoAnio), primerAnio: av.primero, ultimoAnio: av.ultimo, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "",
       tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
   }));
   return salida;
@@ -497,15 +580,24 @@ export function filasPorTipo(docs) {
   const salida = [];
   (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
     const v = fechasVigentes(p), r = p.revision || {};
-    salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), area: areaVigente(p), cargo: cargoVigente(p), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
+    salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(empresaVigente(p)), area: areaVigente(p), cargo: cargoVigente(p), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
   }));
   return salida.sort((a, b) => orden(a.tipo) - orden(b.tipo) || String(a.nombre).localeCompare(String(b.nombre)) || String(a.ingreso).localeCompare(String(b.ingreso)));
+}
+// Hoja «Cambios»: el registro de cambios de todos los períodos (quién corrigió qué y cuándo).
+export function filasCambios(docs) {
+  const salida = [];
+  (docs || []).forEach((d) => (d.periodos || []).forEach((p) => (p.historialCambios || []).forEach((c) => {
+    salida.push({ cedula: d.cedula, nombre: d.nombre, periodo: etiquetaPeriodo(p), cuando: c.cuando || "", por: c.por || "", campo: c.campo || "", antes: c.antes || "", despues: c.despues || "", marca: c.marca || "" });
+  })));
+  return salida.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)) || String(a.cuando).localeCompare(String(b.cuando)));
 }
 export function filasPorAnio(docs) {
   const salida = [];
   (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
     const v = fechasVigentes(p), r = p.revision || {};
-    for (let y = p.primerAnio; y <= p.ultimoAnio; y++) salida.push({ anio: y, empresa: nombreEmpresa(p.empresa), cedula: d.cedula, nombre: d.nombre, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente" });
+    const av = aniosVigentes(p);
+    for (let y = av.primero; y <= av.ultimo; y++) salida.push({ anio: y, empresa: nombreEmpresa(empresaVigente(p)), cedula: d.cedula, nombre: d.nombre, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente" });
   }));
   return salida.sort((a, b) => a.anio - b.anio || String(a.nombre).localeCompare(String(b.nombre)));
 }
