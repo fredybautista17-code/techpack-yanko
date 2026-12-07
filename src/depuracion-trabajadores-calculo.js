@@ -4,13 +4,17 @@
 // Colección `nomina_depuracion_personas/{cédula}`: una persona por documento.
 //   { cedula, nombre, anioMin, anioMax,
 //     periodos: [{ clave, empresa, codigoOriginal, primerAnio, ultimoAnio, ingreso, retiro, estadoBase, formaPago, area, cargo, fuentes, observaciones,
+//                  tipoNominaOk (corrección de quien depura), origen ("Manual" | "Separado"; vacío = viene de la base), creado (true si se agregó a mano),
 //                  revision: { estado, ingresoOk, retiroOk, evidencia, nota, por, cuando } }],
-//     revisar:  [{ id, anio, empresa, texto, fuente, estado, nota }] }
+//     revisar:  [{ id, anio, empresa, texto, fuente, estado, nota }],
+//     aprobacion: { por, cuando } | null   (trabajador aprobado = depuración terminada y bloqueada), historialAprobacion: [{ accion, por, cuando, nota }] }
 // Regla de oro: la base que sube el administrador (Contabilidad) NUNCA pisa lo que la persona que depura ya confirmó o corrigió.
 
 export const EMPRESAS = { INDUTEX: "Indutex", YANKO: "Industrias Yanko" };
 export const ESTADOS_PERIODO = ["Pendiente", "Confirmado", "Corregido", "No se pudo confirmar"];
 export const nombreEmpresa = (c) => EMPRESAS[c] || c || "—";
+// Tipos de nómina (mismos nombres que ATLAS). La forma de pago de la base se interpreta sola; quien depura puede corregirla.
+export const TIPOS_NOMINA = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"];
 
 const p2 = (n) => String(n).padStart(2, "0");
 const sinAcentos = (s) => String(s == null ? "" : s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -131,6 +135,7 @@ export function armarPersonas(periodos, revisar) {
 // Une lo que trae el Excel (`nueva`) con lo que ya hay guardado (`existente`) SIN pisar la revisión.
 export function fusionarPersona(existente, nueva) {
   const prev = existente || {};
+  if (prev.aprobacion) return { doc: prev, nuevos: 0, actualizados: 0, revisarNuevos: 0, cambio: false }; // aprobado: la base no lo toca
   const porClave = new Map((prev.periodos || []).map((p) => [p.clave, p]));
   const vistos = new Set();
   let nuevos = 0, actualizados = 0;
@@ -139,6 +144,7 @@ export function fusionarPersona(existente, nueva) {
     vistos.add(b.clave);
     const ant = porClave.get(b.clave);
     if (ant) {
+      if (ant.origen) { periodos.push(ant); return; } // agregado o separado a mano: la base no lo pisa
       if (CAMPOS_BASE.some((c) => (ant[c] == null ? "" : ant[c]) !== (b[c] == null ? "" : b[c]))) actualizados++;
       periodos.push({ ...ant, ...pickBase(b) });
     } else {
@@ -159,7 +165,7 @@ export function fusionarPersona(existente, nueva) {
   });
   (prev.revisar || []).forEach((r) => { if (!idsNuevos.has(r.id)) revisar.push(r); });
   const nombre = nueva.nombre || prev.nombre || "";
-  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar });
+  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar, ...(prev.historialAprobacion ? { historialAprobacion: prev.historialAprobacion } : {}) });
   const cambio = !existente || nuevos > 0 || actualizados > 0 || revisarNuevos > 0 || nombre !== (prev.nombre || "");
   return { doc, nuevos, actualizados, revisarNuevos, cambio };
 }
@@ -226,6 +232,7 @@ function reemplazarPeriodo(doc, clave, fn) {
 
 // datos: { estado, ingresoOk, retiroOk, evidencia, nota } (fechas «aaaa-mm-dd»). Devuelve { ok, error, doc }.
 export function aplicarRevision(doc, clave, datos, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
   const p = (doc.periodos || []).find((x) => x.clave === clave);
   if (!p) return { ok: false, error: "No encuentro ese período." };
   const estado = datos.estado;
@@ -235,6 +242,8 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   if (datos.ingresoOk && !ingresoOk) return { ok: false, error: "La fecha de ingreso no es válida." };
   if (datos.retiroOk && !retiroOk) return { ok: false, error: "La fecha de retiro no es válida." };
   const nota = txt(datos.nota), evidencia = txt(datos.evidencia);
+  const tipoNomina = txt(datos.tipoNomina);
+  if (tipoNomina && !TIPOS_NOMINA.includes(tipoNomina)) return { ok: false, error: "El tipo de nómina no es válido." };
   if (estado === "No se pudo confirmar") {
     if (!nota) return { ok: false, error: "Escribe en la nota por qué no se pudo confirmar." };
   } else {
@@ -244,6 +253,7 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   }
   const nuevo = reemplazarPeriodo(doc, clave, (x) => ({
     ...x,
+    ...(datos.tipoNomina !== undefined ? { tipoNominaOk: tipoNomina } : {}),
     revision: { estado, ingresoOk: estado === "No se pudo confirmar" ? (ingresoOk || "") : (ingresoOk || x.ingreso || ""), retiroOk, evidencia, nota, por: usuario || "", cuando: cuando || "" },
   }));
   return { ok: true, error: "", doc: nuevo };
@@ -251,6 +261,7 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
 
 // «Confirmar persona»: da por buenos todos los períodos pendientes con la fecha de la base y resuelve los avisos.
 export function confirmarPersona(doc, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO, doc };
   const sinIngreso = (doc.periodos || []).filter((p) => (!p.revision || p.revision.estado === "Pendiente") && !p.ingreso);
   if (sinIngreso.length) return { ok: false, error: `Falta la fecha de ingreso de ${sinIngreso.map((p) => `${nombreEmpresa(p.empresa)} ${p.primerAnio}`).join(", ")}: escríbela y usa «Guardar corrección».`, doc };
   const periodos = (doc.periodos || []).map((p) => (!p.revision || p.revision.estado === "Pendiente"
@@ -261,11 +272,157 @@ export function confirmarPersona(doc, usuario, cuando) {
 }
 
 export function resolverAviso(doc, id, nota) {
+  if (estaBloqueada(doc)) return doc;
   return { ...doc, revisar: (doc.revisar || []).map((r) => (r.id === id ? { ...r, estado: "Resuelto", nota: txt(nota) || r.nota || "" } : r)) };
+}
+
+// ---- Tipo de nómina, períodos a mano y aprobación (2026-12-07, a pedido de Fredy) ----
+export function tipoNominaDesdeTexto(v) {
+  const t = sinAcentos(v);
+  if (!t) return "";
+  if (t.includes("fiscal") && t.includes("destajo")) return "Fiscal Destajo";
+  if (t.includes("destajo")) return "Destajo";
+  if (t.includes("fiscal")) return "Fiscal";
+  if (t.includes("prestacion")) return "Prestación de Servicios";
+  return "";
+}
+// Lo que vale hoy: la corrección de quien depura; si no hay, lo que dice la base (forma de pago). "" = sin definir.
+export function tipoVigente(p) {
+  const ok = p && p.tipoNominaOk;
+  if (ok && TIPOS_NOMINA.includes(ok)) return ok;
+  return tipoNominaDesdeTexto(p && p.formaPago);
+}
+export function origenPeriodo(p) {
+  if (p && p.origen === "Manual") return "Agregado a mano";
+  if (p && p.origen === "Separado") return "Separado a mano";
+  return String((p && p.fuentes) || "").startsWith("ATLAS") ? "ATLAS" : "Base";
+}
+const MSG_BLOQUEADO = "Este trabajador ya está aprobado y bloqueado. Un administrador debe reabrirlo para poder cambiarlo.";
+export const estaBloqueada = (doc) => !!(doc && doc.aprobacion);
+const anioDe = (iso) => Number(String(iso).slice(0, 4));
+const rangoAnios = (p) => (p.primerAnio === p.ultimoAnio ? `${p.primerAnio}` : `${p.primerAnio}–${p.ultimoAnio}`);
+export const etiquetaPeriodo = (p) => `${nombreEmpresa(p.empresa)} ${rangoAnios(p)}`;
+
+function claveNueva(doc, empresa, anio) {
+  const usadas = new Set((doc.periodos || []).map((p) => p.clave));
+  let k = 1;
+  while (usadas.has(`${empresa}|${anio}|m${k}`)) k++;
+  return `${empresa}|${anio}|m${k}`;
+}
+
+// Períodos que se cruzan con [ingreso, retiro] (retiro vacío = sigue vinculado). Solo para avisar: no impide guardar.
+export function crucesPeriodo(doc, ingreso, retiro, exceptoClave) {
+  const i = aISO(ingreso);
+  if (!i) return [];
+  const fin = aISO(retiro) || "9999-12-31";
+  return ((doc && doc.periodos) || []).filter((p) => p.clave !== exceptoClave).filter((p) => {
+    const v = fechasVigentes(p);
+    if (!v.ingreso) return false;
+    return v.ingreso < fin && i < (v.retiro || "9999-12-31");
+  });
+}
+
+// datos: { empresa, tipoNomina, ingreso, retiro, area, cargo, evidencia, nota }. Queda «Corregido» y marcado «Agregado a mano».
+export function agregarPeriodo(doc, datos, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  const empresa = normEmpresa(datos.empresa);
+  if (!EMPRESAS[empresa]) return { ok: false, error: "Escoge la empresa." };
+  const tipo = txt(datos.tipoNomina);
+  if (!TIPOS_NOMINA.includes(tipo)) return { ok: false, error: "Escoge el tipo de nómina." };
+  const ingreso = aISO(datos.ingreso);
+  if (!ingreso) return { ok: false, error: "Escribe una fecha de ingreso válida." };
+  const retiro = datos.retiro ? aISO(datos.retiro) : "";
+  if (datos.retiro && !retiro) return { ok: false, error: "La fecha de retiro no es válida." };
+  if (retiro && retiro < ingreso) return { ok: false, error: "El retiro no puede ser anterior al ingreso." };
+  const nota = txt(datos.nota);
+  if (!nota) return { ok: false, error: "Escribe en la nota por qué agregas este período." };
+  const primerAnio = anioDe(ingreso);
+  const anioHoy = /^\d{4}/.test(String(cuando || "")) ? anioDe(cuando) : primerAnio;
+  const ultimoAnio = retiro ? anioDe(retiro) : Math.max(primerAnio, anioHoy);
+  const clave = claveNueva(doc, empresa, primerAnio);
+  const periodo = {
+    clave, empresa, codigoOriginal: "", primerAnio, ultimoAnio, ingreso, retiro, estadoBase: "", formaPago: "", area: txt(datos.area), cargo: txt(datos.cargo),
+    fuentes: "Agregado a mano", observaciones: "", origen: "Manual", creado: true, tipoNominaOk: tipo,
+    revision: { estado: "Corregido", ingresoOk: ingreso, retiroOk: retiro, evidencia: txt(datos.evidencia), nota, por: usuario || "", cuando: cuando || "" },
+  };
+  const avisos = crucesPeriodo(doc, ingreso, retiro).map((p) => `Se cruza con «${etiquetaPeriodo(p)}».`);
+  return { ok: true, error: "", avisos, clave, doc: derivados({ ...doc, periodos: ordenarPeriodos([...(doc.periodos || []), periodo]) }) };
+}
+
+// Parte un período en dos (cuando la base juntó dos ingresos). datos: { retiroPrimero, ingresoSegundo, nota, evidencia }.
+// El primero conserva la clave y los adjuntos; el segundo es nuevo y hereda tipo de nómina, área y cargo.
+export function separarPeriodo(doc, clave, datos, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  const p = (doc.periodos || []).find((x) => x.clave === clave);
+  if (!p) return { ok: false, error: "No encuentro ese período." };
+  const v = fechasVigentes(p);
+  if (!v.ingreso) return { ok: false, error: "Este período no tiene fecha de ingreso: escríbela primero." };
+  const ret1 = aISO(datos.retiroPrimero);
+  const ing2 = aISO(datos.ingresoSegundo);
+  if (!ret1) return { ok: false, error: "Escribe el retiro del primer período." };
+  if (!ing2) return { ok: false, error: "Escribe el ingreso del segundo período." };
+  if (ret1 <= v.ingreso) return { ok: false, error: "El retiro del primer período debe ser posterior a su ingreso." };
+  if (ing2 < ret1) return { ok: false, error: "El ingreso del segundo período no puede ser anterior al retiro del primero." };
+  if (v.retiro && ing2 > v.retiro) return { ok: false, error: "El ingreso del segundo período es posterior al retiro de este período." };
+  const nota = txt(datos.nota);
+  if (!nota) return { ok: false, error: "Escribe en la nota por qué separas el período." };
+  const evidencia = txt(datos.evidencia) || ((p.revision && p.revision.evidencia) || "");
+  const tipo = tipoVigente(p);
+  const primerAnio2 = anioDe(ing2);
+  const primero = {
+    ...p, ingreso: v.ingreso, retiro: ret1, ultimoAnio: Math.max(p.primerAnio, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
+    revision: { estado: "Corregido", ingresoOk: v.ingreso, retiroOk: ret1, evidencia, nota, por: usuario || "", cuando: cuando || "" },
+  };
+  const segundo = {
+    clave: claveNueva(doc, p.empresa, primerAnio2), empresa: p.empresa, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,
+    ultimoAnio: Math.max(primerAnio2, v.retiro ? anioDe(v.retiro) : p.ultimoAnio), ingreso: ing2, retiro: v.retiro || "", estadoBase: "", formaPago: p.formaPago || "",
+    area: p.area || "", cargo: p.cargo || "", fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo,
+    revision: { estado: "Corregido", ingresoOk: ing2, retiroOk: v.retiro || "", evidencia, nota, por: usuario || "", cuando: cuando || "" },
+  };
+  const periodos = (doc.periodos || []).map((x) => (x.clave === clave ? primero : x)).concat([segundo]);
+  return { ok: true, error: "", clave: segundo.clave, doc: derivados({ ...doc, periodos: ordenarPeriodos(periodos) }) };
+}
+
+// Solo se quitan los períodos creados a mano (agregados o la segunda parte de una separación).
+export function quitarPeriodo(doc, clave) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  const p = (doc.periodos || []).find((x) => x.clave === clave);
+  if (!p) return { ok: false, error: "No encuentro ese período." };
+  if (!p.creado) return { ok: false, error: "Solo se pueden quitar los períodos agregados a mano. Los de la base se corrigen o se marcan «No se pudo confirmar»." };
+  return { ok: true, error: "", doc: derivados({ ...doc, periodos: (doc.periodos || []).filter((x) => x.clave !== clave) }) };
+}
+
+// Qué falta para aprobar (lista vacía = se puede aprobar).
+export function motivosSinAprobar(doc) {
+  const ms = [];
+  const ps = (doc && doc.periodos) || [];
+  if (!ps.length) ms.push("No tiene períodos.");
+  const avisos = ((doc && doc.revisar) || []).filter((r) => r.estado !== "Resuelto").length;
+  if (avisos) ms.push(avisos === 1 ? "Queda 1 aviso «Por revisar»." : `Quedan ${avisos} avisos «Por revisar».`);
+  ps.forEach((p) => {
+    const est = (p.revision && p.revision.estado) || "Pendiente";
+    const et = `«${etiquetaPeriodo(p)}»`;
+    if (est === "Pendiente") ms.push(`${et} está pendiente de confirmar.`);
+    else if (est === "No se pudo confirmar") ms.push(`${et} está en «No se pudo confirmar».`);
+    if (!tipoVigente(p)) ms.push(`${et} no tiene tipo de nómina.`);
+  });
+  return ms;
+}
+export function aprobarPersona(doc, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: "Este trabajador ya está aprobado." };
+  const ms = motivosSinAprobar(doc);
+  if (ms.length) return { ok: false, error: `No se puede aprobar todavía: ${ms.join(" ")}` };
+  return { ok: true, error: "", doc: { ...doc, aprobacion: { por: usuario || "", cuando: cuando || "" }, historialAprobacion: [...(doc.historialAprobacion || []), { accion: "Aprobado", por: usuario || "", cuando: cuando || "", nota: "" }] } };
+}
+export function reabrirPersona(doc, nota, usuario, cuando) {
+  if (!estaBloqueada(doc)) return { ok: false, error: "Este trabajador no está aprobado." };
+  if (!txt(nota)) return { ok: false, error: "Escribe en la nota por qué se reabre." };
+  return { ok: true, error: "", doc: { ...doc, aprobacion: null, historialAprobacion: [...(doc.historialAprobacion || []), { accion: "Reabierto", por: usuario || "", cuando: cuando || "", nota: txt(nota) }] } };
 }
 
 // confirmado | no_confirmado | por_revisar | pendiente
 export function estadoPersona(doc) {
+  if (doc && doc.aprobacion) return "aprobado";
   const ps = (doc && doc.periodos) || [];
   const hayAvisos = ((doc && doc.revisar) || []).some((r) => r.estado !== "Resuelto");
   const pend = ps.filter((p) => !p.revision || p.revision.estado === "Pendiente");
@@ -273,10 +430,11 @@ export function estadoPersona(doc) {
   if (hayAvisos) return "por_revisar";
   return "pendiente";
 }
-export const ROTULO_ESTADO = { confirmado: "Confirmado", no_confirmado: "No se pudo confirmar", por_revisar: "Por revisar", pendiente: "Pendiente" };
-const ORDEN_ESTADO = { por_revisar: 0, pendiente: 1, no_confirmado: 2, confirmado: 3 };
+export const ROTULO_ESTADO = { aprobado: "Aprobado", confirmado: "Confirmado · por aprobar", no_confirmado: "No se pudo confirmar", por_revisar: "Por revisar", pendiente: "Pendiente" };
+const ORDEN_ESTADO = { por_revisar: 0, pendiente: 1, no_confirmado: 2, confirmado: 3, aprobado: 4 };
 
-export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "" } = {}) {
+export const TIPO_SIN_DEFINIR = "__sin";
+export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "", tipo = "" } = {}) {
   const t = sinAcentos(texto);
   const a = anio ? Number(anio) : null;
   return (docs || [])
@@ -285,6 +443,7 @@ export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", est
       if (a && !(d.periodos || []).some((p) => p.primerAnio <= a && a <= p.ultimoAnio)) return false;
       if (empresa && !(d.periodos || []).some((p) => p.empresa === empresa)) return false;
       if (estado && estadoPersona(d) !== estado) return false;
+      if (tipo && !(d.periodos || []).some((p) => (tipo === TIPO_SIN_DEFINIR ? !tipoVigente(p) : tipoVigente(p) === tipo))) return false; // «alguna vez» fue de ese tipo
       return true;
     })
     .sort((x, y) => ORDEN_ESTADO[estadoPersona(x)] - ORDEN_ESTADO[estadoPersona(y)] || String(x.nombre).localeCompare(String(y.nombre)));
@@ -301,8 +460,9 @@ export function lineaDeTiempo(doc) {
   if (!doc || !doc.anioMin) return [];
   const salida = [];
   for (let y = doc.anioMin; y <= doc.anioMax; y++) {
-    const empresas = [...new Set((doc.periodos || []).filter((p) => p.primerAnio <= y && y <= p.ultimoAnio).map((p) => p.empresa))];
-    salida.push({ anio: y, empresas });
+    const delAnio = (doc.periodos || []).filter((p) => p.primerAnio <= y && y <= p.ultimoAnio);
+    const empresas = [...new Set(delAnio.map((p) => p.empresa))];
+    salida.push({ anio: y, empresas, periodos: delAnio.length });
   }
   return salida;
 }
@@ -320,9 +480,21 @@ export function filasHistorial(docs) {
   const salida = [];
   (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
     const v = fechasVigentes(p), r = p.revision || {};
-    salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), primerAnio: p.primerAnio, ultimoAnio: p.ultimoAnio, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "" });
+    const ap = d.aprobacion || null;
+    salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), primerAnio: p.primerAnio, ultimoAnio: p.ultimoAnio, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "",
+      tipoNomina: tipoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
   }));
   return salida;
+}
+// Hoja «Por tipo de nómina»: un período por fila, agrupado por tipo (Fiscal, Fiscal Destajo, Destajo, Prestación, Sin definir).
+export function filasPorTipo(docs) {
+  const orden = (t) => (TIPOS_NOMINA.includes(t) ? TIPOS_NOMINA.indexOf(t) : TIPOS_NOMINA.length);
+  const salida = [];
+  (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
+    const v = fechasVigentes(p), r = p.revision || {};
+    salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
+  }));
+  return salida.sort((a, b) => orden(a.tipo) - orden(b.tipo) || String(a.nombre).localeCompare(String(b.nombre)) || String(a.ingreso).localeCompare(String(b.ingreso)));
 }
 export function filasPorAnio(docs) {
   const salida = [];

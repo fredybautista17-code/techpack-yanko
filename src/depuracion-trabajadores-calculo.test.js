@@ -193,3 +193,182 @@ test("soportesDePeriodo filtra por persona y período, nuevos primero", () => {
   expect(fmtTamano(2048)).toBe("2 KB");
   expect(fmtTamano(3.5 * 1048576)).toBe("3.5 MB");
 });
+
+// ---- Tipo de nómina, períodos a mano y aprobación (2026-12-07) ----
+import {
+  TIPOS_NOMINA, tipoNominaDesdeTexto, tipoVigente, origenPeriodo, crucesPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo,
+  motivosSinAprobar, aprobarPersona, reabrirPersona, estaBloqueada, filasPorTipo, TIPO_SIN_DEFINIR,
+} from "./depuracion-trabajadores-calculo";
+
+const confirmada = () => confirmarPersona(fusionarPersona(null, base()).doc, "Xiomara", "2026-12-05T10:00:00Z").doc;
+
+test("tipo de nómina: se interpreta la forma de pago y la corrección manda", () => {
+  expect(TIPOS_NOMINA).toEqual(["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"]);
+  expect(tipoNominaDesdeTexto("DESTAJO")).toBe("Destajo");
+  expect(tipoNominaDesdeTexto("Fiscal Destajo")).toBe("Fiscal Destajo");
+  expect(tipoNominaDesdeTexto("FISCAL-DESTAJO")).toBe("Fiscal Destajo");
+  expect(tipoNominaDesdeTexto("nómina fiscal")).toBe("Fiscal");
+  expect(tipoNominaDesdeTexto("Prestación de servicios")).toBe("Prestación de Servicios");
+  expect(tipoNominaDesdeTexto("")).toBe("");
+  expect(tipoNominaDesdeTexto("otra cosa")).toBe("");
+  expect(tipoVigente({ formaPago: "DESTAJO" })).toBe("Destajo");
+  expect(tipoVigente({ formaPago: "DESTAJO", tipoNominaOk: "Fiscal" })).toBe("Fiscal");
+  expect(tipoVigente({ formaPago: "", tipoNominaOk: "inventado" })).toBe("");
+  const doc = fusionarPersona(null, base()).doc;
+  expect(tipoVigente(doc.periodos[0])).toBe("Destajo"); // la base trae DESTAJO
+});
+
+test("aplicarRevision guarda el tipo de nómina corregido y la recarga de la base no lo pisa", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const r = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", retiroOk: "", evidencia: "", nota: "", tipoNomina: "Fiscal" }, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(r.ok).toBe(true);
+  expect(tipoVigente(r.doc.periodos[0])).toBe("Fiscal");
+  expect(aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", tipoNomina: "Inventado" }, "X", "t").ok).toBe(false);
+  const rec = fusionarPersona(r.doc, base());
+  expect(tipoVigente(rec.doc.periodos[0])).toBe("Fiscal");
+  expect(rec.cambio).toBe(false);
+});
+
+test("agregar período a mano: queda corregido, con clave propia y avisa si se cruza", () => {
+  const doc = confirmada();
+  const r = agregarPeriodo(doc, { empresa: "YANKO", tipoNomina: "Fiscal Destajo", ingreso: "2024-02-02", retiro: "2024-06-15", area: "Costura", cargo: "Operaria", evidencia: "Liquidación", nota: "Trabajó 4 meses" }, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(r.ok).toBe(true);
+  expect(r.clave).toBe("YANKO|2024|m1");
+  const nuevo = r.doc.periodos.find((p) => p.clave === r.clave);
+  expect(nuevo).toMatchObject({ empresa: "YANKO", primerAnio: 2024, ultimoAnio: 2024, ingreso: "2024-02-02", retiro: "2024-06-15", origen: "Manual", creado: true, tipoNominaOk: "Fiscal Destajo" });
+  expect(nuevo.revision).toMatchObject({ estado: "Corregido", ingresoOk: "2024-02-02", retiroOk: "2024-06-15", por: "Xiomara" });
+  expect(origenPeriodo(nuevo)).toBe("Agregado a mano");
+  expect(r.avisos.length).toBeGreaterThan(0); // se cruza con YANKO 2024 que sigue abierto
+  expect(r.doc.periodos).toHaveLength(3);
+  // misma empresa y mismo año otra vez: clave distinta
+  const r2 = agregarPeriodo(r.doc, { empresa: "YANKO", tipoNomina: "Destajo", ingreso: "2024-08-01", retiro: "2024-09-01", nota: "otro" }, "X", "2026-12-07T10:00:00Z");
+  expect(r2.clave).toBe("YANKO|2024|m2");
+  // sin retiro: llega hasta el año actual
+  const r3 = agregarPeriodo(doc, { empresa: "INDUTEX", tipoNomina: "Fiscal", ingreso: "2025-03-01", nota: "n" }, "X", "2026-12-07T10:00:00Z");
+  expect(r3.doc.periodos.find((p) => p.clave === r3.clave).ultimoAnio).toBe(2026);
+});
+
+test("agregar período: validaciones", () => {
+  const doc = confirmada();
+  const ok = { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2024-02-02", nota: "n" };
+  expect(agregarPeriodo(doc, { ...ok, empresa: "" }, "X", "t").ok).toBe(false);
+  expect(agregarPeriodo(doc, { ...ok, tipoNomina: "" }, "X", "t").error).toMatch(/tipo de nómina/);
+  expect(agregarPeriodo(doc, { ...ok, ingreso: "" }, "X", "t").error).toMatch(/ingreso/);
+  expect(agregarPeriodo(doc, { ...ok, retiro: "2024-01-01" }, "X", "t").error).toMatch(/anterior/);
+  expect(agregarPeriodo(doc, { ...ok, retiro: "31/02/2024" }, "X", "t").ok).toBe(false);
+  expect(agregarPeriodo(doc, { ...ok, nota: "" }, "X", "t").error).toMatch(/nota/);
+});
+
+test("cruces: solo avisa cuando las fechas se montan", () => {
+  const doc = aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", retiroOk: "2023-11-30" }, "X", "t").doc;
+  expect(crucesPeriodo(doc, "2023-01-01", "2023-02-01").map((p) => p.clave)).toEqual(["INDUTEX|2022"]);
+  expect(crucesPeriodo(doc, "2023-11-30", "2023-12-15")).toEqual([]); // empieza el día del retiro: no se monta
+  expect(crucesPeriodo(doc, "2023-12-01", "2023-12-15")).toEqual([]);
+  expect(crucesPeriodo(doc, "", "")).toEqual([]);
+});
+
+test("separar período: dos períodos, el primero conserva la clave y la recarga no los pisa", () => {
+  const doc = confirmada();
+  const r = separarPeriodo(doc, "INDUTEX|2022", { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "La base juntó dos ingresos" }, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(r.ok).toBe(true);
+  const primero = r.doc.periodos.find((p) => p.clave === "INDUTEX|2022");
+  const segundo = r.doc.periodos.find((p) => p.clave === r.clave);
+  expect(r.clave).toBe("INDUTEX|2024|m1");
+  expect(primero).toMatchObject({ retiro: "2023-11-30", ultimoAnio: 2023, origen: "Separado", tipoNominaOk: "Destajo" });
+  expect(fechasVigentes(primero)).toEqual({ ingreso: "2022-05-23", retiro: "2023-11-30" });
+  expect(segundo).toMatchObject({ empresa: "INDUTEX", primerAnio: 2024, ingreso: "2024-01-08", creado: true, origen: "Separado", tipoNominaOk: "Destajo" });
+  expect(fechasVigentes(segundo)).toEqual({ ingreso: "2024-01-08", retiro: "" });
+  expect(segundo.ultimoAnio).toBe(2024); // el original terminaba en 2023: nunca antes de su primer año
+  // recargar la base: no toca lo separado ni crea períodos nuevos
+  const rec = fusionarPersona(r.doc, base());
+  expect(rec.cambio).toBe(false);
+  expect(rec.doc.periodos.find((p) => p.clave === "INDUTEX|2022")).toMatchObject({ retiro: "2023-11-30", ultimoAnio: 2023 });
+  expect(rec.doc.periodos).toHaveLength(3);
+});
+
+test("separar período: validaciones", () => {
+  const doc = confirmada();
+  const d = { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" };
+  expect(separarPeriodo(doc, "NO|0", d, "X", "t").ok).toBe(false);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, retiroPrimero: "" }, "X", "t").ok).toBe(false);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, retiroPrimero: "2022-05-23" }, "X", "t").error).toMatch(/posterior/);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, ingresoSegundo: "2023-10-01" }, "X", "t").error).toMatch(/anterior al retiro/);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, nota: "" }, "X", "t").error).toMatch(/nota/);
+  const conRetiro = aplicarRevision(doc, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", retiroOk: "2024-03-01" }, "X", "t").doc;
+  expect(separarPeriodo(conRetiro, "INDUTEX|2022", { ...d, ingresoSegundo: "2024-04-01" }, "X", "t").error).toMatch(/posterior al retiro/);
+  const ok = separarPeriodo(conRetiro, "INDUTEX|2022", d, "X", "t");
+  expect(ok.doc.periodos.find((p) => p.clave === ok.clave).retiro).toBe("2024-03-01"); // el segundo hereda el retiro original
+});
+
+test("quitar período: solo los creados a mano", () => {
+  const doc = confirmada();
+  expect(quitarPeriodo(doc, "INDUTEX|2022").ok).toBe(false);
+  const a = agregarPeriodo(doc, { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2020-01-01", retiro: "2020-02-01", nota: "n" }, "X", "2026-12-07T00:00:00Z");
+  const q = quitarPeriodo(a.doc, a.clave);
+  expect(q.ok).toBe(true);
+  expect(q.doc.periodos).toHaveLength(2);
+  const s = separarPeriodo(doc, "INDUTEX|2022", { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" }, "X", "t");
+  expect(quitarPeriodo(s.doc, s.clave).ok).toBe(true);
+  expect(quitarPeriodo(s.doc, "INDUTEX|2022").ok).toBe(false);
+});
+
+test("aprobar: exige períodos confirmados, sin avisos y con tipo de nómina; bloquea y se reabre con nota", () => {
+  const sin = fusionarPersona(null, base()).doc; // pendiente + 1 aviso
+  const ms = motivosSinAprobar(sin);
+  expect(ms.some((m) => /aviso/.test(m))).toBe(true);
+  expect(ms.some((m) => /pendiente de confirmar/.test(m))).toBe(true);
+  expect(aprobarPersona(sin, "X", "t").ok).toBe(false);
+  let doc = confirmada(); // confirmar persona resuelve avisos; Yanko NF trae DESTAJO
+  expect(motivosSinAprobar(doc)).toEqual([]);
+  // un período sin tipo bloquea
+  const sinTipo = { ...doc, periodos: doc.periodos.map((p, i) => (i === 0 ? { ...p, formaPago: "", tipoNominaOk: "" } : p)) };
+  expect(motivosSinAprobar(sinTipo).join(" ")).toMatch(/no tiene tipo de nómina/);
+  // «No se pudo confirmar» bloquea
+  const nc = aplicarRevision(doc, "INDUTEX|2022", { estado: "No se pudo confirmar", nota: "sin papeles" }, "X", "t").doc;
+  expect(motivosSinAprobar(nc).join(" ")).toMatch(/No se pudo confirmar/);
+
+  const ap = aprobarPersona(doc, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(ap.ok).toBe(true);
+  doc = ap.doc;
+  expect(estaBloqueada(doc)).toBe(true);
+  expect(estadoPersona(doc)).toBe("aprobado");
+  expect(doc.aprobacion).toEqual({ por: "Xiomara", cuando: "2026-12-07T10:00:00Z" });
+  // bloqueada: nada se edita
+  expect(aplicarRevision(doc, "INDUTEX|2022", { estado: "Confirmado" }, "X", "t").ok).toBe(false);
+  expect(confirmarPersona(doc, "X", "t").ok).toBe(false);
+  expect(agregarPeriodo(doc, { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2020-01-01", nota: "n" }, "X", "t").ok).toBe(false);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" }, "X", "t").ok).toBe(false);
+  expect(quitarPeriodo(doc, "INDUTEX|2022").ok).toBe(false);
+  expect(aprobarPersona(doc, "X", "t").ok).toBe(false);
+  // la recarga de la base no toca al aprobado
+  expect(fusionarPersona(doc, base()).cambio).toBe(false);
+  expect(planCarga({ "12345678": doc }, { "12345678": base() }).escribir).toHaveLength(0);
+  // reabrir: pide nota y vuelve a confirmado
+  expect(reabrirPersona(doc, "", "Fredy", "t").ok).toBe(false);
+  const re = reabrirPersona(doc, "Falta un soporte", "Fredy", "2026-12-08T10:00:00Z");
+  expect(re.ok).toBe(true);
+  expect(estadoPersona(re.doc)).toBe("confirmado");
+  expect(re.doc.historialAprobacion.map((h) => h.accion)).toEqual(["Aprobado", "Reabierto"]);
+  expect(reabrirPersona(re.doc, "x", "F", "t").ok).toBe(false);
+  // el historial sobrevive a una recarga de la base
+  expect(fusionarPersona({ ...re.doc, periodos: re.doc.periodos.slice(0, 1) }, base()).doc.historialAprobacion).toHaveLength(2);
+});
+
+test("lista: filtro por tipo («alguna vez»), línea de tiempo con número de períodos y filas del Excel", () => {
+  const doc = fusionarPersona(null, base()).doc; // Indutex DESTAJO + Yanko DESTAJO
+  const otro = { ...doc, cedula: "555", nombre: "OTRA", periodos: [{ ...doc.periodos[0], clave: "YANKO|2024", empresa: "YANKO", formaPago: "FISCAL" }, { ...doc.periodos[1], formaPago: "", clave: "YANKO|2025", primerAnio: 2025, ultimoAnio: 2025 }] };
+  expect(filtrarPersonas([doc, otro], { tipo: "Destajo" }).map((d) => d.cedula)).toEqual(["12345678"]);
+  expect(filtrarPersonas([doc, otro], { tipo: "Fiscal" }).map((d) => d.cedula)).toEqual(["555"]);
+  expect(filtrarPersonas([doc, otro], { tipo: TIPO_SIN_DEFINIR }).map((d) => d.cedula)).toEqual(["555"]);
+  const a = agregarPeriodo(confirmada(), { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2024-02-02", retiro: "2024-06-15", nota: "n" }, "X", "2026-12-07T00:00:00Z").doc;
+  const t2024 = lineaDeTiempo(a).find((x) => x.anio === 2024);
+  expect(t2024.periodos).toBe(2);
+  const h = filasHistorial([a]);
+  expect(h.map((x) => x.origen).sort()).toEqual(["Agregado a mano", "Base", "Base"]);
+  expect(h[0]).toMatchObject({ tipoNomina: "Destajo", aprobado: "" });
+  const apr = aprobarPersona(a, "Xiomara", "2026-12-07T10:00:00Z").doc;
+  expect(filasHistorial([apr])[0]).toMatchObject({ aprobado: "Aprobado", aprobadoPor: "Xiomara" });
+  const pt = filasPorTipo([a]);
+  expect(pt.map((x) => x.tipo)).toEqual(["Fiscal", "Destajo", "Destajo"]);
+  expect(filasPorTipo([{ ...a, periodos: [{ ...a.periodos[0], formaPago: "", tipoNominaOk: "" }] }])[0].tipo).toBe("Sin definir");
+});
