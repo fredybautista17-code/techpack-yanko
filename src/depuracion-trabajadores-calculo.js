@@ -4,7 +4,7 @@
 // Colección `nomina_depuracion_personas/{cédula}`: una persona por documento.
 //   { cedula, nombre, anioMin, anioMax,
 //     periodos: [{ clave, empresa, codigoOriginal, primerAnio, ultimoAnio, ingreso, retiro, estadoBase, formaPago, area, cargo, fuentes, observaciones,
-//                  tipoNominaOk (corrección de quien depura), origen ("Manual" | "Separado"; vacío = viene de la base), creado (true si se agregó a mano),
+//                  tipoNominaOk / cargoOk / areaOk (correcciones de quien depura; mandan sobre la base), origen ("Manual" | "Separado"; vacío = viene de la base), creado (true si se agregó a mano),
 //                  revision: { estado, ingresoOk, retiroOk, evidencia, nota, por, cuando } }],
 //     revisar:  [{ id, anio, empresa, texto, fuente, estado, nota }],
 //     aprobacion: { por, cuando } | null   (trabajador aprobado = depuración terminada y bloqueada), historialAprobacion: [{ accion, por, cuando, nota }] }
@@ -254,6 +254,8 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   const nuevo = reemplazarPeriodo(doc, clave, (x) => ({
     ...x,
     ...(datos.tipoNomina !== undefined ? { tipoNominaOk: tipoNomina } : {}),
+    ...(datos.cargo !== undefined ? { cargoOk: txt(datos.cargo) } : {}),
+    ...(datos.area !== undefined ? { areaOk: txt(datos.area) } : {}),
     revision: { estado, ingresoOk: estado === "No se pudo confirmar" ? (ingresoOk || "") : (ingresoOk || x.ingreso || ""), retiroOk, evidencia, nota, por: usuario || "", cuando: cuando || "" },
   }));
   return { ok: true, error: "", doc: nuevo };
@@ -292,6 +294,9 @@ export function tipoVigente(p) {
   if (ok && TIPOS_NOMINA.includes(ok)) return ok;
   return tipoNominaDesdeTexto(p && p.formaPago);
 }
+// Cargo y área vigentes: la corrección de quien depura (si existe) o lo que dice la base.
+export const cargoVigente = (p) => (p && p.cargoOk !== undefined && p.cargoOk !== null ? txt(p.cargoOk) : txt(p && p.cargo));
+export const areaVigente = (p) => (p && p.areaOk !== undefined && p.areaOk !== null ? txt(p.areaOk) : txt(p && p.area));
 export function origenPeriodo(p) {
   if (p && p.origen === "Manual") return "Agregado a mano";
   if (p && p.origen === "Separado") return "Separado a mano";
@@ -376,7 +381,7 @@ export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   const segundo = {
     clave: claveNueva(doc, p.empresa, primerAnio2), empresa: p.empresa, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,
     ultimoAnio: Math.max(primerAnio2, v.retiro ? anioDe(v.retiro) : p.ultimoAnio), ingreso: ing2, retiro: v.retiro || "", estadoBase: "", formaPago: p.formaPago || "",
-    area: p.area || "", cargo: p.cargo || "", fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo,
+    area: txt(datos.areaSegundo) || areaVigente(p), cargo: txt(datos.cargoSegundo) || cargoVigente(p), fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo,
     revision: { estado: "Corregido", ingresoOk: ing2, retiroOk: v.retiro || "", evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
   const periodos = (doc.periodos || []).map((x) => (x.clave === clave ? primero : x)).concat([segundo]);
@@ -482,7 +487,7 @@ export function filasHistorial(docs) {
     const v = fechasVigentes(p), r = p.revision || {};
     const ap = d.aprobacion || null;
     salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), primerAnio: p.primerAnio, ultimoAnio: p.ultimoAnio, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "",
-      tipoNomina: tipoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
+      tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
   }));
   return salida;
 }
@@ -492,7 +497,7 @@ export function filasPorTipo(docs) {
   const salida = [];
   (docs || []).forEach((d) => (d.periodos || []).forEach((p) => {
     const v = fechasVigentes(p), r = p.revision || {};
-    salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
+    salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(p.empresa), area: areaVigente(p), cargo: cargoVigente(p), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
   }));
   return salida.sort((a, b) => orden(a.tipo) - orden(b.tipo) || String(a.nombre).localeCompare(String(b.nombre)) || String(a.ingreso).localeCompare(String(b.ingreso)));
 }

@@ -372,3 +372,44 @@ test("lista: filtro por tipo («alguna vez»), línea de tiempo con número de p
   expect(pt.map((x) => x.tipo)).toEqual(["Fiscal", "Destajo", "Destajo"]);
   expect(filasPorTipo([{ ...a, periodos: [{ ...a.periodos[0], formaPago: "", tipoNominaOk: "" }] }])[0].tipo).toBe("Sin definir");
 });
+
+// ---- Cargo y área por período (2026-12-07) ----
+import { cargoVigente, areaVigente } from "./depuracion-trabajadores-calculo";
+
+test("cargo y área: la corrección manda, se guarda con la revisión y la recarga no la pisa", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const p0 = doc0.periodos[0];
+  expect(cargoVigente({ cargo: "CORTADOR" })).toBe("CORTADOR");
+  expect(cargoVigente({ cargo: "CORTADOR", cargoOk: "Líder" })).toBe("Líder");
+  expect(cargoVigente({ cargo: "CORTADOR", cargoOk: "" })).toBe(""); // dejarlo vacío a propósito también vale
+  expect(areaVigente({})).toBe("");
+  expect(cargoVigente(p0)).toBe(p0.cargo || "");
+  const r = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", cargo: "Operaria de confección", area: "Costura" }, "Xiomara", "2026-12-07T10:00:00Z");
+  expect(r.ok).toBe(true);
+  expect(cargoVigente(r.doc.periodos[0])).toBe("Operaria de confección");
+  expect(areaVigente(r.doc.periodos[0])).toBe("Costura");
+  expect(fusionarPersona(r.doc, base()).doc.periodos[0]).toMatchObject({ cargoOk: "Operaria de confección", areaOk: "Costura" });
+  // sin datos.cargo no se toca
+  const r2 = aplicarRevision(r.doc, "INDUTEX|2022", { estado: "Confirmado" }, "X", "t");
+  expect(cargoVigente(r2.doc.periodos[0])).toBe("Operaria de confección");
+});
+
+test("separar: el 2.º período puede llevar otro cargo; si no, hereda el vigente", () => {
+  const doc = aplicarRevision(fusionarPersona(null, base()).doc, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", cargo: "Operaria", area: "Costura" }, "X", "t").doc;
+  const d = { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" };
+  const hereda = separarPeriodo(doc, "INDUTEX|2022", d, "X", "t");
+  expect(cargoVigente(hereda.doc.periodos.find((p) => p.clave === hereda.clave))).toBe("Operaria");
+  const otro = separarPeriodo(doc, "INDUTEX|2022", { ...d, cargoSegundo: "Patinadora", areaSegundo: "Acabados" }, "X", "t");
+  const seg = otro.doc.periodos.find((p) => p.clave === otro.clave);
+  expect(cargoVigente(seg)).toBe("Patinadora");
+  expect(areaVigente(seg)).toBe("Acabados");
+  expect(cargoVigente(otro.doc.periodos.find((p) => p.clave === "INDUTEX|2022"))).toBe("Operaria");
+});
+
+test("agregar período con cargo y filas del Excel con cargo y área vigentes", () => {
+  const a = agregarPeriodo(confirmada(), { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2024-02-02", retiro: "2024-06-15", cargo: "Líder", area: "Calidad", nota: "n" }, "X", "2026-12-07T00:00:00Z");
+  const nuevo = a.doc.periodos.find((p) => p.clave === a.clave);
+  expect(cargoVigente(nuevo)).toBe("Líder");
+  expect(filasHistorial([a.doc]).find((x) => x.origen === "Agregado a mano")).toMatchObject({ cargo: "Líder", area: "Calidad" });
+  expect(filasPorTipo([a.doc])[0]).toMatchObject({ tipo: "Fiscal", cargo: "Líder", area: "Calidad" });
+});

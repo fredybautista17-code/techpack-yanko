@@ -13,7 +13,7 @@ import {
   nombreEmpresa, normEmpresa, idPersona, aISO, fmtFecha, periodosDesdeFilas, revisarDesdeFilas, armarPersonas, planCarga, personasNuevasDesdeAtlas, indexarAtlas,
   fechasVigentes, aplicarRevision, confirmarPersona, resolverAviso, estadoPersona, ROTULO_ESTADO, filtrarPersonas, aniosDisponibles, lineaDeTiempo, traslados,
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
-  TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
+  TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
 } from "./depuracion-trabajadores-calculo";
 
@@ -83,6 +83,8 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const [quitando, setQuitando] = useState("");
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
   const [tipo, setTipo] = useState(tipoVigente(p));
+  const [area, setArea] = useState(areaVigente(p));
+  const [cargo, setCargo] = useState(cargoVigente(p));
   const v = fechasVigentes(p);
   const r = p.revision || {};
   const [ingreso, setIngreso] = useState(v.ingreso);
@@ -92,7 +94,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const est = r.estado || "Pendiente";
   const hayAtlas = !!atlas && normEmpresa(atlas.empleador) === p.empresa;
   const deAtlas = String(p.fuentes || "").startsWith("ATLAS") || !!p.origen; // período creado desde ATLAS, agregado o separado a mano: no hay dato de Contabilidad
-  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, tipoNomina: tipo });
+  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, tipoNomina: tipo, area, cargo });
   const deshabilitado = ocupado || bloqueado;
   const origen = origenPeriodo(p);
   const ce = colorEmpresa(p.empresa);
@@ -133,11 +135,23 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
                 </select>
               </td>
             </tr>
+            <tr>
+              <td style={td}>Área</td>
+              <td style={td}>{deAtlas ? "—" : (p.area || "—")}</td>
+              <td style={td}>{hayAtlas ? (atlas.area || "—") : "—"}</td>
+              <td style={td}><input value={area} disabled={bloqueado} onChange={(e) => setArea(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Área correcta" /></td>
+            </tr>
+            <tr>
+              <td style={td}>Cargo</td>
+              <td style={td}>{deAtlas ? "—" : (p.cargo || "—")}</td>
+              <td style={td}>{hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—"}</td>
+              <td style={td}><input value={cargo} disabled={bloqueado} onChange={(e) => setCargo(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Cargo correcto" /></td>
+            </tr>
           </tbody>
         </table>
       </div>
       <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>
-        {[p.area && `Área: ${p.area}`, p.cargo && `Cargo: ${p.cargo}`, p.fuentes && `Fuente: ${p.fuentes}`].filter(Boolean).join(" · ")}
+        {[p.fuentes && `Fuente: ${p.fuentes}`].filter(Boolean).join(" · ")}
         {p.observaciones ? <div style={{ marginTop: 2 }}>Nota de la base: {p.observaciones}</div> : null}
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
@@ -225,10 +239,10 @@ function AgregarPeriodoModal({ d, onGuardar, onCerrar }) {
         <label style={etiqueta}>Tipo de nómina
           <select value={f.tipoNomina} onChange={set("tipoNomina")} style={campo}><option value="">Escoge…</option>{TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}</select>
         </label>
+        <label style={etiqueta}>Cargo (opcional)<input value={f.cargo} onChange={set("cargo")} style={campo} /></label>
+        <label style={etiqueta}>Área (opcional)<input value={f.area} onChange={set("area")} style={campo} /></label>
         <label style={etiqueta}>Fecha de ingreso<input type="date" value={f.ingreso} onChange={set("ingreso")} style={campo} /></label>
         <label style={etiqueta}>Fecha de retiro<input type="date" value={f.retiro} onChange={set("retiro")} style={campo} /><span style={{ fontWeight: 400, fontSize: 11 }}>Déjala vacía si sigue vinculado.</span></label>
-        <label style={etiqueta}>Área (opcional)<input value={f.area} onChange={set("area")} style={campo} /></label>
-        <label style={etiqueta}>Cargo (opcional)<input value={f.cargo} onChange={set("cargo")} style={campo} /></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Fuente o evidencia<input value={f.evidencia} onChange={set("evidencia")} placeholder="Contrato, liquidación, planilla…" style={campo} /></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Nota (obligatoria: di por qué agregas este período)<input value={f.nota} onChange={set("nota")} style={campo} /></label>
       </div>
@@ -244,7 +258,7 @@ function AgregarPeriodoModal({ d, onGuardar, onCerrar }) {
 
 function SepararModal({ d, p, onGuardar, onCerrar }) {
   const v = fechasVigentes(p);
-  const [f, setF] = useState({ retiroPrimero: "", ingresoSegundo: "", evidencia: "", nota: "" });
+  const [f, setF] = useState({ retiroPrimero: "", ingresoSegundo: "", cargoSegundo: cargoVigente(p), areaSegundo: areaVigente(p), evidencia: "", nota: "" });
   const [error, setError] = useState("");
   const [guardando, setGuardando] = useState(false);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -257,11 +271,13 @@ function SepararModal({ d, p, onGuardar, onCerrar }) {
   return (
     <Ventana titulo={`✂ Separar «${etiquetaPeriodo(p)}»`} onCerrar={onCerrar}>
       <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12 }}>
-        Ingreso actual {fmtFecha(v.ingreso)} · retiro {fmtFecha(v.retiro)}. Escribe cuándo salió la primera vez y cuándo volvió a entrar. El primer período conserva sus adjuntos; el segundo hereda el tipo de nómina, el área y el cargo (los puedes cambiar después).
+        Ingreso actual {fmtFecha(v.ingreso)} · retiro {fmtFecha(v.retiro)}. Escribe cuándo salió la primera vez y cuándo volvió a entrar. El primer período conserva sus adjuntos; el segundo hereda el tipo de nómina, y el cargo y el área que escribas abajo (por defecto, los del período actual).
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
         <label style={etiqueta}>Retiro del 1.er período<input type="date" value={f.retiroPrimero} onChange={set("retiroPrimero")} style={campo} /></label>
         <label style={etiqueta}>Ingreso del 2.º período<input type="date" value={f.ingresoSegundo} onChange={set("ingresoSegundo")} style={campo} /></label>
+        <label style={etiqueta}>Cargo del 2.º período<input value={f.cargoSegundo} onChange={set("cargoSegundo")} style={campo} /></label>
+        <label style={etiqueta}>Área del 2.º período<input value={f.areaSegundo} onChange={set("areaSegundo")} style={campo} /></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Fuente o evidencia (opcional)<input value={f.evidencia} onChange={set("evidencia")} style={campo} /></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Nota (obligatoria)<input value={f.nota} onChange={set("nota")} placeholder="Por qué se separa" style={campo} /></label>
       </div>
@@ -528,17 +544,17 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     const h = filasHistorial(docs).sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)) || a.primerAnio - b.primerAnio);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, hoja(
-      ["Cédula", "Nombre", "Empresa", "Tipo de nómina", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
-      h.map((x) => [x.cedula, x.nombre, x.empresa, x.tipoNomina || "Sin definir", x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
-      [14, 38, 18, 20, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
+      ["Cédula", "Nombre", "Empresa", "Tipo de nómina", "Cargo", "Área", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
+      h.map((x) => [x.cedula, x.nombre, x.empresa, x.tipoNomina || "Sin definir", x.cargo, x.area, x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
+      [14, 38, 18, 20, 26, 20, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
     XLSX.utils.book_append_sheet(wb, hoja(
       ["Año", "Empresa", "Cédula", "Nombre", "Ingreso", "Retiro", "Estado de revisión"],
       filasPorAnio(docs).map((x) => [x.anio, x.empresa, x.cedula, x.nombre, f(x.ingreso), f(x.retiro), x.estado]),
       [8, 18, 14, 38, 12, 12, 20]), "Por año");
     XLSX.utils.book_append_sheet(wb, hoja(
-      ["Tipo de nómina", "Cédula", "Nombre", "Empresa", "Ingreso", "Retiro", "Estado"],
-      filasPorTipo(docs).map((x) => [x.tipo, x.cedula, x.nombre, x.empresa, f(x.ingreso), f(x.retiro), x.estado]),
-      [22, 14, 38, 18, 12, 12, 20]), "Por tipo de nómina");
+      ["Tipo de nómina", "Cédula", "Nombre", "Empresa", "Cargo", "Área", "Ingreso", "Retiro", "Estado"],
+      filasPorTipo(docs).map((x) => [x.tipo, x.cedula, x.nombre, x.empresa, x.cargo, x.area, f(x.ingreso), f(x.retiro), x.estado]),
+      [22, 14, 38, 18, 26, 20, 12, 12, 20]), "Por tipo de nómina");
     XLSX.writeFile(wb, `Historial_laboral_${hoyBogotaISO()}.xlsx`);
   }
 
