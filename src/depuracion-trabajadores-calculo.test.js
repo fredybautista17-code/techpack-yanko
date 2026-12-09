@@ -892,3 +892,53 @@ test("problemas por año: la tarjeta de un año deja solo los avisos que tocan e
   const marcado = marcarFechaGrupo(docs.slice(0, 3), sv.id, "ok", "X", "t", HOY);
   expect(marcado.ok).toBe(true);
 });
+
+test("«No es correcto»: pide nota, deja el aviso por corregir, impide aprobar y se limpia solo al cambiar las fechas", () => {
+  const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
+  const ms = docs.slice(0, 3);
+  const dg = docCombinado(ms);
+  const sv = inconsistenciasPersona(dg, { hoy: HOY }).find((i) => i.regla === "sigue_vinculado");
+  expect(sv.marcable).toBe(true);
+  // sin nota no se puede
+  expect(marcarFechaGrupo(ms, sv.id, "", "Xiomara", "t", HOY, "incorrecto")).toMatchObject({ ok: false });
+  const r = marcarFechaGrupo(ms, sv.id, "Al primero le falta el retiro", "Xiomara", "2026-12-09T10:00:00Z", HOY, "incorrecto");
+  expect(r.ok).toBe(true);
+  expect(r.escribir.map((e) => e.id)).toEqual(["a"]);
+  const aplicado = aplicar(docs, r);
+  const dg2 = docCombinado(aplicado.slice(0, 3));
+  const it = inconsistenciasPersona(dg2, { hoy: HOY }).find((i) => i.id === sv.id);
+  expect(it).toMatchObject({ resuelto: false, porCorregir: true, nota: "Al primero le falta el retiro", por: "Xiomara" });
+  // el resumen lo cuenta aparte, sigue impidiendo aprobar y la etiqueta del período sale en rojo
+  const res = resumenFechas(dg2, { hoy: HOY });
+  expect(res.porCorregir).toBe(1);
+  expect(res.estado).not.toBe("ok");
+  const per = etiquetasPorPeriodo(inconsistenciasPersona(dg2, { hoy: HOY }));
+  const etq = Object.values(per).flat().filter((e) => /^Por corregir:/.test(e.texto));
+  expect(etq.length).toBeGreaterThan(0);
+  expect(etq.every((e) => e.gravedad === "error")).toBe(true);
+  const mot = motivosSinAprobar(aplicado[2], { hoy: HOY, items: avisosDeMiembro(inconsistenciasPersona(dg2, { hoy: HOY }), "c") }).join(" ");
+  expect(mot).toMatch(/por corregir/);
+  expect(mot).not.toMatch(/por revisar: márcalo/);
+  // el círculo del año sale rojo
+  expect(pendientesPorAnio(inconsistenciasPersona(dg2, { hoy: HOY }), [], dg2)[2024].error).toBe(true);
+  // «Quitar marca» lo devuelve a pendiente; «Es correcto» lo resuelve y no cuenta como por corregir
+  const q = quitarMarcaGrupo(aplicado.slice(0, 3), sv.id);
+  const dq = docCombinado(aplicar(aplicado, q).slice(0, 3));
+  expect(inconsistenciasPersona(dq, { hoy: HOY }).find((i) => i.id === sv.id)).toMatchObject({ porCorregir: false, resuelto: false });
+  const ok = marcarFechaGrupo(ms, sv.id, "", "X", "t", HOY);
+  expect(inconsistenciasPersona(docCombinado(aplicar(docs, ok).slice(0, 3)), { hoy: HOY }).find((i) => i.id === sv.id)).toMatchObject({ porCorregir: false, resuelto: true });
+  // al corregir la fecha (el retiro del primero) el id cambia y la marca ya no aplica
+  const corregido = aplicado.map((d) => (d.id === "a" ? { ...d, periodos: d.periodos.map((p) => ({ ...p, retiro: "2023-12-31", revision: { estado: "Corregido", ingresoOk: p.ingreso, retiroOk: "2023-12-31", evidencia: "", nota: "x", por: "X", cuando: "t" } })) } : d));
+  const nuevos = inconsistenciasPersona(docCombinado(corregido.slice(0, 3)), { hoy: HOY });
+  expect(nuevos.some((i) => i.porCorregir)).toBe(false);
+});
+
+test("«No es correcto» en un solo trabajador y no vale para errores ni informativos", () => {
+  const d = armarPersonas(periodosDesdeFilas([filaP({ Ingreso: "2022-05-23", Retiro: "" }), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "2024-01-09" })]), [])["12345678"];
+  const sv = inconsistenciasPersona(d, { hoy: HOY }).find((i) => i.regla === "sigue_vinculado");
+  const r = marcarFechaCorrecta(d, sv.id, "mal", "X", "t", HOY, "incorrecto");
+  expect(r.ok).toBe(true);
+  expect(r.doc.inconsistenciasOk[0]).toMatchObject({ tipo: "incorrecto", nota: "mal" });
+  expect(resumenFechas(r.doc, { hoy: HOY })).toMatchObject({ porCorregir: 1, porRevisar: 0 });
+  expect(marcarFechaCorrecta(d, "no-existe", "mal", "X", "t", HOY, "incorrecto").ok).toBe(false);
+});

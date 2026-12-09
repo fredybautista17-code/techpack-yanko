@@ -541,7 +541,8 @@ const hoyLocalISO = () => { const d = new Date(); return `${d.getFullYear()}-${p
 const diasEntre = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86400000);
 const ORDEN_GRAVEDAD = { error: 0, revisar: 1, info: 2 };
 
-// Devuelve la lista de avisos: { id, regla, gravedad, titulo, corto, detalle, claves, etiquetas{clave: texto corto}, marcable, resuelto, nota, por, cuando }.
+// Devuelve la lista de avisos: { id, regla, gravedad, titulo, corto, detalle, claves, etiquetas{clave: texto corto}, marcable, resuelto, porCorregir, nota, por, cuando }.
+// «No es correcto» (2026-12-09): la marca lleva tipo «incorrecto»; el aviso sigue pendiente (porCorregir) y se limpia solo cuando cambian las fechas (el id cambia).
 // opts: { atlas (ficha de ATLAS de la persona, para el aviso informativo), hoy («aaaa-mm-dd») }.
 export function inconsistenciasPersona(doc, { atlas = null, hoy = hoyLocalISO() } = {}) {
   const ps = (doc && doc.periodos) || [];
@@ -555,7 +556,7 @@ export function inconsistenciasPersona(doc, { atlas = null, hoy = hoyLocalISO() 
     const id = `${regla}-${hash(`${firma}|${extra}`)}`;
     const m = marcas.get(id);
     const marcable = gravedad === "revisar";
-    items.push({ id, regla, gravedad, titulo, corto, detalle, claves: partes.map(({ p }) => p.clave), etiquetas: etiquetas || {}, marcable, resuelto: !!(m && marcable), nota: m && marcable ? m.nota || "" : "", por: m && marcable ? m.por || "" : "", cuando: m && marcable ? m.cuando || "" : "" });
+    items.push({ id, regla, gravedad, titulo, corto, detalle, claves: partes.map(({ p }) => p.clave), etiquetas: etiquetas || {}, marcable, resuelto: !!(m && marcable && m.tipo !== "incorrecto"), porCorregir: !!(m && marcable && m.tipo === "incorrecto"), nota: m && marcable ? m.nota || "" : "", por: m && marcable ? m.por || "" : "", cuando: m && marcable ? m.cuando || "" : "" });
   };
 
   // 1 y 2: un período solo
@@ -658,27 +659,31 @@ export function resumenFechas(doc, opts) {
   const items = inconsistenciasPersona(doc, opts);
   const pend = items.filter((i) => !i.resuelto);
   const errores = pend.filter((i) => i.gravedad === "error").length;
-  const porRevisar = pend.filter((i) => i.gravedad === "revisar").length;
-  return { items, errores, porRevisar, revisadas: items.filter((i) => i.resuelto).length, informativos: items.filter((i) => i.gravedad === "info").length, estado: errores ? "error" : porRevisar ? "revisar" : "ok" };
+  const porCorregir = pend.filter((i) => i.porCorregir).length;
+  const porRevisar = pend.filter((i) => i.gravedad === "revisar" && !i.porCorregir).length;
+  return { items, errores, porRevisar, porCorregir, revisadas: items.filter((i) => i.resuelto).length, informativos: items.filter((i) => i.gravedad === "info").length, estado: errores ? "error" : porRevisar || porCorregir ? "revisar" : "ok" };
 }
 
 // Etiquetas cortas por período (solo avisos sin resolver de error o por revisar): { [clavePeriodo]: [{ texto, gravedad }] }.
 export function etiquetasPorPeriodo(items) {
   const m = {};
   (items || []).filter((i) => !i.resuelto && i.gravedad !== "info").forEach((i) => {
-    Object.keys(i.etiquetas || {}).forEach((k) => { (m[k] = m[k] || []).push({ texto: i.etiquetas[k], gravedad: i.gravedad }); });
+    Object.keys(i.etiquetas || {}).forEach((k) => { (m[k] = m[k] || []).push({ texto: i.porCorregir ? `Por corregir: ${i.etiquetas[k]}` : i.etiquetas[k], gravedad: i.porCorregir ? "error" : i.gravedad }); });
   });
   return m;
 }
 
 // «Es correcto»: solo para avisos «por revisar». Guarda quién y cuándo, con una nota opcional. No cambia ninguna fecha.
-export function marcarFechaCorrecta(doc, id, nota, usuario, cuando, hoy) {
+// tipo = "incorrecto": «No es correcto» (la nota es obligatoria): el aviso queda «por corregir» y sigue impidiendo aprobar.
+export function marcarFechaCorrecta(doc, id, nota, usuario, cuando, hoy, tipo = "correcto") {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
   const it = inconsistenciasPersona(doc, hoy ? { hoy } : {}).find((x) => x.id === id);
   if (!it) return { ok: false, error: "Ese aviso ya no aplica: las fechas cambiaron." };
   if (!it.marcable) return { ok: false, error: it.gravedad === "error" ? "Un error de fechas se corrige en el período; no se puede marcar como correcto." : "Este aviso es solo informativo." };
+  const incorrecto = tipo === "incorrecto";
+  if (incorrecto && !txt(nota)) return { ok: false, error: "Escribe qué está mal para dejarlo «por corregir»." };
   const resto = ((doc && doc.inconsistenciasOk) || []).filter((m) => m.id !== id);
-  return { ok: true, error: "", doc: { ...doc, inconsistenciasOk: [...resto, { id, regla: it.regla, nota: txt(nota), por: usuario || "", cuando: cuando || "" }] } };
+  return { ok: true, error: "", doc: { ...doc, inconsistenciasOk: [...resto, { id, regla: it.regla, nota: txt(nota), por: usuario || "", cuando: cuando || "", ...(incorrecto ? { tipo: "incorrecto" } : {}) }] } };
 }
 export function quitarMarcaFecha(doc, id) {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
@@ -702,8 +707,10 @@ export function motivosSinAprobar(doc, opts) {
   if (ps.length) {
     const items = opts && opts.items ? opts.items : inconsistenciasPersona(doc, opts);
     const errs = items.filter((i) => !i.resuelto && i.gravedad === "error");
-    const porRevisar = items.filter((i) => !i.resuelto && i.gravedad === "revisar").length;
+    const porCorregir = items.filter((i) => !i.resuelto && i.porCorregir).length;
+    const porRevisar = items.filter((i) => !i.resuelto && i.gravedad === "revisar" && !i.porCorregir).length;
     if (errs.length) ms.push(errs.length === 1 ? `Hay 1 error de fechas: «${errs[0].corto}».` : `Hay ${errs.length} errores de fechas: ${errs.map((i) => `«${i.corto}»`).join(", ")}.`);
+    if (porCorregir) ms.push(porCorregir === 1 ? "Queda 1 aviso de fechas por corregir (lo marcaste «No es correcto»): corrige las fechas." : `Quedan ${porCorregir} avisos de fechas por corregir (los marcaste «No es correcto»): corrige las fechas.`);
     if (porRevisar) ms.push(porRevisar === 1 ? "Queda 1 aviso de fechas por revisar: márcalo «Es correcto» (con nota) o corrige las fechas." : `Quedan ${porRevisar} avisos de fechas por revisar: márcalos «Es correcto» (con nota) o corrige las fechas.`);
   }
   return ms;
@@ -816,8 +823,8 @@ export function docCombinado(miembros) {
 // De los avisos de fechas del grupo, los que tocan algún período de esa cédula (para decidir si se puede aprobar esa cédula).
 export const avisosDeMiembro = (items, docId) => (items || []).filter((i) => (i.claves || []).some((c) => String(c).startsWith(`${docId}::`)));
 // «Es correcto» en un grupo: la marca se guarda en la cédula principal; quitarla la borra de donde esté.
-export function marcarFechaGrupo(miembros, id, nota, usuario, cuando, hoy) {
-  const r = marcarFechaCorrecta(docCombinado(miembros), id, nota, usuario, cuando, hoy);
+export function marcarFechaGrupo(miembros, id, nota, usuario, cuando, hoy, tipo = "correcto") {
+  const r = marcarFechaCorrecta(docCombinado(miembros), id, nota, usuario, cuando, hoy, tipo);
   if (!r.ok) return r;
   const marca = r.doc.inconsistenciasOk.find((m) => m.id === id);
   const pr = principalDe(miembros);
@@ -869,7 +876,7 @@ export function pendientesPorAnio(items, avisos, doc) {
     const f = fechasDelAnio(items, doc, anio).filter((i) => !i.resuelto && i.gravedad !== "info");
     const r = revisarDelAnio(avisos, anio).filter((x) => x.estado !== "Resuelto");
     const n = f.length + r.length;
-    if (n) salida[anio] = { n, error: f.some((i) => i.gravedad === "error") };
+    if (n) salida[anio] = { n, error: f.some((i) => i.gravedad === "error" || i.porCorregir) };
   });
   return salida;
 }

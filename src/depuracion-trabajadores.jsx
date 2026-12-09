@@ -458,8 +458,9 @@ function SepararModal({ d, p, onGuardar, onCerrar }) {
 // Un aviso de fechas. Error: se corrige en el período. Por revisar: se corrige o se marca «Es correcto» (con nota opcional). Informativo: solo se ve.
 function AvisoFecha({ it, ocupado, bloqueado, onIr, onMarcar, onQuitar }) {
   const [nota, setNota] = useState("");
-  const col = it.resuelto || it.gravedad === "info" ? { bg: C.gris, fg: C.slate } : it.gravedad === "error" ? { bg: C.redBg, fg: C.red } : { bg: C.amberBg, fg: C.amber };
-  const rotulo = it.resuelto ? "Revisado" : it.gravedad === "error" ? "Error" : it.gravedad === "revisar" ? "Revisar" : "Informativo";
+  const [falta, setFalta] = useState("");
+  const col = it.resuelto || it.gravedad === "info" ? { bg: C.gris, fg: C.slate } : it.gravedad === "error" || it.porCorregir ? { bg: C.redBg, fg: C.red } : { bg: C.amberBg, fg: C.amber };
+  const rotulo = it.resuelto ? "Revisado" : it.porCorregir ? "Por corregir" : it.gravedad === "error" ? "Error" : it.gravedad === "revisar" ? "Revisar" : "Informativo";
   return (
     <div style={{ background: col.bg, color: col.fg, borderRadius: 10, padding: "10px 13px", marginTop: 8, fontSize: 13, display: "flex", gap: 10, justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap" }}>
       <div style={{ flex: "1 1 300px", minWidth: 0 }}>
@@ -471,10 +472,19 @@ function AvisoFecha({ it, ocupado, bloqueado, onIr, onMarcar, onQuitar }) {
             ✓ Marcado como correcto por {it.por || "—"}{it.cuando ? ` · ${fmtFecha(String(it.cuando).slice(0, 10))}` : ""}{it.nota ? ` · «${it.nota}»` : ""}{" "}
             <button type="button" disabled={ocupado || bloqueado} onClick={() => onQuitar(it.id)} style={{ border: "none", background: "transparent", color: col.fg, textDecoration: "underline", cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>Quitar marca</button>
           </div>
+        ) : it.porCorregir ? (
+          <div style={{ marginTop: 5, fontSize: 12 }}>
+            ✗ Marcado «No es correcto» por {it.por || "—"}{it.cuando ? ` · ${fmtFecha(String(it.cuando).slice(0, 10))}` : ""}{it.nota ? ` · «${it.nota}»` : ""}. Corrige la fecha en el período; si ya no aplica, el aviso desaparece solo.{" "}
+            <button type="button" disabled={ocupado || bloqueado} onClick={() => onQuitar(it.id)} style={{ border: "none", background: "transparent", color: col.fg, textDecoration: "underline", cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>Quitar marca</button>
+          </div>
         ) : it.marcable ? (
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
-            <input value={nota} onChange={(e) => setNota(e.target.value)} disabled={ocupado || bloqueado} placeholder="Nota: por qué es correcto (opcional)" aria-label="Nota del aviso" style={{ ...campo, flex: "1 1 220px", width: "auto" }} />
-            <button type="button" disabled={ocupado || bloqueado} onClick={() => onMarcar(it.id, nota)} style={boton("claro")}>Es correcto</button>
+          <div style={{ marginTop: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <input value={nota} onChange={(e) => { setNota(e.target.value); setFalta(""); }} disabled={ocupado || bloqueado} placeholder="Nota: por qué es correcto (opcional) o qué está mal (obligatoria)" aria-label="Nota del aviso" style={{ ...campo, flex: "1 1 220px", width: "auto" }} />
+              <button type="button" disabled={ocupado || bloqueado} onClick={() => onMarcar(it.id, nota)} style={boton("claro")}>Es correcto</button>
+              <button type="button" disabled={ocupado || bloqueado} onClick={() => { if (!nota.trim()) { setFalta("Escribe en la nota qué está mal para dejarlo «por corregir»."); return; } onMarcar(it.id, nota, "incorrecto"); }} style={{ ...boton("claro"), color: C.red, borderColor: C.red }}>No es correcto</button>
+            </div>
+            {falta ? <div role="alert" style={{ marginTop: 5, fontSize: 12, fontWeight: 700, color: C.red }}>{falta}</div> : null}
           </div>
         ) : it.gravedad === "error" ? <div style={{ marginTop: 4, fontSize: 12 }}>Se corrige en el período (escribe la fecha correcta y guarda).</div> : null}
       </div>
@@ -898,8 +908,8 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     const r = await guardarYDevolver(aprobarPersona(dd, quien, ahora(), opts), docId);
     if (!r.ok) setError(r.error);
   }
-  function marcarFechaFn(id, nota) {
-    const r = esGrupoSel ? marcarFechaGrupo(miembrosSel, id, nota, quien, ahora(), hoyBogotaISO()) : marcarFechaCorrecta(sel, id, nota, quien, ahora(), hoyBogotaISO());
+  function marcarFechaFn(id, nota, tipo = "correcto") {
+    const r = esGrupoSel ? marcarFechaGrupo(miembrosSel, id, nota, quien, ahora(), hoyBogotaISO(), tipo) : marcarFechaCorrecta(sel, id, nota, quien, ahora(), hoyBogotaISO(), tipo);
     if (!r.ok) { setError(r.error); return; }
     setError("");
     if (esGrupoSel) guardarLote(r.escribir); else guardar(sel.id, r.doc);
@@ -1075,8 +1085,9 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                           {tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}
                           {f.esGrupo && f.aprobadas < f.total ? <span title="Cédulas aprobadas de esta persona" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{f.aprobadas} de {f.total} aprobadas</span> : null}
                           {fch && fch.errores ? <span title="Hay fechas imposibles: se corrigen en el período" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>⚠ {fch.errores} {fch.errores === 1 ? "error" : "errores"} de fechas</span> : null}
+                          {fch && fch.porCorregir ? <span title="Marcadas «No es correcto»: hay que corregir las fechas" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>{fch.porCorregir} por corregir</span> : null}
                           {fch && fch.porRevisar ? <span title="Fechas que no concuerdan: se corrigen o se marcan «Es correcto»" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{fch.porRevisar} {fch.porRevisar === 1 ? "fecha por revisar" : "fechas por revisar"}</span> : null}
-                          {fch && !fch.errores && !fch.porRevisar ? <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: C.gris, color: C.slate, whiteSpace: "nowrap" }}>✓ Fechas en orden</span> : null}
+                          {fch && !fch.errores && !fch.porRevisar && !fch.porCorregir ? <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: C.gris, color: C.slate, whiteSpace: "nowrap" }}>✓ Fechas en orden</span> : null}
                           {nCorr ? <span title="Períodos con la empresa o los años corregidos (la base original se conserva)" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>✎ {nCorr} {nCorr === 1 ? "corregido" : "corregidos"}</span> : null}
                         </div>
                       </div>
