@@ -577,10 +577,11 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const avisos = cedulas.flatMap((m) => (m.revisar || []).filter((r) => r.estado !== "Resuelto").map((r) => ({ ...r, _doc: m.id, _cedula: m.cedula })));
   const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
   const bloqueado = estaBloqueada(d); // en un grupo: todas las cédulas aprobadas
-  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año (de todas las cédulas)
+  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos Y los problemas de ese año (de todas las cédulas)
+  const [verGenerales, setVerGenerales] = useState(false); // avisos que no son de ningún año (duplicado, formato de cédula…) cuando hay un año elegido
   const bloquePeriodos = useRef(null);
   const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
-  useEffect(() => { setAnioSel(null); setCedulaAgregar(d.id); }, [d.id]);
+  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); }, [d.id]);
   const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
@@ -590,6 +591,18 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   }
   const hoy = hoyBogotaISO();
   const fechas = inconsistenciasPersona(d, { atlas, hoy });
+  // (2026-12-09, a pedido de Fredy) Con un año elegido, los problemas también se filtran a ese año: los avisos «Por revisar» con ese año y las fechas que tocan algún período de ese año.
+  // Los avisos sin año (posible duplicado, formato de cédula) son de la persona: se resumen en una línea. Aprobar sigue mirando TODOS los problemas (fechas, motivosDe).
+  const clavesAnio = verAnio ? new Set(delAnio.map((p) => p.clave)) : null;
+  const fechasVista = clavesAnio ? fechas.filter((i) => (i.claves || []).some((c) => clavesAnio.has(c))) : fechas;
+  const avisosVista = verAnio ? avisos.filter((r) => Number(r.anio) === Number(verAnio)) : avisos;
+  const avisosGenerales = verAnio ? avisos.filter((r) => !r.anio) : [];
+  const pendientesDeAnio = (y) => {
+    const claves = new Set(periodosDelAnio(d, y).map((p) => p.clave));
+    const nf = fechas.filter((i) => !i.resuelto && i.gravedad !== "info" && (i.claves || []).some((c) => claves.has(c))).length;
+    const na = avisos.filter((r) => Number(r.anio) === Number(y)).length;
+    return nf + na;
+  };
   const motivosDe = (m) => (estaBloqueada(m) ? [] : motivosSinAprobar(m, grupo ? { hoy, items: avisosDeMiembro(fechas, m.id) } : { hoy }));
   const etiquetasP = etiquetasPorPeriodo(fechas);
   const pendFechas = fechas.filter((i) => !i.resuelto && i.gravedad !== "info").length;
@@ -630,6 +643,7 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
               style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
               <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
+              {clic && pendientesDeAnio(x.anio) > 0 ? <div style={{ fontSize: 10.5, fontWeight: 800, marginTop: 3, color: C.amber }}>⚠ {pendientesDeAnio(x.anio)} por revisar</div> : null}
             </div>
           );
         })}
@@ -670,17 +684,35 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           </table>
         </div>
       ) : null}
-      {avisos.map((r) => (
+      {verAnio ? (
+        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, margin: "10px 0 2px" }}>
+          Problemas de {verAnio}: {avisosVista.length + fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length} por revisar
+          <span style={{ fontWeight: 600, color: C.slate }}> (de {avisos.length + pendFechas} en total)</span>
+        </div>
+      ) : null}
+      {avisosVista.map((r) => (
         <div key={`${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
           <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
         </div>
       ))}
-      {fechas.length ? (
+      {avisosGenerales.length ? (
+        <div style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", margin: "8px 0", display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span>{avisosGenerales.length} {avisosGenerales.length === 1 ? "aviso general" : "avisos generales"} de la persona (no son de un año en particular)</span>
+          <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => setVerGenerales((v) => !v)}>{verGenerales ? "Ocultar" : "Ver"}</button>
+        </div>
+      ) : null}
+      {verGenerales ? avisosGenerales.map((r) => (
+        <div key={`g|${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span><b>Por revisar{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
+          <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
+        </div>
+      )) : null}
+      {fechasVista.length ? (
         <div style={{ border: `1.5px solid ${pendFechas ? C.amber : C.border}`, borderRadius: 12, padding: "10px 12px", margin: "10px 0" }}>
-          <b style={{ fontSize: 14, color: pendFechas ? C.amber : C.slate }}>{pendFechas ? `⚠ Fechas que no concuerdan (${pendFechas})` : "Avisos de fechas (informativos o ya revisados)"}</b>
+          <b style={{ fontSize: 14, color: pendFechas ? C.amber : C.slate }}>{(() => { const n = fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length; return n ? `⚠ Fechas que no concuerdan${verAnio ? ` en ${verAnio}` : ""} (${n})` : `Avisos de fechas${verAnio ? ` de ${verAnio}` : ""} (informativos o ya revisados)`; })()}</b>
           <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>Se calculan solas con las fechas que valen{grupo ? ", juntando todas las cédulas" : ""}; no cambian ningún dato.</div>
-          {fechas.map((it) => <AvisoFecha key={it.id} it={it} ocupado={ocupado} bloqueado={bloqueado} onIr={irAlPeriodo} onMarcar={onMarcarFecha} onQuitar={onQuitarMarcaFecha} />)}
+          {fechasVista.map((it) => <AvisoFecha key={it.id} it={it} ocupado={ocupado} bloqueado={bloqueado} onIr={irAlPeriodo} onMarcar={onMarcarFecha} onQuitar={onQuitarMarcaFecha} />)}
         </div>
       ) : null}
       <div ref={bloquePeriodos} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
