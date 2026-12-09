@@ -6,6 +6,7 @@
 // (2026-12-07) La empresa y los años también se corrigen, SIN dañar la base: la corrección va en campos aparte (empresaOk, años derivados de las fechas), cada cambio queda en un registro
 // y «↩ Volver al dato de la base» deshace solo esa corrección. Las tarjetas de año de arriba se pueden pulsar para ver solo los períodos de ese año.
 // (2026-12-09) Avisos de fechas que no concuerdan (retiro antes del ingreso, períodos cruzados, hueco largo…): se calculan al leer, no cambian ningún dato; «Es correcto» queda registrado.
+// (2026-12-09) Una persona con varias cédulas (ej. cédula y PPT): el sistema sugiere «¿es la misma persona?» y Xiomara las agrupa. Solo se agrupa la VISTA: cada cédula conserva sus períodos, adjuntos y aprobación.
 // No muestra sueldos ni datos de contacto. Colección con prefijo nomina_ (las reglas de Firestore ya la bloquean al rol Cliente).
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch } from "firebase/firestore";
@@ -21,6 +22,7 @@ import {
   EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
+  estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
@@ -87,7 +89,7 @@ async function prepararArchivo(file) {
 // Un período. (2026-12-09, a pedido de Xiomara) El título muestra la empresa y las fechas que valen (no los años de los archivos de Contabilidad).
 // Pendiente: tabla para confirmar (dice Contabilidad / dice ATLAS / dato correcto). Confirmado o aprobado: ficha limpia con solo los datos confirmados;
 // «Ver de dónde salió cada dato» abre la comparación con Contabilidad y ATLAS.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [] }) {
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [], cedula = "" }) {
   const [quitando, setQuitando] = useState("");
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
   const [editando, setEditando] = useState(false);
@@ -163,6 +165,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
           {verFicha ? <TipoTag tipo={tipoVigente(p)} /> : null}
           {corrEmpresa ? <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: C.yankoBg, color: C.yanko }}>Empresa corregida</span> : null}
           {p.origen ? <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 20, background: C.indutexBg, color: C.indutex }}>{origen}</span> : null}
+          {cedula ? <span title="Cédula a la que pertenece este período" style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 9px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.canvas, color: C.ink }}>cédula {cedula}</span> : null}
           {etiquetas.map((e) => <span key={e.texto} title="Aviso de fechas: mira el cuadro «Fechas que no concuerdan» arriba" style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: e.gravedad === "error" ? C.redBg : C.amberBg, color: e.gravedad === "error" ? C.red : C.amber }}>⚠ {e.texto}</span>)}
           {!verFicha && !confirmado && !bloqueado ? (
             <button type="button" disabled={ocupado} onClick={() => { setEmpresaNueva(empresaVigente(p)); setCambiandoEmpresa((x) => !x); }} style={{ border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>¿No es esta empresa? Cambiar</button>
@@ -480,16 +483,104 @@ function AvisoFecha({ it, ocupado, bloqueado, onIr, onMarcar, onQuitar }) {
   );
 }
 
-function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha }) {
+// Aprobación de una cédula (con sus motivos pendientes). Aprobada = depuración terminada y bloqueada; solo un administrador reabre.
+function BloqueAprobacion({ d, motivos, ocupado, esAdmin, onAprobar, onReabrir, titulo = "Aprobación del trabajador" }) {
+  const bloqueado = estaBloqueada(d);
+  const [reabriendo, setReabriendo] = useState(false);
+  const [notaReabrir, setNotaReabrir] = useState("");
+  const [errReabrir, setErrReabrir] = useState("");
+  return (
+    <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
+      <b style={{ fontSize: 13.5, color: C.ink }}>{titulo}</b>
+      {!bloqueado ? (
+        <>
+          {motivos.length ? (
+            <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 12px", marginTop: 8, fontSize: 12.5 }}>
+              No se puede aprobar todavía:
+              {motivos.map((m) => <div key={m}>· {m}</div>)}
+            </div>
+          ) : <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", marginTop: 8, fontSize: 12.5 }}>Todos los períodos están confirmados y tienen tipo de nómina. Ya puedes aprobar al trabajador: queda completo y bloqueado.</div>}
+          <div style={{ marginTop: 10 }}><button type="button" disabled={ocupado || motivos.length > 0} style={{ ...boton("verde"), opacity: motivos.length ? 0.5 : 1 }} onClick={onAprobar}>✅ Aprobar trabajador</button></div>
+        </>
+      ) : esAdmin ? (
+        reabriendo ? (
+          <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input value={notaReabrir} onChange={(e) => setNotaReabrir(e.target.value)} placeholder="Nota obligatoria: por qué se reabre" style={{ ...campo, flex: "1 1 260px", width: "auto" }} />
+            <button type="button" disabled={ocupado} style={boton("oscuro")} onClick={async () => { const r = await onReabrir(notaReabrir); if (r && r.ok) { setReabriendo(false); setNotaReabrir(""); setErrReabrir(""); } else setErrReabrir((r && r.error) || "No se pudo reabrir."); }}>Reabrir</button>
+            <button type="button" style={boton("claro")} onClick={() => { setReabriendo(false); setErrReabrir(""); }}>Cancelar</button>
+            {errReabrir ? <div style={{ flexBasis: "100%", color: C.red, fontSize: 12.5, fontWeight: 700 }}>{errReabrir}</div> : null}
+          </div>
+        ) : <div style={{ marginTop: 8 }}><button type="button" style={boton("claro")} onClick={() => setReabriendo(true)}>↩ Reabrir (solo administrador)</button> <span style={{ fontSize: 12, color: C.slate }}>pide una nota; el trabajador vuelve a «Confirmado»</span></div>
+      ) : <div style={{ marginTop: 8, fontSize: 12.5, color: C.slate }}>Solo un administrador puede reabrirlo.</div>}
+    </div>
+  );
+}
+
+const cedulaChip = (texto, principal) => <span style={{ display: "inline-block", fontSize: 11.5, fontWeight: 700, borderRadius: 6, padding: "2px 8px", border: `1px solid ${principal ? C.ink : C.border}`, background: principal ? C.ink : C.canvas, color: principal ? C.white : C.ink, whiteSpace: "nowrap" }}>{texto}</span>;
+const resumenAnios = (d) => (d.anioMin ? (d.anioMin === d.anioMax ? `${d.anioMin}` : `${d.anioMin}–${d.anioMax}`) : "—");
+
+// «¿Es la misma persona?»: mismo nombre con otra cédula. Xiomara marca cuáles son la misma persona y cuál cédula es la principal.
+function SugerenciaAgrupar({ d, miembros, sugerencias, ocupado, onAgrupar, onDescartar }) {
+  const actuales = miembros && miembros.length > 1 ? miembros : [d];
+  const todas = [...actuales, ...sugerencias];
+  const masReciente = [...todas].sort((a, b) => (b.anioMax || 0) - (a.anioMax || 0))[0];
+  const [marcadas, setMarcadas] = useState(() => new Set(sugerencias.map((x) => x.id)));
+  const [principal, setPrincipal] = useState(miembros && miembros.length > 1 ? principalDe(miembros).id : masReciente.id);
+  const elegidas = [...actuales, ...sugerencias.filter((x) => marcadas.has(x.id))];
+  const alternar = (id) => setMarcadas((m) => { const n = new Set(m); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const principalValido = elegidas.some((x) => x.id === principal) ? principal : elegidas[0].id;
+  return (
+    <div style={{ border: `1.5px solid ${C.amber}`, background: C.amberBg, color: C.amber, borderRadius: 12, padding: "12px 14px", fontSize: 13.5, margin: "10px 0" }}>
+      <b style={{ fontSize: 14 }}>¿Es la misma persona?</b><br />
+      {sugerencias.length === 1 ? "Hay otro registro" : `Hay otros ${sugerencias.length} registros`} con este mismo nombre y otra cédula. Márcalos si es la misma persona:
+      {sugerencias.map((x) => {
+        const est = estadoPersona(x);
+        return (
+          <label key={x.id} style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", background: C.white, color: C.ink, border: `1px solid ${C.border}`, borderRadius: 9, padding: "8px 11px", marginTop: 8, fontSize: 13, cursor: "pointer" }}>
+            <span style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+              <input type="checkbox" checked={marcadas.has(x.id)} onChange={() => alternar(x.id)} aria-label={`Es la misma persona: cédula ${x.cedula}`} style={{ marginTop: 3 }} />
+              <span><b>{x.cedula}</b><br /><span style={{ color: C.slate, fontSize: 12 }}>{[...new Set((x.periodos || []).map((p) => nombreEmpresa(empresaVigente(p))))].join(" → ")} · {resumenAnios(x)} · {tiposDe(x).map((t) => t || "Sin definir").join(", ")}</span></span>
+            </span>
+            <Pill est={est} />
+          </label>
+        );
+      })}
+      <div style={{ marginTop: 12 }}>
+        <b style={{ fontSize: 13 }}>¿Cuál cédula va de principal?</b>
+        <div style={{ color: C.slate, fontSize: 12, margin: "2px 0 4px" }}>Es la que se ve primero en la lista y en la certificación (propuesta: la más reciente).</div>
+        {elegidas.map((x) => (
+          <label key={x.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "3px 0", color: C.ink, fontSize: 13, cursor: "pointer" }}>
+            <input type="radio" name={`ppal-${d.id}`} checked={principalValido === x.id} onChange={() => setPrincipal(x.id)} />
+            <b>{x.cedula}</b><span style={{ color: C.slate, fontSize: 12 }}>· {resumenAnios(x)}</span>
+          </label>
+        ))}
+      </div>
+      <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" disabled={ocupado || elegidas.length < 2} style={{ ...boton("oscuro"), opacity: elegidas.length < 2 ? 0.5 : 1 }} onClick={() => onAgrupar(elegidas.map((x) => x.id), principalValido)}>Sí, agrupar</button>
+        <button type="button" disabled={ocupado || !marcadas.size} style={{ ...boton("claro"), opacity: marcadas.size ? 1 : 0.5 }} onClick={() => onDescartar(sugerencias.filter((x) => marcadas.has(x.id)).map((x) => x.id))}>No, son personas distintas</button>
+      </div>
+      <div style={{ fontSize: 11.5, marginTop: 8 }}>Solo se agrupa la vista: cada cédula conserva sus períodos, adjuntos y aprobación. Se puede desagrupar cuando quieras.</div>
+    </div>
+  );
+}
+
+// d = una cédula, o (si `miembros` trae varias cédulas agrupadas) el documento combinado de todas. Cada acción de un período o de una cédula recibe el id del documento al que pertenece.
+function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha, onAgrupar, onDescartarSugerencia, onDesagrupar }) {
+  const grupo = !!miembros && miembros.length > 1;
+  const cedulas = grupo ? miembros : [d];
+  const memb = (docId) => (grupo ? miembros.find((m) => m.id === docId) : d) || d;
+  const atlasDe = (docId) => atlasPorId[idPersona(memb(docId).cedula)];
+  const atlas = atlasDe(d.id);
   const linea = lineaDeTiempo(d);
   const tras = traslados(d);
-  const est = estadoPersona(d);
-  const avisos = (d.revisar || []).filter((r) => r.estado !== "Resuelto");
+  const est = grupo ? estadoGrupo(miembros).estado : estadoPersona(d);
+  const avisos = cedulas.flatMap((m) => (m.revisar || []).filter((r) => r.estado !== "Resuelto").map((r) => ({ ...r, _doc: m.id, _cedula: m.cedula })));
   const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
-  const bloqueado = estaBloqueada(d);
-  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año
+  const bloqueado = estaBloqueada(d); // en un grupo: todas las cédulas aprobadas
+  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año (de todas las cédulas)
   const bloquePeriodos = useRef(null);
-  useEffect(() => { setAnioSel(null); }, [d.id]);
+  const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
+  useEffect(() => { setAnioSel(null); setCedulaAgregar(d.id); }, [d.id]);
   const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
@@ -498,33 +589,38 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
     if (typeof window !== "undefined" && window.innerWidth < 760 && bloquePeriodos.current && bloquePeriodos.current.scrollIntoView) bloquePeriodos.current.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   const hoy = hoyBogotaISO();
-  const motivos = bloqueado ? [] : motivosSinAprobar(d, { hoy });
   const fechas = inconsistenciasPersona(d, { atlas, hoy });
+  const motivosDe = (m) => (estaBloqueada(m) ? [] : motivosSinAprobar(m, grupo ? { hoy, items: avisosDeMiembro(fechas, m.id) } : { hoy }));
   const etiquetasP = etiquetasPorPeriodo(fechas);
   const pendFechas = fechas.filter((i) => !i.resuelto && i.gravedad !== "info").length;
   function irAlPeriodo(clave) {
     setAnioSel(null);
     setTimeout(() => { const el = typeof document !== "undefined" ? document.getElementById(`per-${d.id}-${clave}`) : null; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 60);
   }
-  const [modal, setModal] = useState(null); // { tipo: "agregar" } | { tipo: "separar", p }
-  const [reabriendo, setReabriendo] = useState(false);
-  const [notaReabrir, setNotaReabrir] = useState("");
-  const [errReabrir, setErrReabrir] = useState("");
-  const periodoModal = modal && modal.tipo === "separar" ? (d.periodos || []).find((x) => x.clave === modal.p.clave) : null;
+  const [modal, setModal] = useState(null); // { tipo: "agregar", docId } | { tipo: "separar", p, docId }
+  const periodoModal = modal && modal.tipo === "separar" ? (memb(modal.docId).periodos || []).find((x) => x.clave === modal.p.clave) : null;
+  const atlasLineas = cedulas.map((m) => ({ m, a: atlasDe(m.id) })).filter((x) => x.a);
   return (
     <div style={{ ...tarjeta, padding: "18px 20px", flex: "1 1 460px", minWidth: 0 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
         <div style={{ fontSize: 19, fontWeight: 800, color: C.ink }}>{d.nombre || "(sin nombre)"}</div>
         <Pill est={est} />
       </div>
-      <div style={{ color: C.slate, fontSize: 12.5, margin: "2px 0 12px" }}>
-        Cédula {d.cedula} · {empresas.length} {empresas.length === 1 ? "empresa" : "empresas"}
-        {tras.map((t) => ` · traslado de ${nombreEmpresa(t.de)} a ${nombreEmpresa(t.a)} en ${t.anio}`).join("")}
+      <div style={{ color: C.slate, fontSize: 12.5, margin: "2px 0 12px", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        {grupo ? (
+          <>
+            {miembros.map((m) => <React.Fragment key={m.id}>{cedulaChip(m.id === principalDe(miembros).id ? `${m.cedula} · principal` : m.cedula, m.id === principalDe(miembros).id)}</React.Fragment>)}
+            <button type="button" disabled={ocupado} onClick={onDesagrupar} title="Quita solo la marca de agrupación; no toca períodos ni aprobaciones" style={{ ...boton("claro"), height: 24, fontSize: 11.5, padding: "0 10px" }}>Desagrupar</button>
+          </>
+        ) : <span>Cédula {d.cedula}</span>}
+        <span>· {grupo ? `${miembros.length} cédulas · ` : ""}{empresas.length} {empresas.length === 1 ? "empresa" : "empresas"}
+          {tras.map((t) => ` · traslado de ${nombreEmpresa(t.de)} a ${nombreEmpresa(t.a)} en ${t.anio}`).join("")}</span>
       </div>
+      {sugerencias.length ? <SugerenciaAgrupar key={`${d.id}|${sugerencias.map((x) => x.id).join(",")}`} d={d} miembros={miembros} sugerencias={sugerencias} ocupado={ocupado} onAgrupar={onAgrupar} onDescartar={onDescartarSugerencia} /> : null}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {linea.map((x) => {
           const c = colorEmpresa(x.empresas[0]);
-          const esAtlas = x.anio === ANIO_ATLAS && !!atlas;
+          const esAtlas = x.anio === ANIO_ATLAS && atlasLineas.length > 0;
           const clic = x.periodos > 0;
           const elegida = verAnio === x.anio;
           return (
@@ -538,27 +634,28 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
           );
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · Pulsa un año para ver solo sus períodos</div>
-      {atlas && (
-        <div style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
-          En ATLAS: {nombreEmpresa(normEmpresa(atlas.empleador))} · ingreso {fmtFecha(aISO(atlas.fechaIngreso))} · retiro {fmtFecha(aISO(atlas.fechaRetiro))}{atlas.tipoNomina ? ` · ${atlas.tipoNomina}` : ""}
-          {atlas.continuaContrato && atlas.fechaInicioContinuidad ? ` · continuidad de contrato desde ${fmtFecha(aISO(atlas.fechaInicioContinuidad))}` : ""}
+      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · Pulsa un año para ver solo sus períodos{grupo ? ", de cualquiera de sus cédulas" : ""}</div>
+      {atlasLineas.map(({ m, a }) => (
+        <div key={m.id} style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
+          En ATLAS{grupo ? ` (cédula ${m.cedula})` : ""}: {nombreEmpresa(normEmpresa(a.empleador))} · ingreso {fmtFecha(aISO(a.fechaIngreso))} · retiro {fmtFecha(aISO(a.fechaRetiro))}{a.tipoNomina ? ` · ${a.tipoNomina}` : ""}
+          {a.continuaContrato && a.fechaInicioContinuidad ? ` · continuidad de contrato desde ${fmtFecha(aISO(a.fechaInicioContinuidad))}` : ""}
         </div>
-      )}
+      ))}
       {bloqueado ? (
         <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>
-          ✓ Aprobado por {(d.aprobacion && d.aprobacion.por) || "—"}{d.aprobacion && d.aprobacion.cuando ? ` · ${fmtFecha(String(d.aprobacion.cuando).slice(0, 10))}` : ""} · Bloqueado: no se pueden editar períodos ni agregar otros.
+          ✓ {grupo ? "Todas las cédulas están aprobadas" : `Aprobado por ${(d.aprobacion && d.aprobacion.por) || "—"}${d.aprobacion && d.aprobacion.cuando ? ` · ${fmtFecha(String(d.aprobacion.cuando).slice(0, 10))}` : ""}`} · Bloqueado: no se pueden editar períodos ni agregar otros.
         </div>
       ) : null}
       {bloqueado ? (
         <div style={{ overflowX: "auto", margin: "10px 0" }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead><tr><th style={th}>Empresa</th><th style={th}>Desde</th><th style={th}>Hasta</th><th style={th}>Tiempo</th><th style={th}>Tipo de nómina</th><th style={th}>Área</th><th style={th}>Cargo</th></tr></thead>
+            <thead><tr>{grupo ? <th style={th}>Cédula</th> : null}<th style={th}>Empresa</th><th style={th}>Desde</th><th style={th}>Hasta</th><th style={th}>Tiempo</th><th style={th}>Tipo de nómina</th><th style={th}>Área</th><th style={th}>Cargo</th></tr></thead>
             <tbody>
-              {resumenConfirmado(d, hoyBogotaISO()).map((x) => {
+              {resumenConfirmado(d, hoy).map((x) => {
                 const c = colorEmpresa(x.empresa);
                 return (
                   <tr key={x.clave}>
+                    {grupo ? <td style={td}>{x.cedula}</td> : null}
                     <td style={td}><span style={{ background: c.bg, color: c.fg, borderRadius: 8, padding: "2px 9px", fontWeight: 800, fontSize: 12.5, whiteSpace: "nowrap" }}>{nombreEmpresa(x.empresa)}</span></td>
                     <td style={td}>{x.desde ? fmtFecha(x.desde) : "—"}</td>
                     <td style={td}>{x.hasta ? fmtFecha(x.hasta) : "Sigue vinculado"}</td>
@@ -574,15 +671,15 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
         </div>
       ) : null}
       {avisos.map((r) => (
-        <div key={r.id} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}:</b> {r.texto}</span>
-          <button type="button" disabled={ocupado || bloqueado} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id)}>Ya lo revisé</button>
+        <div key={`${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
+          <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
         </div>
       ))}
       {fechas.length ? (
         <div style={{ border: `1.5px solid ${pendFechas ? C.amber : C.border}`, borderRadius: 12, padding: "10px 12px", margin: "10px 0" }}>
           <b style={{ fontSize: 14, color: pendFechas ? C.amber : C.slate }}>{pendFechas ? `⚠ Fechas que no concuerdan (${pendFechas})` : "Avisos de fechas (informativos o ya revisados)"}</b>
-          <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>Se calculan solas con las fechas que valen; no cambian ningún dato.</div>
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>Se calculan solas con las fechas que valen{grupo ? ", juntando todas las cédulas" : ""}; no cambian ningún dato.</div>
           {fechas.map((it) => <AvisoFecha key={it.id} it={it} ocupado={ocupado} bloqueado={bloqueado} onIr={irAlPeriodo} onMarcar={onMarcarFecha} onQuitar={onQuitarMarcaFecha} />)}
         </div>
       ) : null}
@@ -596,39 +693,36 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
             </span>
           ) : null}
         </div>
-        <button type="button" disabled={ocupado || bloqueado} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar" })}>➕ Agregar período</button>
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          {grupo ? (
+            <select value={cedulaAgregar} onChange={(e) => setCedulaAgregar(e.target.value)} aria-label="Cédula a la que se agrega el período" style={{ ...campo, width: "auto", height: 34 }}>
+              {miembros.map((m) => <option key={m.id} value={m.id}>Para la cédula {m.cedula}</option>)}
+            </select>
+          ) : null}
+          <button type="button" disabled={ocupado || estaBloqueada(memb(cedulaAgregar))} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar", docId: grupo ? cedulaAgregar : d.id })}>➕ Agregar período</button>
+        </div>
       </div>
-      {periodosVista.map((p) => <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bloqueado ? "b" : ""}`} id={`per-${d.id}-${p.clave}`}><EditorPeriodo etiquetas={etiquetasP[p.clave] || []} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} onCambiarEmpresa={onCambiarEmpresa} /></div>)}
+      {periodosVista.map((p) => {
+        const docId = grupo ? p._doc : d.id;
+        const orig = grupo ? { ...p, clave: p._clave } : p;
+        const m = memb(docId);
+        const bl = estaBloqueada(m);
+        return (
+          <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bl ? "b" : ""}`} id={`per-${d.id}-${p.clave}`}>
+            <EditorPeriodo etiquetas={etiquetasP[p.clave] || []} cedula={grupo ? p._cedula : ""} p={orig} atlas={atlasDe(docId)} ocupado={ocupado} bloqueado={bl} onGuardar={(clave, datos) => onGuardarPeriodo(clave, datos, docId)} soportes={soportesDePeriodo(soportes, docId, orig.clave)} subiendo={subiendoClave === `${docId}|${orig.clave}`} onSubir={(per, archivos) => onSubir(per, archivos, docId)} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per, docId })} onQuitarPeriodo={(clave) => onQuitarPeriodo(clave, docId)} onCambiarEmpresa={(clave, e) => onCambiarEmpresa(clave, e, docId)} />
+          </div>
+        );
+      })}
       {avisoCruce ? <div style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", marginTop: 10, fontSize: 12.5 }}>⚠ {avisoCruce} Quedó guardado; es solo un aviso para que revises si el período está repetido o falta separarlo.</div> : null}
       {error ? <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>{error}</div> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
-        <button type="button" disabled={ocupado || bloqueado} style={boton("verde")} onClick={onConfirmarPersona}>Confirmar persona (todos los períodos)</button>
+        {grupo
+          ? miembros.map((m) => <button key={m.id} type="button" disabled={ocupado || estaBloqueada(m)} style={boton("verde")} onClick={() => onConfirmarPersona(m.id)}>Confirmar cédula {m.cedula} (todos sus períodos)</button>)
+          : <button type="button" disabled={ocupado || bloqueado} style={boton("verde")} onClick={() => onConfirmarPersona(d.id)}>Confirmar persona (todos los períodos)</button>}
       </div>
-      <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
-        <b style={{ fontSize: 13.5, color: C.ink }}>Aprobación del trabajador</b>
-        {!bloqueado ? (
-          <>
-            {motivos.length ? (
-              <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 12px", marginTop: 8, fontSize: 12.5 }}>
-                No se puede aprobar todavía:
-                {motivos.map((m) => <div key={m}>· {m}</div>)}
-              </div>
-            ) : <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", marginTop: 8, fontSize: 12.5 }}>Todos los períodos están confirmados y tienen tipo de nómina. Ya puedes aprobar al trabajador: queda completo y bloqueado.</div>}
-            <div style={{ marginTop: 10 }}><button type="button" disabled={ocupado || motivos.length > 0} style={{ ...boton("verde"), opacity: motivos.length ? 0.5 : 1 }} onClick={onAprobar}>✅ Aprobar trabajador</button></div>
-          </>
-        ) : esAdmin ? (
-          reabriendo ? (
-            <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input value={notaReabrir} onChange={(e) => setNotaReabrir(e.target.value)} placeholder="Nota obligatoria: por qué se reabre" style={{ ...campo, flex: "1 1 260px", width: "auto" }} />
-              <button type="button" disabled={ocupado} style={boton("oscuro")} onClick={async () => { const r = await onReabrir(notaReabrir); if (r && r.ok) { setReabriendo(false); setNotaReabrir(""); setErrReabrir(""); } else setErrReabrir((r && r.error) || "No se pudo reabrir."); }}>Reabrir</button>
-              <button type="button" style={boton("claro")} onClick={() => { setReabriendo(false); setErrReabrir(""); }}>Cancelar</button>
-              {errReabrir ? <div style={{ flexBasis: "100%", color: C.red, fontSize: 12.5, fontWeight: 700 }}>{errReabrir}</div> : null}
-            </div>
-          ) : <div style={{ marginTop: 8 }}><button type="button" style={boton("claro")} onClick={() => setReabriendo(true)}>↩ Reabrir (solo administrador)</button> <span style={{ fontSize: 12, color: C.slate }}>pide una nota; el trabajador vuelve a «Confirmado»</span></div>
-        ) : <div style={{ marginTop: 8, fontSize: 12.5, color: C.slate }}>Solo un administrador puede reabrirlo.</div>}
-      </div>
-      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={d} onGuardar={onAgregarPeriodo} onCerrar={() => setModal(null)} /> : null}
-      {periodoModal ? <SepararModal d={d} p={periodoModal} onGuardar={onSepararPeriodo} onCerrar={() => setModal(null)} /> : null}
+      {cedulas.map((m) => <BloqueAprobacion key={m.id} d={m} titulo={grupo ? `Aprobación · cédula ${m.cedula}` : "Aprobación del trabajador"} motivos={motivosDe(m)} ocupado={ocupado} esAdmin={esAdmin} onAprobar={() => onAprobar(m.id)} onReabrir={(nota) => onReabrir(nota, m.id)} />)}
+      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onCerrar={() => setModal(null)} /> : null}
+      {periodoModal ? <SepararModal d={memb(modal.docId)} p={periodoModal} onGuardar={(clave, datos) => onSepararPeriodo(clave, datos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       <div style={{ marginTop: 18, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontSize: 12.5, color: C.slate }}>
         <b style={{ color: C.ink }}>Liquidaciones y soportes</b><br />
         Las liquidaciones de 2026 ya están en ATLAS (Nómina → Liquidación de Trabajador). Las liquidaciones antiguas (foto o PDF) se adjuntan dentro de cada período, con el botón «Adjuntar liquidación».
@@ -655,11 +749,21 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const docs = useMemo(() => (personasRaw || []).filter((d) => d.periodos), [personasRaw]);
   const mapaDocs = useMemo(() => { const m = {}; docs.forEach((d) => { m[d.id] = d; }); return m; }, [docs]);
   const atlasPorId = useMemo(() => indexarAtlas(trabajadores || []), [trabajadores]);
-  const lista = useMemo(() => filtrarPersonas(docs, filtros), [docs, filtros]);
+  const filas = useMemo(() => filasLista(docs, filtros), [docs, filtros]);
+  const todasFilas = useMemo(() => filasLista(docs, {}), [docs]);
   const anios = useMemo(() => aniosDisponibles(docs), [docs]);
-  const conteo = useMemo(() => { const c = { por_revisar: 0, pendiente: 0, no_confirmado: 0, confirmado: 0, aprobado: 0 }; docs.forEach((d) => { c[estadoPersona(d)]++; }); return c; }, [docs]);
-  const fechasPorId = useMemo(() => { const m = {}; const hoy = hoyBogotaISO(); docs.forEach((d) => { m[d.id] = resumenFechas(d, { hoy }); }); return m; }, [docs]);
+  const conteo = useMemo(() => { const c = { por_revisar: 0, pendiente: 0, no_confirmado: 0, confirmado: 0, aprobado: 0 }; todasFilas.forEach((f) => { c[f.estado]++; }); return c; }, [todasFilas]);
+  const fechasPorId = useMemo(() => { const m = {}; const hoy = hoyBogotaISO(); todasFilas.forEach((f) => { m[f.id] = resumenFechas(f.esGrupo ? docCombinado(f.miembros) : f.miembros[0], { hoy }); }); return m; }, [todasFilas]);
   const sel = mapaDocs[selId] || null;
+  const miembrosSel = useMemo(() => (sel ? miembrosDeGrupo(docs, sel) : []), [docs, sel]);
+  const esGrupoSel = miembrosSel.length > 1;
+  const dSel = useMemo(() => (esGrupoSel ? docCombinado(miembrosSel) : sel), [esGrupoSel, miembrosSel, sel]);
+  const sugerenciasSel = useMemo(() => {
+    const vistos = new Set(); const salida = [];
+    miembrosSel.forEach((m) => candidatosMismaPersona(docs, m).forEach((c) => { if (!vistos.has(c.id) && !miembrosSel.some((x) => x.id === c.id)) { vistos.add(c.id); salida.push(c); } }));
+    return salida;
+  }, [docs, miembrosSel]);
+  const docDe = (docId) => (docId && mapaDocs[docId]) || sel;
 
   async function guardar(id, docObj) {
     setOcupado(true); setError("");
@@ -673,23 +777,39 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     setOcupado(false);
     return ok;
   }
+  // Escribe varios documentos a la vez (agrupar, desagrupar, marcas de un grupo).
+  async function guardarLote(escribir) {
+    if (!escribir.length) return true;
+    setOcupado(true); setError("");
+    let ok = true;
+    try {
+      const lote = writeBatch(db);
+      escribir.forEach((e) => { const { id: _omitir, ...datos } = e.doc; lote.set(doc(db, COL, e.id), { ...datos, actualizadoPor: quien, actualizadoEn: new Date().toISOString() }); });
+      await lote.commit();
+    } catch (e) {
+      console.error(e); ok = false; setError("No se pudo guardar. Revisa tu conexión e inténtalo otra vez.");
+    }
+    setOcupado(false);
+    return ok;
+  }
   const ahora = () => new Date().toISOString();
   // Adjuntar fotos / PDF de liquidaciones a un período (Storage + un documento por archivo).
-  async function subirSoportes(periodo, archivos) {
-    if (!sel) return;
-    setSubiendoClave(periodo.clave); setError("");
+  async function subirSoportes(periodo, archivos, docId) {
+    const dd = docDe(docId);
+    if (!dd) return;
+    setSubiendoClave(`${dd.id}|${periodo.clave}`); setError("");
     const fallos = [];
     for (const f of archivos) {
       const v = validarSoporte(f);
       if (!v.ok) { fallos.push(v.error); continue; }
       try {
         const prep = await prepararArchivo(f);
-        const ruta = rutaSoporte(sel.cedula, prep.nombre, Date.now());
+        const ruta = rutaSoporte(dd.cedula, prep.nombre, Date.now());
         const r = storageRef(storage, ruta);
         await uploadBytes(r, prep.blob, { contentType: prep.tipo });
         const url = await getDownloadURL(r);
         await setDoc(doc(collection(db, COL_SOPORTES)), {
-          personaId: sel.id, cedula: sel.cedula, periodoClave: periodo.clave, empresa: periodo.empresa,
+          personaId: dd.id, cedula: dd.cedula, periodoClave: periodo.clave, empresa: periodo.empresa,
           nombre: f.name, tipo: prep.tipo, tam: prep.blob.size, ruta, url, subidoPor: quien, subidoEn: ahora(),
         });
       } catch (e) {
@@ -709,51 +829,71 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
       console.error(e); setError("No se pudo quitar el adjunto. Inténtalo otra vez.");
     }
   }
-  function guardarPeriodo(clave, datos) {
-    const r = aplicarRevision(sel, clave, datos, quien, ahora());
+  function guardarPeriodo(clave, datos, docId) {
+    const dd = docDe(docId);
+    const r = aplicarRevision(dd, clave, datos, quien, ahora());
     if (!r.ok) { setError(r.error); return; }
     setAvisoCruce((r.avisos || []).join(" "));
-    guardar(sel.id, r.doc);
+    guardar(dd.id, r.doc);
   }
-  function confirmarTodo() {
-    const r = confirmarPersona(sel, quien, ahora());
+  function confirmarTodo(docId) {
+    const dd = docDe(docId);
+    const r = confirmarPersona(dd, quien, ahora());
     if (!r.ok) { setError(r.error); return; }
-    guardar(sel.id, r.doc);
+    guardar(dd.id, r.doc);
   }
-  const resolver = (idAviso) => guardar(sel.id, resolverAviso(sel, idAviso));
+  const resolver = (idAviso, docId) => { const dd = docDe(docId); guardar(dd.id, resolverAviso(dd, idAviso)); };
   // Devuelven { ok, error } para que la ventana muestre el error y se cierre sola si salió bien.
-  async function guardarYDevolver(r) {
+  async function guardarYDevolver(r, docId) {
     if (!r.ok) return r;
-    const ok = await guardar(sel.id, r.doc);
+    const ok = await guardar(docDe(docId).id, r.doc);
     return ok ? r : { ok: false, error: "No se pudo guardar. Revisa tu conexión e inténtalo otra vez." };
   }
-  const agregarPeriodoFn = (datos) => guardarYDevolver(agregarPeriodo(sel, datos, quien, ahora()));
-  const separarPeriodoFn = (clave, datos) => guardarYDevolver(separarPeriodo(sel, clave, datos, quien, ahora()));
-  function cambiarEmpresaFn(clave, empresaNueva) {
-    const r = cambiarEmpresaPeriodo(sel, clave, empresaNueva, quien, ahora());
+  const agregarPeriodoFn = (datos, docId) => guardarYDevolver(agregarPeriodo(docDe(docId), datos, quien, ahora()), docId);
+  const separarPeriodoFn = (clave, datos, docId) => guardarYDevolver(separarPeriodo(docDe(docId), clave, datos, quien, ahora()), docId);
+  function cambiarEmpresaFn(clave, empresaNueva, docId) {
+    const dd = docDe(docId);
+    const r = cambiarEmpresaPeriodo(dd, clave, empresaNueva, quien, ahora());
     if (!r.ok) { setError(r.error); return; }
     setError(""); setAvisoCruce((r.avisos || []).join(" "));
-    guardar(sel.id, r.doc);
+    guardar(dd.id, r.doc);
   }
-  async function quitarPeriodoFn(clave) {
-    const r = await guardarYDevolver(quitarPeriodo(sel, clave));
+  async function quitarPeriodoFn(clave, docId) {
+    const r = await guardarYDevolver(quitarPeriodo(docDe(docId), clave), docId);
     if (!r.ok) setError(r.error);
   }
-  async function aprobarFn() {
-    const r = await guardarYDevolver(aprobarPersona(sel, quien, ahora(), { hoy: hoyBogotaISO() }));
+  async function aprobarFn(docId) {
+    const dd = docDe(docId);
+    const hoy = hoyBogotaISO();
+    const opts = esGrupoSel ? { hoy, items: avisosDeMiembro(inconsistenciasPersona(dSel, { hoy }), dd.id) } : { hoy };
+    const r = await guardarYDevolver(aprobarPersona(dd, quien, ahora(), opts), docId);
     if (!r.ok) setError(r.error);
   }
   function marcarFechaFn(id, nota) {
-    const r = marcarFechaCorrecta(sel, id, nota, quien, ahora(), hoyBogotaISO());
+    const r = esGrupoSel ? marcarFechaGrupo(miembrosSel, id, nota, quien, ahora(), hoyBogotaISO()) : marcarFechaCorrecta(sel, id, nota, quien, ahora(), hoyBogotaISO());
     if (!r.ok) { setError(r.error); return; }
-    setError(""); guardar(sel.id, r.doc);
+    setError("");
+    if (esGrupoSel) guardarLote(r.escribir); else guardar(sel.id, r.doc);
   }
   function quitarMarcaFechaFn(id) {
-    const r = quitarMarcaFecha(sel, id);
+    const r = esGrupoSel ? quitarMarcaGrupo(miembrosSel, id) : quitarMarcaFecha(sel, id);
     if (!r.ok) { setError(r.error); return; }
-    setError(""); guardar(sel.id, r.doc);
+    setError("");
+    if (esGrupoSel) guardarLote(r.escribir); else guardar(sel.id, r.doc);
   }
-  const reabrirFn = (nota) => guardarYDevolver(reabrirPersona(sel, nota, quien, ahora()));
+  const reabrirFn = (nota, docId) => guardarYDevolver(reabrirPersona(docDe(docId), nota, quien, ahora()), docId);
+  // Agrupar cédulas de una misma persona (solo la vista) y desagrupar.
+  async function agruparFn(ids, principalId) {
+    const r = agruparPersonas(docs, ids, principalId, quien, ahora());
+    if (!r.ok) { setError(r.error); return; }
+    if (await guardarLote(r.escribir)) setSelId(principalId);
+  }
+  async function desagruparFn() {
+    const r = desagruparPersonas(docs, sel);
+    if (!r.ok) { setError(r.error); return; }
+    await guardarLote(r.escribir);
+  }
+  const descartarSugerenciaFn = (ids) => guardarLote(miembrosSel.map((m) => ({ id: m.id, doc: descartarSugerencia(m, ids) })));
 
   async function leerExcel(e) {
     const archivo = e.target.files && e.target.files[0];
@@ -883,38 +1023,43 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                   <select value={filtros.tipo} onChange={(e) => setFiltros((f) => ({ ...f, tipo: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Tipo de nómina"><option value="">Tipo de nómina: todos</option>{TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}<option value={TIPO_SIN_DEFINIR}>Sin definir</option></select>
                   <select value={filtros.fechas} onChange={(e) => setFiltros((f) => ({ ...f, fechas: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Fechas"><option value="">Fechas: todas</option><option value="errores">Fechas: con errores</option><option value="avisos">Fechas: con avisos (errores o por revisar)</option><option value="orden">Fechas: en orden</option></select>
                 </div>
-                <div style={{ fontSize: 11.5, color: C.slate }}>{lista.length} de {docs.length} personas · primero las que hay que revisar</div>
+                <div style={{ fontSize: 11.5, color: C.slate }}>{filas.length} de {todasFilas.length} personas · primero las que hay que revisar</div>
               </div>
               <div style={{ maxHeight: 620, overflow: "auto" }}>
                 {personasRaw === null ? <div style={{ padding: 14, color: C.slate }}>Cargando…</div> : null}
-                {lista.map((d) => {
-                  const est = estadoPersona(d);
+                {filas.map((f) => {
+                  const d = f.esGrupo ? docCombinado(f.miembros) : f.miembros[0];
                   const emp = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
                   const nCorr = periodosConCorreccion(d);
-                  const fch = fechasPorId[d.id];
+                  const fch = fechasPorId[f.id];
+                  const elegida = f.miembros.some((m) => m.id === selId);
                   return (
-                    <div key={d.id} onClick={() => { setSelId(d.id); setError(""); setAvisoCruce(""); }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") { setSelId(d.id); setError(""); setAvisoCruce(""); } }}
-                      style={{ padding: "10px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", gap: 8, background: d.id === selId ? "#EFEAF7" : C.white }}>
+                    <div key={f.id} onClick={() => { setSelId(f.id); setError(""); setAvisoCruce(""); }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") { setSelId(f.id); setError(""); setAvisoCruce(""); } }}
+                      style={{ padding: "10px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", gap: 8, background: elegida ? "#EFEAF7" : C.white }}>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 700, fontSize: 13 }}>{d.nombre}</div>
-                        <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2 }}>{d.cedula} · {emp.map((e) => nombreEmpresa(e).replace("Industrias ", "")).join(" → ")} · {d.anioMin === d.anioMax ? d.anioMin : `${d.anioMin}–${d.anioMax}`}</div>
+                        <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2, display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                          {f.esGrupo ? f.miembros.map((m) => <React.Fragment key={m.id}>{cedulaChip(m.cedula, m.id === principalDe(f.miembros).id)}</React.Fragment>) : <span>{d.cedula}</span>}
+                          <span>· {emp.map((e) => nombreEmpresa(e).replace("Industrias ", "")).join(" → ")} · {d.anioMin === d.anioMax ? d.anioMin : `${d.anioMin}–${d.anioMax}`}</span>
+                        </div>
                         <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
                           {tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}
+                          {f.esGrupo && f.aprobadas < f.total ? <span title="Cédulas aprobadas de esta persona" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{f.aprobadas} de {f.total} aprobadas</span> : null}
                           {fch && fch.errores ? <span title="Hay fechas imposibles: se corrigen en el período" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>⚠ {fch.errores} {fch.errores === 1 ? "error" : "errores"} de fechas</span> : null}
                           {fch && fch.porRevisar ? <span title="Fechas que no concuerdan: se corrigen o se marcan «Es correcto»" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{fch.porRevisar} {fch.porRevisar === 1 ? "fecha por revisar" : "fechas por revisar"}</span> : null}
                           {fch && !fch.errores && !fch.porRevisar ? <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: C.gris, color: C.slate, whiteSpace: "nowrap" }}>✓ Fechas en orden</span> : null}
                           {nCorr ? <span title="Períodos con la empresa o los años corregidos (la base original se conserva)" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>✎ {nCorr} {nCorr === 1 ? "corregido" : "corregidos"}</span> : null}
                         </div>
                       </div>
-                      <Pill est={est} />
+                      <Pill est={f.estado} />
                     </div>
                   );
                 })}
-                {personasRaw !== null && !lista.length && docs.length ? <div style={{ padding: 14, color: C.slate, fontSize: 13 }}>Nadie coincide con esos filtros.</div> : null}
+                {personasRaw !== null && !filas.length && docs.length ? <div style={{ padding: 14, color: C.slate, fontSize: 13 }}>Nadie coincide con esos filtros.</div> : null}
               </div>
             </div>
             {sel ? (
-              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} />
+              <Detalle d={dSel} miembros={esGrupoSel ? miembrosSel : null} sugerencias={sugerenciasSel} atlasPorId={atlasPorId} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} onAgrupar={agruparFn} onDescartarSugerencia={descartarSugerenciaFn} onDesagrupar={desagruparFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}

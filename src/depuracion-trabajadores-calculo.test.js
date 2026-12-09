@@ -766,3 +766,107 @@ test("fechas: filtro de la lista y la base recargada no pierde las marcas", () =
   expect(otra.doc.inconsistenciasOk).toEqual(marcado.inconsistenciasOk);
 });
 function base2() { return fusionarPersona(null, base()).doc; }
+
+// ---- Una persona con varias cédulas (agrupar en la vista) ----
+import { candidatosMismaPersona, miembrosDeGrupo, principalDe, agruparPersonas, desagruparPersonas, descartarSugerencia, estadoGrupo, docCombinado, avisosDeMiembro, marcarFechaGrupo, quitarMarcaGrupo, filasLista, nombreClave } from "./depuracion-trabajadores-calculo";
+const conf = (p) => ({ ...p, revision: { estado: "Confirmado", ingresoOk: p.ingreso, retiroOk: p.retiro, evidencia: "", nota: "", por: "X", cuando: "t" } });
+const ana = () => [
+  { id: "a", cedula: "19925974", nombre: "ANA ADELAIDA USECHE", periodos: [perF("INDUTEX", "2022-05-23", "")], revisar: [] },
+  { id: "b", cedula: "PPT1", nombre: "Ana  Adelaida Úseche", periodos: [perF("INDUTEX", "2023-02-01", "2023-12-31")], revisar: [{ id: "r1", estado: "Pendiente" }] },
+  { id: "c", cedula: "PPT2", nombre: "ANA ADELAIDA USECHE", periodos: [conf(perF("YANKO", "2024-01-10", "", { tipoNominaOk: "Fiscal" }))], revisar: [], aprobacion: { por: "X", cuando: "t" } },
+  { id: "d", cedula: "777", nombre: "OTRA PERSONA", periodos: [perF("YANKO", "2020-01-10", "2020-12-31")], revisar: [] },
+];
+const aplicar = (docs, r) => docs.map((d) => { const e = r.escribir.find((x) => x.id === d.id); return e ? e.doc : d; });
+
+test("agrupar: sugiere el mismo nombre con otra cédula (sin tildes ni espacios dobles)", () => {
+  expect(nombreClave("  Ana  Adelaida Úseche ")).toBe("ana adelaida useche");
+  const docs = ana();
+  expect(candidatosMismaPersona(docs, docs[0]).map((d) => d.id)).toEqual(["b", "c"]);
+  expect(candidatosMismaPersona(docs, docs[3])).toEqual([]);
+  // «no, son personas distintas» deja de sugerirlo (desde cualquiera de las dos)
+  const desc = descartarSugerencia(docs[0], ["b"]);
+  expect(candidatosMismaPersona([desc, ...docs.slice(1)], desc).map((d) => d.id)).toEqual(["c"]);
+  expect(candidatosMismaPersona([desc, ...docs.slice(1)], docs[1]).map((d) => d.id)).toEqual(["c"]);
+});
+
+test("agrupar: marca cada cédula sin tocar sus datos; se puede desagrupar", () => {
+  const docs = ana();
+  expect(agruparPersonas(docs, ["a", "b"], "c").ok).toBe(false); // la principal debe estar entre las elegidas
+  expect(agruparPersonas(docs, ["a"], "a").ok).toBe(false);
+  const r = agruparPersonas(docs, ["a", "b", "c"], "a", "Xiomara", "2026-12-09T10:00:00Z");
+  expect(r.ok).toBe(true);
+  expect(r.escribir.map((e) => e.id)).toEqual(["a", "b", "c"]);
+  r.escribir.forEach((e) => expect(e.doc.grupo).toEqual({ principal: "a", por: "Xiomara", cuando: "2026-12-09T10:00:00Z" }));
+  const nuevos = aplicar(docs, r);
+  expect(nuevos[2].periodos).toEqual(docs[2].periodos); // nada se movió
+  expect(nuevos[2].aprobacion).toEqual(docs[2].aprobacion); // la aprobada sigue aprobada
+  expect(miembrosDeGrupo(nuevos, nuevos[1]).map((d) => d.id)).toEqual(["a", "b", "c"]); // la principal primero
+  expect(principalDe(miembrosDeGrupo(nuevos, nuevos[2])).id).toBe("a");
+  expect(candidatosMismaPersona(nuevos, nuevos[0])).toEqual([]);
+  expect(miembrosDeGrupo(nuevos, nuevos[3]).map((d) => d.id)).toEqual(["d"]);
+  const des = desagruparPersonas(nuevos, nuevos[1]);
+  expect(des.ok).toBe(true);
+  const vueltos = aplicar(nuevos, des);
+  vueltos.forEach((d, i) => { expect(d.grupo).toBeUndefined(); expect(d.periodos).toEqual(docs[i].periodos); });
+  expect(desagruparPersonas(vueltos, vueltos[0]).ok).toBe(false);
+  // sumar una cédula a un grupo que ya existe arrastra todo el grupo
+  const g1 = aplicar(docs, agruparPersonas(docs, ["a", "b"], "a"));
+  const g2 = agruparPersonas(g1, ["a", "c"], "a");
+  expect(g2.escribir.map((e) => e.id)).toEqual(["a", "b", "c"]);
+});
+
+test("agrupar: estado de la persona = el más atrasado; lista con una fila por persona", () => {
+  const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
+  expect(estadoGrupo(docs.slice(0, 3))).toEqual({ estado: "por_revisar", aprobadas: 1, total: 3 });
+  const filas = filasLista(docs, {});
+  expect(filas.map((f) => [f.id, f.esGrupo, f.miembros.length, f.estado])).toEqual([["a", true, 3, "por_revisar"], ["d", false, 1, "pendiente"]]);
+  expect(filasLista(docs, { texto: "ana" }).map((f) => f.id)).toEqual(["a"]);
+  expect(filasLista(docs, { texto: "PPT2" }).map((f) => f.id)).toEqual(["a"]); // por la cédula de cualquiera de las tres
+  expect(filasLista(docs, { estado: "pendiente" }).map((f) => f.id)).toEqual(["d"]);
+  expect(filasLista(docs, { estado: "por_revisar" }).map((f) => f.id)).toEqual(["a"]);
+  // aprobada solo cuando todas lo están
+  const todas = docs.map((d) => ({ ...d, aprobacion: { por: "X" } }));
+  expect(filasLista(todas, { estado: "aprobado" }).map((f) => f.id)).toEqual(["a", "d"]);
+  expect(filasLista(todas, {}).find((f) => f.id === "a").aprobadas).toBe(3);
+});
+
+test("agrupar: años de todas las cédulas juntos y avisos de fechas entre cédulas", () => {
+  const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
+  const dg = docCombinado(docs.slice(0, 3));
+  expect(dg).toMatchObject({ id: "a", cedula: "19925974", anioMin: 2022, anioMax: 2024 });
+  expect(lineaDeTiempo(dg).map((x) => [x.anio, x.periodos])).toEqual([[2022, 1], [2023, 1], [2024, 1]]);
+  const del2022 = periodosDelAnio(dg, 2022);
+  expect(del2022.length).toBe(1);
+  expect(del2022[0]).toMatchObject({ _doc: "a", _cedula: "19925974", _clave: "INDUTEX|2022|2022-05-23" });
+  // la cédula principal sigue sin retiro y ya empezó Yanko en otra cédula
+  const items = inconsistenciasPersona(dg, { hoy: HOY });
+  expect(items.map((i) => i.regla)).toEqual(expect.arrayContaining(["sigue_vinculado"]));
+  const sv = items.find((i) => i.regla === "sigue_vinculado");
+  expect(sv.claves.sort()).toEqual(["a::INDUTEX|2022|2022-05-23", "c::YANKO|2024|2024-01-10"]);
+  expect(avisosDeMiembro(items, "c").map((i) => i.regla)).toContain("sigue_vinculado");
+  expect(avisosDeMiembro(items, "d")).toEqual([]);
+  // aprobar una cédula se decide con los avisos de esa cédula
+  expect(motivosSinAprobar(docs[2], { hoy: HOY, items: avisosDeMiembro(items, "c") }).join(" ")).toMatch(/avisos? de fechas por revisar/);
+  expect(motivosSinAprobar(docs[2], { hoy: HOY, items: [] })).toEqual([]);
+});
+
+test("agrupar: «Es correcto» del grupo se guarda en la principal, vale al unir o separar y se quita donde esté", () => {
+  const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
+  const ms = docs.slice(0, 3);
+  const it = inconsistenciasPersona(docCombinado(ms), { hoy: HOY }).find((i) => i.regla === "sigue_vinculado");
+  const r = marcarFechaGrupo(ms, it.id, "cambió de contrato", "Xiomara", "t", HOY);
+  expect(r.ok).toBe(true);
+  expect(r.escribir.map((e) => e.id)).toEqual(["a"]);
+  const con = aplicar(docs, r).slice(0, 3);
+  expect(inconsistenciasPersona(docCombinado(con), { hoy: HOY }).find((i) => i.id === it.id)).toMatchObject({ resuelto: true, nota: "cambió de contrato" });
+  expect(marcarFechaGrupo(ms, "no-existe", "", "X", "t", HOY).ok).toBe(false);
+  const sin = aplicar(con, quitarMarcaGrupo(con, it.id));
+  expect(inconsistenciasPersona(docCombinado(sin), { hoy: HOY }).find((i) => i.id === it.id).resuelto).toBe(false);
+});
+
+test("agrupar: la base recargada no pierde la agrupación", () => {
+  const prev = { ...fusionarPersona(null, base()).doc, grupo: { principal: "x", por: "X", cuando: "t" }, noAgrupar: ["z"] };
+  const otra = fusionarPersona(prev, armarPersonas(periodosDesdeFilas([filaP(), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "09/01/2024", Cargo: "Operario" })]), [])["12345678"]);
+  expect(otra.doc.grupo).toEqual(prev.grupo);
+  expect(otra.doc.noAgrupar).toEqual(["z"]);
+});

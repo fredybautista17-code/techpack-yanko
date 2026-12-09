@@ -175,7 +175,7 @@ export function fusionarPersona(existente, nueva, cuando = "") {
   });
   (prev.revisar || []).forEach((r) => { if (!idsNuevos.has(r.id)) revisar.push(r); });
   const nombre = nueva.nombre || prev.nombre || "";
-  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar, ...(prev.historialAprobacion ? { historialAprobacion: prev.historialAprobacion } : {}), ...(prev.inconsistenciasOk ? { inconsistenciasOk: prev.inconsistenciasOk } : {}) });
+  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar, ...(prev.historialAprobacion ? { historialAprobacion: prev.historialAprobacion } : {}), ...(prev.inconsistenciasOk ? { inconsistenciasOk: prev.inconsistenciasOk } : {}), ...(prev.grupo ? { grupo: prev.grupo } : {}), ...(prev.noAgrupar ? { noAgrupar: prev.noAgrupar } : {}) });
   const cambio = !existente || nuevos > 0 || actualizados > 0 || revisarNuevos > 0 || nombre !== (prev.nombre || "");
   return { doc, nuevos, actualizados, revisarNuevos, cambio };
 }
@@ -414,7 +414,7 @@ export function textoArchivos(p) {
 export function resumenConfirmado(doc, hoy) {
   return ((doc && doc.periodos) || []).map((p) => {
     const v = fechasVigentes(p);
-    return { clave: p.clave, empresa: empresaVigente(p), desde: v.ingreso || "", hasta: v.retiro || "", sigue: !v.retiro, tiempo: duracionTexto(v.ingreso, v.retiro || hoy), tipo: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p) };
+    return { clave: p.clave, cedula: p._cedula || "", empresa: empresaVigente(p), desde: v.ingreso || "", hasta: v.retiro || "", sigue: !v.retiro, tiempo: duracionTexto(v.ingreso, v.retiro || hoy), tipo: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p) };
   }).sort((a, b) => (a.desde ? 0 : 1) - (b.desde ? 0 : 1) || String(a.desde).localeCompare(String(b.desde)) || String(a.empresa).localeCompare(String(b.empresa)));
 }
 
@@ -551,7 +551,7 @@ export function inconsistenciasPersona(doc, { atlas = null, hoy = hoyLocalISO() 
   const rango = (v) => `${fmtFecha(v.ingreso)} → ${v.retiro ? fmtFecha(v.retiro) : "sigue vinculado"}`;
   const items = [];
   const agregar = (regla, gravedad, titulo, corto, detalle, partes, etiquetas, extra = "") => {
-    const firma = partes.map(({ p, v }) => `${p.clave}:${v.ingreso}:${v.retiro}`).sort().join("|");
+    const firma = partes.map(({ p, v }) => `${p._clave || p.clave}:${v.ingreso}:${v.retiro}`).sort().join("|");
     const id = `${regla}-${hash(`${firma}|${extra}`)}`;
     const m = marcas.get(id);
     const marcable = gravedad === "revisar";
@@ -700,10 +700,11 @@ export function motivosSinAprobar(doc, opts) {
     if (!tipoVigente(p)) ms.push(`${et} no tiene tipo de nómina.`);
   });
   if (ps.length) {
-    const f = resumenFechas(doc, opts);
-    const errs = f.items.filter((i) => !i.resuelto && i.gravedad === "error");
+    const items = opts && opts.items ? opts.items : inconsistenciasPersona(doc, opts);
+    const errs = items.filter((i) => !i.resuelto && i.gravedad === "error");
+    const porRevisar = items.filter((i) => !i.resuelto && i.gravedad === "revisar").length;
     if (errs.length) ms.push(errs.length === 1 ? `Hay 1 error de fechas: «${errs[0].corto}».` : `Hay ${errs.length} errores de fechas: ${errs.map((i) => `«${i.corto}»`).join(", ")}.`);
-    if (f.porRevisar) ms.push(f.porRevisar === 1 ? "Queda 1 aviso de fechas por revisar: márcalo «Es correcto» (con nota) o corrige las fechas." : `Quedan ${f.porRevisar} avisos de fechas por revisar: márcalos «Es correcto» (con nota) o corrige las fechas.`);
+    if (porRevisar) ms.push(porRevisar === 1 ? "Queda 1 aviso de fechas por revisar: márcalo «Es correcto» (con nota) o corrige las fechas." : `Quedan ${porRevisar} avisos de fechas por revisar: márcalos «Es correcto» (con nota) o corrige las fechas.`);
   }
   return ms;
 }
@@ -754,6 +755,91 @@ export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", est
       return true;
     })
     .sort((x, y) => ORDEN_ESTADO[estadoPersona(x)] - ORDEN_ESTADO[estadoPersona(y)] || String(x.nombre).localeCompare(String(y.nombre)));
+}
+
+// ---- Una persona con varias cédulas (2026-12-09, a pedido de Fredy) ----
+// Solo se agrupa la VISTA: cada cédula conserva su documento, sus períodos, adjuntos y aprobación. La marca `grupo: { principal, por, cuando }` va en cada cédula del grupo;
+// `noAgrupar: [ids]` guarda «no, son personas distintas». Las funciones reciben documentos con su `id`.
+export const nombreClave = (n) => sinAcentos(n).replace(/\s+/g, " ").trim();
+const idGrupo = (d) => (d && d.grupo && d.grupo.principal) || "";
+
+// Cédulas con el mismo nombre que aún no están agrupadas con `d` ni descartadas: la sugerencia «¿es la misma persona?».
+export function candidatosMismaPersona(docs, d) {
+  const k = nombreClave(d && d.nombre);
+  if (!k) return [];
+  const mio = idGrupo(d);
+  return (docs || []).filter((o) => o.id !== d.id && nombreClave(o.nombre) === k && normCedula(o.cedula) !== normCedula(d.cedula)
+    && !(mio && idGrupo(o) === mio) && !(d.noAgrupar || []).includes(o.id) && !(o.noAgrupar || []).includes(d.id));
+}
+// Las cédulas del grupo de `d` (la principal primero). Sin grupo, o con una sola cédula viva: [d].
+export function miembrosDeGrupo(docs, d) {
+  const g = idGrupo(d);
+  if (!g) return [d];
+  const m = (docs || []).filter((x) => idGrupo(x) === g);
+  if (m.length < 2) return [d];
+  return m.sort((a, b) => (a.id === g ? -1 : 0) - (b.id === g ? -1 : 0) || String(a.cedula).localeCompare(String(b.cedula)));
+}
+export const principalDe = (miembros) => (miembros || []).find((m) => m.id === idGrupo(m)) || (miembros || [])[0];
+// Agrupa las cédulas `ids` con `principalId` como principal (si alguna ya tenía grupo, se suma todo ese grupo). Devuelve { ok, error, escribir:[{id, doc}] }.
+export function agruparPersonas(docs, ids, principalId, usuario, cuando) {
+  const todos = docs || [];
+  const elegidos = new Set(ids || []);
+  if (!elegidos.has(principalId)) return { ok: false, error: "Escoge cuál es la cédula principal." };
+  todos.filter((x) => elegidos.has(x.id)).forEach((x) => { const g = idGrupo(x); if (g) todos.filter((y) => idGrupo(y) === g).forEach((y) => elegidos.add(y.id)); });
+  const miembros = todos.filter((x) => elegidos.has(x.id));
+  if (miembros.length < 2) return { ok: false, error: "Hacen falta al menos dos cédulas para agrupar." };
+  return { ok: true, error: "", escribir: miembros.map((m) => ({ id: m.id, doc: { ...m, grupo: { principal: principalId, por: usuario || "", cuando: cuando || "" } } })) };
+}
+// Quita solo la marca de agrupación (no toca períodos, adjuntos ni aprobaciones).
+export function desagruparPersonas(docs, d) {
+  const ms = miembrosDeGrupo(docs, d);
+  if (ms.length < 2) return { ok: false, error: "Esta persona no está agrupada." };
+  return { ok: true, error: "", escribir: ms.map((m) => { const resto = { ...m }; delete resto.grupo; return { id: m.id, doc: resto }; }) };
+}
+// «No, son personas distintas»: deja de sugerirlo.
+export function descartarSugerencia(d, otrosIds) {
+  return { ...d, noAgrupar: [...new Set([...(d.noAgrupar || []), ...(otrosIds || [])])] };
+}
+// Estado de la persona agrupada: el más atrasado de sus cédulas.
+export function estadoGrupo(miembros) {
+  const ests = (miembros || []).map(estadoPersona);
+  const estado = ests.reduce((a, b) => (ORDEN_ESTADO[b] < ORDEN_ESTADO[a] ? b : a), ests[0] || "pendiente");
+  return { estado, aprobadas: ests.filter((e) => e === "aprobado").length, total: ests.length };
+}
+// Documento de lectura con los períodos de todas las cédulas (clave `docId::clave` para que no choquen; `_doc`, `_clave`, `_cedula` dicen de dónde vienen).
+export function docCombinado(miembros) {
+  const principal = principalDe(miembros);
+  const periodos = miembros.flatMap((m) => (m.periodos || []).map((p) => ({ ...p, clave: `${m.id}::${p.clave}`, _clave: p.clave, _doc: m.id, _cedula: m.cedula })));
+  const aprobada = miembros.every((m) => m.aprobacion);
+  return derivados({ id: principal.id, cedula: principal.cedula, nombre: principal.nombre, periodos: ordenarPeriodos(periodos), revisar: [], inconsistenciasOk: miembros.flatMap((m) => m.inconsistenciasOk || []), ...(aprobada ? { aprobacion: principal.aprobacion } : {}) });
+}
+// De los avisos de fechas del grupo, los que tocan algún período de esa cédula (para decidir si se puede aprobar esa cédula).
+export const avisosDeMiembro = (items, docId) => (items || []).filter((i) => (i.claves || []).some((c) => String(c).startsWith(`${docId}::`)));
+// «Es correcto» en un grupo: la marca se guarda en la cédula principal; quitarla la borra de donde esté.
+export function marcarFechaGrupo(miembros, id, nota, usuario, cuando, hoy) {
+  const r = marcarFechaCorrecta(docCombinado(miembros), id, nota, usuario, cuando, hoy);
+  if (!r.ok) return r;
+  const marca = r.doc.inconsistenciasOk.find((m) => m.id === id);
+  const pr = principalDe(miembros);
+  return { ok: true, error: "", escribir: [{ id: pr.id, doc: { ...pr, inconsistenciasOk: [...(pr.inconsistenciasOk || []).filter((m) => m.id !== id), marca] } }] };
+}
+export function quitarMarcaGrupo(miembros, id) {
+  return { ok: true, error: "", escribir: miembros.filter((m) => (m.inconsistenciasOk || []).some((x) => x.id === id)).map((m) => ({ id: m.id, doc: { ...m, inconsistenciasOk: m.inconsistenciasOk.filter((x) => x.id !== id) } })) };
+}
+// Filas de la lista: una por persona (las cédulas agrupadas salen juntas). El filtro de estado se aplica al estado de la fila; los demás, si alguna cédula los cumple.
+export function filasLista(docs, filtros = {}) {
+  const { estado = "", ...resto } = filtros;
+  const vistos = new Set();
+  const filas = [];
+  filtrarPersonas(docs, resto).forEach((d) => {
+    const ms = miembrosDeGrupo(docs, d);
+    const clave = ms.length > 1 ? `g:${idGrupo(d)}` : d.id;
+    if (vistos.has(clave)) return;
+    vistos.add(clave);
+    const g = estadoGrupo(ms);
+    filas.push({ id: ms.length > 1 ? principalDe(ms).id : d.id, miembros: ms, esGrupo: ms.length > 1, estado: g.estado, aprobadas: g.aprobadas, total: g.total });
+  });
+  return filas.filter((f) => !estado || f.estado === estado).sort((a, b) => ORDEN_ESTADO[a.estado] - ORDEN_ESTADO[b.estado] || String(principalDe(a.miembros).nombre).localeCompare(String(principalDe(b.miembros).nombre)));
 }
 
 export function aniosDisponibles(docs) {
