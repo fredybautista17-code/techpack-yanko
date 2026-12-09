@@ -578,9 +578,10 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
   const bloqueado = estaBloqueada(d); // en un grupo: todas las cédulas aprobadas
   const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año (de todas las cédulas)
+  const [verGenerales, setVerGenerales] = useState(false); // avisos que no son de ningún año (duplicado, formato de cédula…) cuando hay un año elegido
   const bloquePeriodos = useRef(null);
   const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
-  useEffect(() => { setAnioSel(null); setCedulaAgregar(d.id); }, [d.id]);
+  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); }, [d.id]);
   const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
@@ -595,6 +596,7 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const pendAnio = pendientesPorAnio(fechas, avisos, d);
   const fechasVista = verAnio ? fechasDelAnio(fechas, d, verAnio) : fechas;
   const avisosVista = verAnio ? revisarDelAnio(avisos, verAnio) : avisos;
+  const avisosGenerales = verAnio ? avisos.filter((r) => !r.anio) : []; // son de la persona, no de un año: se resumen en una línea
   const pendFechasVista = fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length;
   const totalAvisos = fechas.length + avisos.length;
   const totalVista = fechasVista.length + avisosVista.length;
@@ -684,7 +686,19 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           <button type="button" onClick={() => setAnioSel(null)} style={{ border: "none", background: "transparent", color: C.ink, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, padding: 0 }}>Ver los {totalAvisos} avisos de todos los años</button>
         </div>
       ) : null}
-      {verAnio && !totalVista ? <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "9px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>✓ {verAnio} no tiene problemas. Revisa los períodos de abajo y sigue con otro año.</div> : null}
+      {avisosGenerales.length ? (
+        <div style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", margin: "8px 0", display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span>{avisosGenerales.length} {avisosGenerales.length === 1 ? "aviso general" : "avisos generales"} de la persona (no son de un año en particular)</span>
+          <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => setVerGenerales((v) => !v)}>{verGenerales ? "Ocultar" : "Ver"}</button>
+        </div>
+      ) : null}
+      {verGenerales ? avisosGenerales.map((r) => (
+        <div key={`g|${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span><b>Por revisar{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
+          <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
+        </div>
+      )) : null}
+      {verAnio && !totalVista && !avisosGenerales.length ? <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "9px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>✓ {verAnio} no tiene problemas. Revisa los períodos de abajo y sigue con otro año.</div> : null}
       {avisosVista.map((r) => (
         <div key={`${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
