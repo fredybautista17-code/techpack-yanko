@@ -19,7 +19,7 @@ import {
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
-  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
+  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
   estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo,
@@ -577,11 +577,10 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const avisos = cedulas.flatMap((m) => (m.revisar || []).filter((r) => r.estado !== "Resuelto").map((r) => ({ ...r, _doc: m.id, _cedula: m.cedula })));
   const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
   const bloqueado = estaBloqueada(d); // en un grupo: todas las cédulas aprobadas
-  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos Y los problemas de ese año (de todas las cédulas)
-  const [verGenerales, setVerGenerales] = useState(false); // avisos que no son de ningún año (duplicado, formato de cédula…) cuando hay un año elegido
+  const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año (de todas las cédulas)
   const bloquePeriodos = useRef(null);
   const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
-  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); }, [d.id]);
+  useEffect(() => { setAnioSel(null); setCedulaAgregar(d.id); }, [d.id]);
   const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
@@ -591,23 +590,17 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   }
   const hoy = hoyBogotaISO();
   const fechas = inconsistenciasPersona(d, { atlas, hoy });
-  // (2026-12-09, a pedido de Fredy) Con un año elegido, los problemas también se filtran a ese año: los avisos «Por revisar» con ese año y las fechas que tocan algún período de ese año.
-  // Los avisos sin año (posible duplicado, formato de cédula) son de la persona: se resumen en una línea. Aprobar sigue mirando TODOS los problemas (fechas, motivosDe).
-  const clavesAnio = verAnio ? new Set(delAnio.map((p) => p.clave)) : null;
-  const fechasVista = clavesAnio ? fechas.filter((i) => (i.claves || []).some((c) => clavesAnio.has(c))) : fechas;
-  const avisosVista = verAnio ? avisos.filter((r) => Number(r.anio) === Number(verAnio)) : avisos;
-  const avisosGenerales = verAnio ? avisos.filter((r) => !r.anio) : [];
-  const pendientesDeAnio = (y) => {
-    const claves = new Set(periodosDelAnio(d, y).map((p) => p.clave));
-    const nf = fechas.filter((i) => !i.resuelto && i.gravedad !== "info" && (i.claves || []).some((c) => claves.has(c))).length;
-    const na = avisos.filter((r) => Number(r.anio) === Number(y)).length;
-    return nf + na;
-  };
   const motivosDe = (m) => (estaBloqueada(m) ? [] : motivosSinAprobar(m, grupo ? { hoy, items: avisosDeMiembro(fechas, m.id) } : { hoy }));
   const etiquetasP = etiquetasPorPeriodo(fechas);
-  const pendFechas = fechas.filter((i) => !i.resuelto && i.gravedad !== "info").length;
+  const pendAnio = pendientesPorAnio(fechas, avisos, d);
+  const fechasVista = verAnio ? fechasDelAnio(fechas, d, verAnio) : fechas;
+  const avisosVista = verAnio ? revisarDelAnio(avisos, verAnio) : avisos;
+  const pendFechasVista = fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length;
+  const totalAvisos = fechas.length + avisos.length;
+  const totalVista = fechasVista.length + avisosVista.length;
+  const pendVista = pendFechasVista + avisosVista.length;
   function irAlPeriodo(clave) {
-    setAnioSel(null);
+    if (verAnio && !delAnio.some((p) => p.clave === clave)) setAnioSel(null);
     setTimeout(() => { const el = typeof document !== "undefined" ? document.getElementById(`per-${d.id}-${clave}`) : null; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 60);
   }
   const [modal, setModal] = useState(null); // { tipo: "agregar", docId } | { tipo: "separar", p, docId }
@@ -636,19 +629,20 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           const esAtlas = x.anio === ANIO_ATLAS && atlasLineas.length > 0;
           const clic = x.periodos > 0;
           const elegida = verAnio === x.anio;
+          const pa = pendAnio[x.anio];
           return (
             <div key={x.anio} role={clic ? "button" : undefined} tabIndex={clic ? 0 : undefined} aria-pressed={clic ? elegida : undefined}
               title={clic ? (elegida ? "Pulsa otra vez para ver todos los períodos" : `Ver solo los períodos de ${x.anio}`) : undefined}
               onClick={clic ? () => pulsarAnio(x.anio) : undefined} onKeyDown={clic ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pulsarAnio(x.anio); } } : undefined}
-              style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
+              style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, position: "relative", cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
               <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
-              {clic && pendientesDeAnio(x.anio) > 0 ? <div style={{ fontSize: 10.5, fontWeight: 800, marginTop: 3, color: C.amber }}>⚠ {pendientesDeAnio(x.anio)} por revisar</div> : null}
+              {pa ? <span aria-label={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}`} title={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}${pa.error ? " (hay un error)" : ""}`} style={{ position: "absolute", top: -7, right: -5, minWidth: 20, height: 20, borderRadius: 20, padding: "0 6px", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${C.white}`, color: "#fff", background: pa.error ? "#C8352B" : "#C98A00" }}>{pa.n}</span> : null}
             </div>
           );
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · Pulsa un año para ver solo sus períodos{grupo ? ", de cualquiera de sus cédulas" : ""}</div>
+      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · El círculo de cada año cuenta sus avisos pendientes (rojo = hay un error, ámbar = por revisar) · Pulsa un año para ver solo sus problemas y sus períodos{grupo ? ", de cualquiera de sus cédulas" : ""}</div>
       {atlasLineas.map(({ m, a }) => (
         <div key={m.id} style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
           En ATLAS{grupo ? ` (cédula ${m.cedula})` : ""}: {nombreEmpresa(normEmpresa(a.empleador))} · ingreso {fmtFecha(aISO(a.fechaIngreso))} · retiro {fmtFecha(aISO(a.fechaRetiro))}{a.tipoNomina ? ` · ${a.tipoNomina}` : ""}
@@ -685,32 +679,21 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
         </div>
       ) : null}
       {verAnio ? (
-        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, margin: "10px 0 2px" }}>
-          Problemas de {verAnio}: {avisosVista.length + fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length} por revisar
-          <span style={{ fontWeight: 600, color: C.slate }}> (de {avisos.length + pendFechas} en total)</span>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "10px 0 0" }}>
+          <b style={{ fontSize: 14, color: pendVista ? C.amber : C.green }}>{totalVista ? `${pendVista ? "⚠ " : ""}Problemas de ${verAnio} (${pendVista} ${pendVista === 1 ? "pendiente" : "pendientes"} de ${totalVista})` : `Problemas de ${verAnio}`}</b>
+          <button type="button" onClick={() => setAnioSel(null)} style={{ border: "none", background: "transparent", color: C.ink, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, padding: 0 }}>Ver los {totalAvisos} avisos de todos los años</button>
         </div>
       ) : null}
+      {verAnio && !totalVista ? <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "9px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>✓ {verAnio} no tiene problemas. Revisa los períodos de abajo y sigue con otro año.</div> : null}
       {avisosVista.map((r) => (
         <div key={`${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
           <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
         </div>
       ))}
-      {avisosGenerales.length ? (
-        <div style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", margin: "8px 0", display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <span>{avisosGenerales.length} {avisosGenerales.length === 1 ? "aviso general" : "avisos generales"} de la persona (no son de un año en particular)</span>
-          <button type="button" style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => setVerGenerales((v) => !v)}>{verGenerales ? "Ocultar" : "Ver"}</button>
-        </div>
-      ) : null}
-      {verGenerales ? avisosGenerales.map((r) => (
-        <div key={`g|${r._doc}|${r.id}`} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <span><b>Por revisar{grupo ? ` · cédula ${r._cedula}` : ""}:</b> {r.texto}</span>
-          <button type="button" disabled={ocupado || estaBloqueada(memb(r._doc))} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id, r._doc)}>Ya lo revisé</button>
-        </div>
-      )) : null}
       {fechasVista.length ? (
-        <div style={{ border: `1.5px solid ${pendFechas ? C.amber : C.border}`, borderRadius: 12, padding: "10px 12px", margin: "10px 0" }}>
-          <b style={{ fontSize: 14, color: pendFechas ? C.amber : C.slate }}>{(() => { const n = fechasVista.filter((i) => !i.resuelto && i.gravedad !== "info").length; return n ? `⚠ Fechas que no concuerdan${verAnio ? ` en ${verAnio}` : ""} (${n})` : `Avisos de fechas${verAnio ? ` de ${verAnio}` : ""} (informativos o ya revisados)`; })()}</b>
+        <div style={{ border: `1.5px solid ${pendFechasVista ? C.amber : C.border}`, borderRadius: 12, padding: "10px 12px", margin: "10px 0" }}>
+          <b style={{ fontSize: 14, color: pendFechasVista ? C.amber : C.slate }}>{pendFechasVista ? `⚠ Fechas que no concuerdan (${pendFechasVista})` : "Avisos de fechas (informativos o ya revisados)"}</b>
           <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>Se calculan solas con las fechas que valen{grupo ? ", juntando todas las cédulas" : ""}; no cambian ningún dato.</div>
           {fechasVista.map((it) => <AvisoFecha key={it.id} it={it} ocupado={ocupado} bloqueado={bloqueado} onIr={irAlPeriodo} onMarcar={onMarcarFecha} onQuitar={onQuitarMarcaFecha} />)}
         </div>

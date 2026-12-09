@@ -853,6 +853,27 @@ export function periodosDelAnio(doc, anio) {
   return ((doc && doc.periodos) || []).filter((p) => { const v = aniosVigentes(p); return v.primero <= anio && anio <= v.ultimo; });
 }
 
+// ---- Problemas por año (tarjeta de año pulsada) ----
+// Un aviso de fechas toca un año si alguno de los períodos que involucra cubre ese año. Un «Por revisar» de la base toca solo el año que trae.
+export function fechasDelAnio(items, doc, anio) {
+  const claves = new Set(periodosDelAnio(doc, anio).map((p) => p.clave));
+  return (items || []).filter((i) => (i.claves || []).some((c) => claves.has(c)));
+}
+export function revisarDelAnio(avisos, anio) {
+  return (avisos || []).filter((r) => Number(r.anio) === Number(anio));
+}
+// Por año: cuántos avisos pendientes (sin contar informativos ni revisados) y si alguno es error. Solo años con pendientes.
+export function pendientesPorAnio(items, avisos, doc) {
+  const salida = {};
+  (lineaDeTiempo(doc) || []).forEach(({ anio }) => {
+    const f = fechasDelAnio(items, doc, anio).filter((i) => !i.resuelto && i.gravedad !== "info");
+    const r = revisarDelAnio(avisos, anio).filter((x) => x.estado !== "Resuelto");
+    const n = f.length + r.length;
+    if (n) salida[anio] = { n, error: f.some((i) => i.gravedad === "error") };
+  });
+  return salida;
+}
+
 // Línea de tiempo: un casillero por año con la(s) empresa(s) de ese año.
 export function lineaDeTiempo(doc) {
   if (!doc || !doc.anioMin) return [];

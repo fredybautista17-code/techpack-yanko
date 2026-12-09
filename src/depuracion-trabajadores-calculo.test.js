@@ -768,7 +768,7 @@ test("fechas: filtro de la lista y la base recargada no pierde las marcas", () =
 function base2() { return fusionarPersona(null, base()).doc; }
 
 // ---- Una persona con varias cédulas (agrupar en la vista) ----
-import { candidatosMismaPersona, miembrosDeGrupo, principalDe, agruparPersonas, desagruparPersonas, descartarSugerencia, estadoGrupo, docCombinado, avisosDeMiembro, marcarFechaGrupo, quitarMarcaGrupo, filasLista, nombreClave } from "./depuracion-trabajadores-calculo";
+import { candidatosMismaPersona, miembrosDeGrupo, principalDe, agruparPersonas, desagruparPersonas, descartarSugerencia, estadoGrupo, docCombinado, avisosDeMiembro, marcarFechaGrupo, quitarMarcaGrupo, filasLista, nombreClave, fechasDelAnio, revisarDelAnio, pendientesPorAnio } from "./depuracion-trabajadores-calculo";
 const conf = (p) => ({ ...p, revision: { estado: "Confirmado", ingresoOk: p.ingreso, retiroOk: p.retiro, evidencia: "", nota: "", por: "X", cuando: "t" } });
 const ana = () => [
   { id: "a", cedula: "19925974", nombre: "ANA ADELAIDA USECHE", periodos: [perF("INDUTEX", "2022-05-23", "")], revisar: [] },
@@ -869,4 +869,26 @@ test("agrupar: la base recargada no pierde la agrupación", () => {
   const otra = fusionarPersona(prev, armarPersonas(periodosDesdeFilas([filaP(), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "09/01/2024", Cargo: "Operario" })]), [])["12345678"]);
   expect(otra.doc.grupo).toEqual(prev.grupo);
   expect(otra.doc.noAgrupar).toEqual(["z"]);
+});
+
+test("problemas por año: la tarjeta de un año deja solo los avisos que tocan ese año (incluso entre cédulas)", () => {
+  const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
+  const dg = docCombinado(docs.slice(0, 3));
+  const items = inconsistenciasPersona(dg, { hoy: HOY });
+  const sv = items.find((i) => i.regla === "sigue_vinculado");
+  // el aviso involucra a la cédula principal (2022) y a la de 2024: sale en ambos años y no en un año sin períodos
+  expect(fechasDelAnio(items, dg, 2022).map((i) => i.id)).toContain(sv.id);
+  expect(fechasDelAnio(items, dg, 2024).map((i) => i.id)).toContain(sv.id);
+  expect(fechasDelAnio(items, dg, 2019)).toEqual([]);
+  // «Por revisar» de la base: solo en el año que trae
+  const rev = [{ id: "r1", anio: 2023, estado: "Pendiente" }, { id: "r2", anio: "2024", estado: "Resuelto" }, { id: "r3", estado: "Pendiente" }];
+  expect(revisarDelAnio(rev, 2023).map((r) => r.id)).toEqual(["r1"]);
+  expect(revisarDelAnio(rev, 2024).map((r) => r.id)).toEqual(["r2"]);
+  // círculos de las tarjetas: solo años con pendientes; los resueltos no cuentan
+  const pa = pendientesPorAnio(items, rev, dg);
+  expect(pa[2023].n).toBe(1 + (fechasDelAnio(items, dg, 2023).filter((i) => !i.resuelto && i.gravedad !== "info").length));
+  expect(pa[2024].error).toBe(false);
+  expect(pa[2019]).toBeUndefined();
+  const marcado = marcarFechaGrupo(docs.slice(0, 3), sv.id, "ok", "X", "t", HOY);
+  expect(marcado.ok).toBe(true);
 });
