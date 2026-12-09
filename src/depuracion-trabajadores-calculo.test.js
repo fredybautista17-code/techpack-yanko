@@ -320,6 +320,8 @@ test("aprobar: exige períodos confirmados, sin avisos y con tipo de nómina; bl
   expect(ms.some((m) => /pendiente de confirmar/.test(m))).toBe(true);
   expect(aprobarPersona(sin, "X", "t").ok).toBe(false);
   let doc = confirmada(); // confirmar persona resuelve avisos; Yanko NF trae DESTAJO
+  expect(motivosSinAprobar(doc)).toEqual(["Queda 1 aviso de fechas por revisar: márcalo «Es correcto» (con nota) o corrige las fechas."]); // Indutex sin retiro y empezó Yanko
+  doc = marcarTodo(doc);
   expect(motivosSinAprobar(doc)).toEqual([]);
   // un período sin tipo bloquea
   const sinTipo = { ...doc, periodos: doc.periodos.map((p, i) => (i === 0 ? { ...p, formaPago: "", tipoNominaOk: "" } : p)) };
@@ -367,7 +369,7 @@ test("lista: filtro por tipo («alguna vez»), línea de tiempo con número de p
   const h = filasHistorial([a]);
   expect(h.map((x) => x.origen).sort()).toEqual(["Agregado a mano", "Base", "Base"]);
   expect(h[0]).toMatchObject({ tipoNomina: "Destajo", aprobado: "" });
-  const apr = aprobarPersona(a, "Xiomara", "2026-12-07T10:00:00Z").doc;
+  const apr = aprobarPersona(marcarTodo(a), "Xiomara", "2026-12-07T10:00:00Z").doc;
   expect(filasHistorial([apr])[0]).toMatchObject({ aprobado: "Aprobado", aprobadoPor: "Xiomara" });
   const pt = filasPorTipo([a]);
   expect(pt.map((x) => x.tipo)).toEqual(["Fiscal", "Destajo", "Destajo"]);
@@ -375,6 +377,9 @@ test("lista: filtro por tipo («alguna vez»), línea de tiempo con número de p
 });
 
 // ---- Cargo y área por período (2026-12-07) ----
+import { inconsistenciasPersona, marcarFechaCorrecta } from "./depuracion-trabajadores-calculo";
+// Marca «Es correcto» todos los avisos «por revisar» (para probar la aprobación sin tocar las fechas).
+const marcarTodo = (d) => inconsistenciasPersona(d, { hoy: "2026-12-09" }).filter((i) => i.marcable).reduce((acc, i) => marcarFechaCorrecta(acc, i.id, "ok", "X", "t", "2026-12-09").doc, d);
 import { cargoVigente, areaVigente } from "./depuracion-trabajadores-calculo";
 
 test("cargo y área: la corrección manda, se guarda con la revisión y la recarga no la pisa", () => {
@@ -535,7 +540,7 @@ test("separar período: guarda lo que decía la base en baseOriginal y los años
 });
 
 test("aprobado: la empresa tampoco se puede corregir", () => {
-  const ap = aprobarPersona(aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", tipoNomina: "Destajo" }, "X", "t").doc, "Xiomara", "t");
+  const ap = aprobarPersona(marcarTodo(aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", tipoNomina: "Destajo" }, "X", "t").doc), "Xiomara", "t");
   expect(ap.ok).toBe(true);
   expect(aplicarRevision(ap.doc, "INDUTEX|2022", { estado: "Corregido", empresa: "YANKO" }, "X", "t").ok).toBe(false);
 });
@@ -605,7 +610,159 @@ test("cambiar empresa del período: valida, avisa cruce y respeta el bloqueo", (
   const solapado = aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2022-05-23", retiroOk: "2024-06-30" }, "X", "t").doc;
   const r = cambiarEmpresaPeriodo(solapado, "INDUTEX|2022", "YANKO", "X", "t");
   expect(r.avisos.length).toBe(1);
-  const ap = aprobarPersona(aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", tipoNomina: "Destajo" }, "X", "t").doc, "Xiomara", "t");
+  const ap = aprobarPersona(marcarTodo(aplicarRevision(confirmada(), "INDUTEX|2022", { estado: "Confirmado", ingresoOk: "2022-05-23", tipoNomina: "Destajo" }, "X", "t").doc), "Xiomara", "t");
   expect(ap.ok).toBe(true);
   expect(cambiarEmpresaPeriodo(ap.doc, "INDUTEX|2022", "YANKO", "X", "t").ok).toBe(false);
 });
+
+// ---- Fechas que no concuerdan (orden cronológico) ----
+import { resumenFechas, etiquetasPorPeriodo, quitarMarcaFecha } from "./depuracion-trabajadores-calculo";
+const HOY = "2026-12-09";
+const perF = (empresa, ingreso, retiro, extra = {}) => {
+  const pa = extra.primerAnio || Number(String(ingreso || "2020").slice(0, 4));
+  return { clave: `${empresa}|${pa}|${ingreso}`, empresa, primerAnio: pa, ultimoAnio: extra.ultimoAnio || (retiro ? Number(retiro.slice(0, 4)) : pa), ingreso, retiro: retiro || "", revision: { estado: "Pendiente", ingresoOk: "", retiroOk: "" }, ...extra };
+};
+const docF = (...periodos) => ({ cedula: "1", nombre: "X", periodos });
+const reglas = (d, o = {}) => inconsistenciasPersona(d, { hoy: HOY, ...o }).map((i) => i.regla);
+
+test("fechas: retiro antes del ingreso y fechas imposibles son errores", () => {
+  const d = docF(perF("INDUTEX", "2023-03-15", "2023-01-10"));
+  const it = inconsistenciasPersona(d, { hoy: HOY });
+  expect(it.map((i) => i.regla)).toEqual(["retiro_antes"]);
+  expect(it[0]).toMatchObject({ gravedad: "error", marcable: false, resuelto: false, corto: "Indutex: retiro antes del ingreso" });
+  expect(it[0].detalle).toBe("Indutex: ingresó el 15/03/2023 y se retiró el 10/01/2023.");
+  expect(it[0].etiquetas).toEqual({ [d.periodos[0].clave]: "Retiro antes del ingreso" });
+  const fut = inconsistenciasPersona(docF(perF("YANKO", "2027-01-05", "")), { hoy: HOY });
+  expect(fut.map((i) => i.regla)).toEqual(["fecha_imposible"]);
+  expect(fut[0].detalle).toMatch(/el ingreso \(05\/01\/2027\) está en el futuro/);
+  const viejo = inconsistenciasPersona(docF(perF("YANKO", "1975-01-05", "")), { hoy: HOY });
+  expect(viejo[0].detalle).toMatch(/es de antes de 1980/);
+  expect(reglas(docF(perF("YANKO", "2024-01-05", "2024-12-31")))).toEqual([]);
+});
+
+test("fechas: dos períodos al mismo tiempo; el cambio de empresa el mismo día no cuenta", () => {
+  const mismoDia = docF(perF("INDUTEX", "2022-01-10", "2022-11-30"), perF("YANKO", "2022-11-30", ""));
+  expect(reglas(mismoDia)).toEqual([]);
+  const cruce = docF(perF("INDUTEX", "2022-01-10", "2023-03-31"), perF("YANKO", "2023-03-01", "2024-02-01"));
+  const it = inconsistenciasPersona(cruce, { hoy: HOY });
+  expect(it.map((i) => i.regla)).toEqual(["cruce"]);
+  expect(it[0]).toMatchObject({ gravedad: "revisar", marcable: true });
+  expect(it[0].detalle).toMatch(/vigentes a la vez desde el 01\/03\/2023 hasta el 31\/03\/2023/);
+  expect(it[0].etiquetas).toEqual({ [cruce.periodos[0].clave]: "Se cruza con Industrias Yanko", [cruce.periodos[1].clave]: "Se cruza con Indutex" });
+  const repetido = inconsistenciasPersona(docF(perF("YANKO", "2024-01-09", ""), perF("YANKO", "2024-02-02", "2024-06-15")), { hoy: HOY });
+  expect(repetido[0].regla).toBe("cruce");
+  expect(repetido[0].detalle).toMatch(/Puede que el período esté repetido/);
+});
+
+test("fechas: sigue vinculado en una empresa y ya empezó otra", () => {
+  const d = docF(perF("INDUTEX", "2023-03-15", ""), perF("YANKO", "2024-09-10", ""));
+  const it = inconsistenciasPersona(d, { hoy: HOY });
+  expect(it.map((i) => i.regla)).toEqual(["sigue_vinculado"]); // no se repite como «dos períodos»
+  expect(it[0].detalle).toMatch(/Industrias Yanko empezó el 10\/09\/2024 y Indutex no tiene fecha de retiro/);
+  expect(it[0].etiquetas[d.periodos[0].clave]).toBe("Sin retiro y empezó otro");
+  expect(it[0].etiquetas[d.periodos[1].clave]).toBe("Se cruza con Indutex");
+});
+
+test("fechas: aparece en archivos de Contabilidad fuera de sus fechas (salvo fechas corregidas a propósito)", () => {
+  const p = perF("YANKO", "2022-01-10", "2024-06-30", { primerAnio: 2022, ultimoAnio: 2025 });
+  const it = inconsistenciasPersona(docF(p), { hoy: HOY });
+  expect(it.map((i) => i.regla)).toEqual(["fuera_de_fechas"]);
+  expect(it[0].detalle).toBe("Industrias Yanko: tiene retiro el 30/06/2024, pero Contabilidad lo mostró en el archivo de 2025.");
+  // el ingreso también cuenta
+  const ant = inconsistenciasPersona(docF(perF("YANKO", "2023-02-01", "", { primerAnio: 2022, ultimoAnio: 2024 })), { hoy: HOY });
+  expect(ant[0].detalle).toMatch(/ingreso el 01\/02\/2023, pero Contabilidad lo mostró en el archivo de 2022/);
+  // confirmado con las mismas fechas de la base: sigue avisando
+  const igual = { ...p, revision: { estado: "Confirmado", ingresoOk: "2022-01-10", retiroOk: "2024-06-30" } };
+  expect(reglas(docF(igual))).toEqual(["fuera_de_fechas"]);
+  // fechas corregidas a propósito: no avisa
+  const corr = { ...p, revision: { estado: "Corregido", ingresoOk: "2022-01-10", retiroOk: "2025-06-30" } };
+  expect(reglas(docF(corr))).toEqual([]);
+  // agregado a mano o de ATLAS: no hay archivo de Contabilidad
+  expect(reglas(docF({ ...p, origen: "Agregado a mano" }))).toEqual([]);
+  expect(reglas(docF({ ...p, fuentes: "ATLAS (ficha del trabajador)" }))).toEqual([]);
+});
+
+test("fechas: períodos en desorden, hueco largo y ATLAS dice otra fecha", () => {
+  const a = perF("INDUTEX", "2022-05-01", "2022-12-31", { primerAnio: 2020, ultimoAnio: 2022 });
+  const b = perF("YANKO", "2021-02-01", "2021-12-31", { primerAnio: 2021, ultimoAnio: 2021 });
+  const it = inconsistenciasPersona(docF(a, b), { hoy: HOY });
+  expect(it.map((i) => i.regla)).toContain("desorden");
+  expect(it.find((i) => i.regla === "desorden").gravedad).toBe("revisar");
+  // en orden: no avisa
+  expect(reglas(docF(perF("INDUTEX", "2020-01-01", "2020-12-31"), perF("YANKO", "2021-02-01", "")))).toEqual([]);
+  // hueco de más de 1 año: informativo; de menos, nada
+  const h = inconsistenciasPersona(docF(perF("INDUTEX", "2019-01-01", "2020-01-01"), perF("YANKO", "2021-06-01", "")), { hoy: HOY });
+  expect(h.map((i) => i.regla)).toEqual(["hueco"]);
+  expect(h[0]).toMatchObject({ gravedad: "info", marcable: false });
+  expect(h[0].detalle).toMatch(/pasó más de 1 año \(1 año y 5 meses\)/);
+  expect(reglas(docF(perF("INDUTEX", "2019-01-01", "2020-01-01"), perF("YANKO", "2020-12-31", "")))).toEqual([]);
+  // ATLAS: solo si hay ficha y el período toca el año de hoy
+  const act = perF("YANKO", "2026-03-01", "", { primerAnio: 2026, ultimoAnio: 2026 });
+  expect(reglas(docF(act))).toEqual([]);
+  const at = inconsistenciasPersona(docF(act), { hoy: HOY, atlas: { fechaIngreso: "2026-02-01", fechaRetiro: "" } });
+  expect(at.map((i) => i.regla)).toEqual(["atlas_otra_fecha"]);
+  expect(at[0].detalle).toBe("Industrias Yanko: en ATLAS el ingreso es 01/02/2026 (aquí 01/03/2026).");
+  expect(inconsistenciasPersona(docF(act), { hoy: HOY, atlas: { fechaIngreso: "2026-03-01", fechaRetiro: "" } })).toEqual([]);
+  expect(reglas(docF(perF("YANKO", "2020-03-01", "2021-01-01")), { atlas: { fechaIngreso: "2026-02-01" } })).toEqual([]);
+});
+
+test("fechas: «Es correcto» solo vale para «por revisar», guarda quién y cuándo, y se pierde si cambian las fechas", () => {
+  const d = docF(perF("INDUTEX", "2023-03-15", ""), perF("YANKO", "2024-09-10", ""));
+  const it = inconsistenciasPersona(d, { hoy: HOY })[0];
+  const r = marcarFechaCorrecta(d, it.id, " cambio de contrato ", "Xiomara", "2026-12-09T10:00:00Z", HOY);
+  expect(r.ok).toBe(true);
+  const rev = inconsistenciasPersona(r.doc, { hoy: HOY })[0];
+  expect(rev).toMatchObject({ resuelto: true, nota: "cambio de contrato", por: "Xiomara", cuando: "2026-12-09T10:00:00Z" });
+  const f = resumenFechas(r.doc, { hoy: HOY });
+  expect(f).toMatchObject({ errores: 0, porRevisar: 0, revisadas: 1, estado: "ok" });
+  expect(etiquetasPorPeriodo(f.items)).toEqual({}); // revisado: ya no marca el título
+  expect(etiquetasPorPeriodo(resumenFechas(d, { hoy: HOY }).items)[d.periodos[1].clave]).toEqual([{ texto: "Se cruza con Indutex", gravedad: "revisar" }]);
+  // quitar la marca lo vuelve a dejar por revisar
+  expect(resumenFechas(quitarMarcaFecha(r.doc, it.id).doc, { hoy: HOY }).porRevisar).toBe(1);
+  // si la fecha cambia, el aviso es otro y vuelve a salir
+  const cambiado = { ...r.doc, periodos: [{ ...r.doc.periodos[0], ingreso: "2023-04-01" }, r.doc.periodos[1]] };
+  expect(resumenFechas(cambiado, { hoy: HOY }).porRevisar).toBe(1);
+  // errores, informativos y avisos que ya no existen no se marcan
+  const err = docF(perF("INDUTEX", "2023-03-15", "2023-01-10"));
+  const e0 = inconsistenciasPersona(err, { hoy: HOY })[0];
+  expect(marcarFechaCorrecta(err, e0.id, "", "X", "t", HOY)).toMatchObject({ ok: false, error: expect.stringMatching(/se corrige en el período/) });
+  const hueco = docF(perF("INDUTEX", "2019-01-01", "2020-01-01"), perF("YANKO", "2021-06-01", ""));
+  expect(marcarFechaCorrecta(hueco, inconsistenciasPersona(hueco, { hoy: HOY })[0].id, "", "X", "t", HOY).error).toMatch(/solo informativo/);
+  expect(marcarFechaCorrecta(d, "no-existe", "", "X", "t", HOY).ok).toBe(false);
+  // aprobado: bloqueado
+  expect(marcarFechaCorrecta({ ...d, aprobacion: { por: "X" } }, it.id, "", "X", "t", HOY).ok).toBe(false);
+});
+
+test("fechas: errores y avisos por revisar impiden aprobar; los informativos no", () => {
+  const ok = (e) => ({ ...e, revision: { estado: "Confirmado", ingresoOk: e.ingreso, retiroOk: e.retiro, evidencia: "", nota: "", por: "X", cuando: "t" }, tipoNominaOk: "Fiscal" });
+  const conError = { ...docF(ok(perF("INDUTEX", "2023-03-15", "2023-01-10"))), revisar: [] };
+  const m1 = motivosSinAprobar(conError, { hoy: HOY });
+  expect(m1).toEqual(["Hay 1 error de fechas: «Indutex: retiro antes del ingreso»."]);
+  expect(aprobarPersona(conError, "X", "t", { hoy: HOY }).ok).toBe(false);
+  const dosAvisos = { ...docF(ok(perF("INDUTEX", "2023-03-15", "")), ok(perF("YANKO", "2024-09-10", "")), ok(perF("YANKO", "2024-10-10", "2024-12-31"))), revisar: [] };
+  expect(motivosSinAprobar(dosAvisos, { hoy: HOY })).toEqual(["Quedan 3 avisos de fechas por revisar: márcalos «Es correcto» (con nota) o corrige las fechas."]);
+  const marcado = marcarTodo(dosAvisos);
+  expect(motivosSinAprobar(marcado, { hoy: HOY })).toEqual([]);
+  expect(aprobarPersona(marcado, "X", "t", { hoy: HOY }).ok).toBe(true);
+  // solo informativo (hueco largo): se puede aprobar
+  const hueco = { ...docF(ok(perF("INDUTEX", "2019-01-01", "2020-01-01")), ok(perF("YANKO", "2021-06-01", ""))), revisar: [] };
+  expect(motivosSinAprobar(hueco, { hoy: HOY })).toEqual([]);
+});
+
+test("fechas: filtro de la lista y la base recargada no pierde las marcas", () => {
+  const malo = { ...docF(perF("INDUTEX", "2023-03-15", "2023-01-10")), cedula: "1", nombre: "A" };
+  const aviso = { ...docF(perF("INDUTEX", "2023-03-15", ""), perF("YANKO", "2024-09-10", "")), cedula: "2", nombre: "B" };
+  const bien = { ...docF(perF("INDUTEX", "2020-01-01", "2020-12-31")), cedula: "3", nombre: "C" };
+  const lista = [malo, aviso, bien];
+  const cedulas = (f) => filtrarPersonas(lista, { fechas: f }).map((d) => d.cedula).sort();
+  expect(cedulas("errores")).toEqual(["1"]);
+  expect(cedulas("avisos")).toEqual(["1", "2"]);
+  expect(cedulas("orden")).toEqual(["3"]);
+  expect(cedulas("")).toEqual(["1", "2", "3"]);
+  // las marcas «Es correcto» sobreviven a subir otra vez la base de Contabilidad
+  const marcado = marcarFechaCorrecta(base2(), inconsistenciasPersona(base2(), { hoy: HOY })[0].id, "ok", "X", "t", HOY).doc;
+  expect(marcado.inconsistenciasOk.length).toBe(1);
+  const otra = fusionarPersona(marcado, armarPersonas(periodosDesdeFilas([filaP(), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "09/01/2024", Cargo: "Operario" })]), [])["12345678"]);
+  expect(otra.doc.inconsistenciasOk).toEqual(marcado.inconsistenciasOk);
+});
+function base2() { return fusionarPersona(null, base()).doc; }

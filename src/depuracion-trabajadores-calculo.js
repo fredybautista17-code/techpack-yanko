@@ -175,7 +175,7 @@ export function fusionarPersona(existente, nueva, cuando = "") {
   });
   (prev.revisar || []).forEach((r) => { if (!idsNuevos.has(r.id)) revisar.push(r); });
   const nombre = nueva.nombre || prev.nombre || "";
-  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar, ...(prev.historialAprobacion ? { historialAprobacion: prev.historialAprobacion } : {}) });
+  const doc = derivados({ cedula: nueva.cedula || prev.cedula, nombre, periodos: ordenarPeriodos(periodos), revisar, ...(prev.historialAprobacion ? { historialAprobacion: prev.historialAprobacion } : {}), ...(prev.inconsistenciasOk ? { inconsistenciasOk: prev.inconsistenciasOk } : {}) });
   const cambio = !existente || nuevos > 0 || actualizados > 0 || revisarNuevos > 0 || nombre !== (prev.nombre || "");
   return { doc, nuevos, actualizados, revisarNuevos, cambio };
 }
@@ -531,8 +531,162 @@ export function quitarPeriodo(doc, clave) {
   return { ok: true, error: "", doc: derivados({ ...doc, periodos: (doc.periodos || []).filter((x) => x.clave !== clave) }) };
 }
 
+// ---- Fechas que no concuerdan (2026-12-09, a pedido de Fredy) ----
+// Se calculan al leer, con las fechas que valen hoy: NO cambian ningún dato. «Es correcto» (solo para «por revisar») se guarda en `inconsistenciasOk`.
+// Gravedad: «error» (hay que corregir), «revisar» (corregir o marcar «Es correcto»; ambos impiden aprobar) e «info» (se ve, no impide aprobar).
+const ANIO_MIN_FECHA = 1980;
+const SIN_FIN = "9999-12-31";
+const DIAS_HUECO = 365;
+const hoyLocalISO = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
+const diasEntre = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86400000);
+const ORDEN_GRAVEDAD = { error: 0, revisar: 1, info: 2 };
+
+// Devuelve la lista de avisos: { id, regla, gravedad, titulo, corto, detalle, claves, etiquetas{clave: texto corto}, marcable, resuelto, nota, por, cuando }.
+// opts: { atlas (ficha de ATLAS de la persona, para el aviso informativo), hoy («aaaa-mm-dd») }.
+export function inconsistenciasPersona(doc, { atlas = null, hoy = hoyLocalISO() } = {}) {
+  const ps = (doc && doc.periodos) || [];
+  const marcas = new Map(((doc && doc.inconsistenciasOk) || []).map((m) => [m.id, m]));
+  const datos = ps.map((p) => ({ p, v: fechasVigentes(p) }));
+  const nombreP = (p) => nombreEmpresa(empresaVigente(p));
+  const rango = (v) => `${fmtFecha(v.ingreso)} → ${v.retiro ? fmtFecha(v.retiro) : "sigue vinculado"}`;
+  const items = [];
+  const agregar = (regla, gravedad, titulo, corto, detalle, partes, etiquetas, extra = "") => {
+    const firma = partes.map(({ p, v }) => `${p.clave}:${v.ingreso}:${v.retiro}`).sort().join("|");
+    const id = `${regla}-${hash(`${firma}|${extra}`)}`;
+    const m = marcas.get(id);
+    const marcable = gravedad === "revisar";
+    items.push({ id, regla, gravedad, titulo, corto, detalle, claves: partes.map(({ p }) => p.clave), etiquetas: etiquetas || {}, marcable, resuelto: !!(m && marcable), nota: m && marcable ? m.nota || "" : "", por: m && marcable ? m.por || "" : "", cuando: m && marcable ? m.cuando || "" : "" });
+  };
+
+  // 1 y 2: un período solo
+  datos.forEach(({ p, v }) => {
+    const nom = nombreP(p);
+    if (v.ingreso && v.retiro && v.retiro < v.ingreso) {
+      agregar("retiro_antes", "error", "Retiro antes del ingreso", `${nom}: retiro antes del ingreso`, `${nom}: ingresó el ${fmtFecha(v.ingreso)} y se retiró el ${fmtFecha(v.retiro)}.`, [{ p, v }], { [p.clave]: "Retiro antes del ingreso" });
+    }
+    const raras = [["el ingreso", v.ingreso], ["el retiro", v.retiro]].filter(([, f]) => f && (f > hoy || Number(f.slice(0, 4)) < ANIO_MIN_FECHA));
+    if (raras.length) {
+      const txtRaras = raras.map(([c, f]) => `${c} (${fmtFecha(f)}) ${f > hoy ? "está en el futuro" : `es de antes de ${ANIO_MIN_FECHA}`}`).join(" y ");
+      agregar("fecha_imposible", "error", "Fecha imposible", `${nom}: fecha imposible`, `${nom}: ${txtRaras}.`, [{ p, v }], { [p.clave]: "Fecha imposible" });
+    }
+  });
+
+  const validos = datos.filter(({ v }) => v.ingreso && !(v.retiro && v.retiro < v.ingreso));
+
+  // 3 y 4: períodos que coinciden en el tiempo (el cambio de empresa el mismo día no cuenta)
+  for (let i = 0; i < validos.length; i++) {
+    for (let j = i + 1; j < validos.length; j++) {
+      const A = validos[i], B = validos[j];
+      const finA = A.v.retiro || SIN_FIN, finB = B.v.retiro || SIN_FIN;
+      if (!(A.v.ingreso < finB && B.v.ingreso < finA)) continue;
+      const [E, L] = A.v.ingreso <= B.v.ingreso ? [A, B] : [B, A];
+      const nE = nombreP(E.p), nL = nombreP(L.p);
+      const mismaEmpresa = empresaVigente(E.p) === empresaVigente(L.p);
+      if (!E.v.retiro && L.v.ingreso > E.v.ingreso && !mismaEmpresa) {
+        agregar("sigue_vinculado", "revisar", "Sigue vinculado, pero empezó otro", `${nE} sigue vinculado y empezó ${nL}`,
+          `${nE} (${rango(E.v)}) y ${nL} (${rango(L.v)}): ${nL} empezó el ${fmtFecha(L.v.ingreso)} y ${nE} no tiene fecha de retiro. Si cambió de empresa, el primero debería tener retiro.`,
+          [E, L], { [E.p.clave]: "Sin retiro y empezó otro", [L.p.clave]: `Se cruza con ${nE}` });
+      } else {
+        const fin = finA < finB ? finA : finB;
+        agregar("cruce", "revisar", "Dos períodos al mismo tiempo", `${nE} y ${nL} al mismo tiempo`,
+          `${nE} (${rango(E.v)}) y ${nL} (${rango(L.v)}) están vigentes a la vez desde el ${fmtFecha(L.v.ingreso)}${fin !== SIN_FIN ? ` hasta el ${fmtFecha(fin)}` : ""}.${mismaEmpresa ? " Puede que el período esté repetido." : ""}`,
+          [E, L], { [E.p.clave]: mismaEmpresa ? `Se cruza con otro período de ${nE}` : `Se cruza con ${nL}`, [L.p.clave]: mismaEmpresa ? `Se cruza con otro período de ${nL}` : `Se cruza con ${nE}` });
+      }
+    }
+  }
+
+  // 5: aparece en archivos de Contabilidad fuera de sus fechas (solo períodos de la base; si se corrigieron las fechas a propósito, no avisa)
+  datos.forEach(({ p, v }) => {
+    if (p.origen || String(p.fuentes || "").startsWith("ATLAS")) return;
+    const r = p.revision || {};
+    const conf = r.estado === "Confirmado" || r.estado === "Corregido";
+    if (conf && ((r.ingresoOk || "") !== (p.ingreso || "") || (r.retiroOk || "") !== (p.retiro || ""))) return;
+    const partes = [];
+    if (v.retiro && p.ultimoAnio && p.ultimoAnio > Number(v.retiro.slice(0, 4))) partes.push(`tiene retiro el ${fmtFecha(v.retiro)}, pero Contabilidad lo mostró en el archivo de ${p.ultimoAnio}`);
+    if (v.ingreso && p.primerAnio && p.primerAnio < Number(v.ingreso.slice(0, 4))) partes.push(`tiene ingreso el ${fmtFecha(v.ingreso)}, pero Contabilidad lo mostró en el archivo de ${p.primerAnio}`);
+    if (partes.length) {
+      const nom = nombreP(p);
+      agregar("fuera_de_fechas", "revisar", "Aparece en archivos fuera de sus fechas", `${nom}: aparece en archivos fuera de sus fechas`, `${nom}: ${partes.join(" y ")}.`, [{ p, v }], { [p.clave]: "Fuera de fechas en los archivos" }, `${p.primerAnio}-${p.ultimoAnio}`);
+    }
+  });
+
+  // 6: el orden por año de la base no coincide con el orden de las fechas de ingreso
+  for (let i = 0; i < validos.length; i++) {
+    for (let j = i + 1; j < validos.length; j++) {
+      const A = validos[i], B = validos[j];
+      const ya = aniosVigentes(A.p).primero, yb = aniosVigentes(B.p).primero;
+      if (!ya || !yb || ya === yb || A.v.ingreso === B.v.ingreso) continue;
+      if ((ya < yb) === (A.v.ingreso < B.v.ingreso)) continue;
+      const [primeroAnio, otro] = ya < yb ? [A, B] : [B, A];
+      agregar("desorden", "revisar", "Períodos en desorden", `${etiquetaPeriodo(primeroAnio.p)} y ${etiquetaPeriodo(otro.p)} en desorden`,
+        `Por los años de la base «${etiquetaPeriodo(primeroAnio.p)}» va primero, pero su ingreso (${fmtFecha(primeroAnio.v.ingreso)}) es posterior al de «${etiquetaPeriodo(otro.p)}» (${fmtFecha(otro.v.ingreso)}).`,
+        [A, B], { [A.p.clave]: "Fuera de orden", [B.p.clave]: "Fuera de orden" });
+    }
+  }
+
+  // 7: hueco largo entre períodos (informativo)
+  const orden = [...validos].sort((a, b) => a.v.ingreso.localeCompare(b.v.ingreso));
+  let finPrev = null, dePrev = null;
+  orden.forEach((cur) => {
+    if (finPrev && finPrev !== SIN_FIN && cur.v.ingreso > finPrev && diasEntre(finPrev, cur.v.ingreso) > DIAS_HUECO) {
+      agregar("hueco", "info", "Hueco largo entre períodos", `${nombreP(dePrev.p)} y ${nombreP(cur.p)}: hueco largo`,
+        `Entre el retiro de ${nombreP(dePrev.p)} (${fmtFecha(finPrev)}) y el ingreso de ${nombreP(cur.p)} (${fmtFecha(cur.v.ingreso)}) pasó más de 1 año (${duracionTexto(finPrev, cur.v.ingreso)}). Puede ser real.`, [dePrev, cur], {});
+    }
+    const fin = cur.v.retiro || SIN_FIN;
+    if (finPrev === null || fin > finPrev) { finPrev = fin; dePrev = cur; }
+  });
+
+  // 8: ATLAS dice otra fecha (informativo; solo el período que toca el año de hoy)
+  if (atlas) {
+    const anioHoy = Number(hoy.slice(0, 4));
+    const actuales = validos.filter(({ p }) => (aniosVigentes(p).ultimo || 0) >= anioHoy).sort((a, b) => b.v.ingreso.localeCompare(a.v.ingreso));
+    const act = actuales[0];
+    if (act) {
+      const ai = aISO(atlas.fechaIngreso), ar = aISO(atlas.fechaRetiro);
+      const dif = [];
+      if (ai && ai !== act.v.ingreso) dif.push(`el ingreso es ${fmtFecha(ai)} (aquí ${fmtFecha(act.v.ingreso)})`);
+      if (ar !== act.v.retiro) dif.push(`el retiro es ${ar ? fmtFecha(ar) : "—"} (aquí ${act.v.retiro ? fmtFecha(act.v.retiro) : "sin retiro"})`);
+      if (dif.length) agregar("atlas_otra_fecha", "info", "ATLAS dice otra fecha", `${nombreP(act.p)}: ATLAS dice otra fecha`, `${nombreP(act.p)}: en ATLAS ${dif.join(" y ")}.`, [act], {}, `${ai}|${ar}`);
+    }
+  }
+
+  return items.sort((a, b) => ORDEN_GRAVEDAD[a.gravedad] - ORDEN_GRAVEDAD[b.gravedad]);
+}
+
+// Resumen para la lista y para aprobar: cuenta solo lo que sigue sin resolver. estado: «error» | «revisar» | «ok».
+export function resumenFechas(doc, opts) {
+  const items = inconsistenciasPersona(doc, opts);
+  const pend = items.filter((i) => !i.resuelto);
+  const errores = pend.filter((i) => i.gravedad === "error").length;
+  const porRevisar = pend.filter((i) => i.gravedad === "revisar").length;
+  return { items, errores, porRevisar, revisadas: items.filter((i) => i.resuelto).length, informativos: items.filter((i) => i.gravedad === "info").length, estado: errores ? "error" : porRevisar ? "revisar" : "ok" };
+}
+
+// Etiquetas cortas por período (solo avisos sin resolver de error o por revisar): { [clavePeriodo]: [{ texto, gravedad }] }.
+export function etiquetasPorPeriodo(items) {
+  const m = {};
+  (items || []).filter((i) => !i.resuelto && i.gravedad !== "info").forEach((i) => {
+    Object.keys(i.etiquetas || {}).forEach((k) => { (m[k] = m[k] || []).push({ texto: i.etiquetas[k], gravedad: i.gravedad }); });
+  });
+  return m;
+}
+
+// «Es correcto»: solo para avisos «por revisar». Guarda quién y cuándo, con una nota opcional. No cambia ninguna fecha.
+export function marcarFechaCorrecta(doc, id, nota, usuario, cuando, hoy) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  const it = inconsistenciasPersona(doc, hoy ? { hoy } : {}).find((x) => x.id === id);
+  if (!it) return { ok: false, error: "Ese aviso ya no aplica: las fechas cambiaron." };
+  if (!it.marcable) return { ok: false, error: it.gravedad === "error" ? "Un error de fechas se corrige en el período; no se puede marcar como correcto." : "Este aviso es solo informativo." };
+  const resto = ((doc && doc.inconsistenciasOk) || []).filter((m) => m.id !== id);
+  return { ok: true, error: "", doc: { ...doc, inconsistenciasOk: [...resto, { id, regla: it.regla, nota: txt(nota), por: usuario || "", cuando: cuando || "" }] } };
+}
+export function quitarMarcaFecha(doc, id) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  return { ok: true, error: "", doc: { ...doc, inconsistenciasOk: ((doc && doc.inconsistenciasOk) || []).filter((m) => m.id !== id) } };
+}
+
 // Qué falta para aprobar (lista vacía = se puede aprobar).
-export function motivosSinAprobar(doc) {
+export function motivosSinAprobar(doc, opts) {
   const ms = [];
   const ps = (doc && doc.periodos) || [];
   if (!ps.length) ms.push("No tiene períodos.");
@@ -545,11 +699,17 @@ export function motivosSinAprobar(doc) {
     else if (est === "No se pudo confirmar") ms.push(`${et} está en «No se pudo confirmar».`);
     if (!tipoVigente(p)) ms.push(`${et} no tiene tipo de nómina.`);
   });
+  if (ps.length) {
+    const f = resumenFechas(doc, opts);
+    const errs = f.items.filter((i) => !i.resuelto && i.gravedad === "error");
+    if (errs.length) ms.push(errs.length === 1 ? `Hay 1 error de fechas: «${errs[0].corto}».` : `Hay ${errs.length} errores de fechas: ${errs.map((i) => `«${i.corto}»`).join(", ")}.`);
+    if (f.porRevisar) ms.push(f.porRevisar === 1 ? "Queda 1 aviso de fechas por revisar: márcalo «Es correcto» (con nota) o corrige las fechas." : `Quedan ${f.porRevisar} avisos de fechas por revisar: márcalos «Es correcto» (con nota) o corrige las fechas.`);
+  }
   return ms;
 }
-export function aprobarPersona(doc, usuario, cuando) {
+export function aprobarPersona(doc, usuario, cuando, opts) {
   if (estaBloqueada(doc)) return { ok: false, error: "Este trabajador ya está aprobado." };
-  const ms = motivosSinAprobar(doc);
+  const ms = motivosSinAprobar(doc, opts);
   if (ms.length) return { ok: false, error: `No se puede aprobar todavía: ${ms.join(" ")}` };
   return { ok: true, error: "", doc: { ...doc, aprobacion: { por: usuario || "", cuando: cuando || "" }, historialAprobacion: [...(doc.historialAprobacion || []), { accion: "Aprobado", por: usuario || "", cuando: cuando || "", nota: "" }] } };
 }
@@ -573,11 +733,19 @@ export const ROTULO_ESTADO = { aprobado: "Aprobado", confirmado: "Confirmado · 
 const ORDEN_ESTADO = { por_revisar: 0, pendiente: 1, no_confirmado: 2, confirmado: 3, aprobado: 4 };
 
 export const TIPO_SIN_DEFINIR = "__sin";
-export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "", tipo = "" } = {}) {
+// fechas: "errores" (con errores sin corregir) | "avisos" (con errores o avisos por revisar) | "orden" (sin ninguno).
+export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "", tipo = "", fechas = "" } = {}) {
   const t = sinAcentos(texto);
   const a = anio ? Number(anio) : null;
+  const hoy = fechas ? hoyLocalISO() : "";
   return (docs || [])
     .filter((d) => {
+      if (fechas) {
+        const f = resumenFechas(d, { hoy });
+        if (fechas === "errores" && f.estado !== "error") return false;
+        if (fechas === "avisos" && f.estado === "ok") return false;
+        if (fechas === "orden" && f.estado !== "ok") return false;
+      }
       if (t && !(sinAcentos(d.nombre).includes(t) || String(d.cedula || "").toLowerCase().includes(t))) return false;
       if (a && !(d.periodos || []).some((p) => { const v = aniosVigentes(p); return v.primero <= a && a <= v.ultimo; })) return false;
       if (empresa && !(d.periodos || []).some((p) => empresaVigente(p) === empresa)) return false;

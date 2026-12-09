@@ -5,6 +5,7 @@
 // (2026-12-07) Además: agregar y separar períodos a mano, tipo de nómina por período (Fiscal / Fiscal Destajo / Destajo) y «Aprobar trabajador» (depuración terminada, bloqueada).
 // (2026-12-07) La empresa y los años también se corrigen, SIN dañar la base: la corrección va en campos aparte (empresaOk, años derivados de las fechas), cada cambio queda en un registro
 // y «↩ Volver al dato de la base» deshace solo esa corrección. Las tarjetas de año de arriba se pueden pulsar para ver solo los períodos de ese año.
+// (2026-12-09) Avisos de fechas que no concuerdan (retiro antes del ingreso, períodos cruzados, hueco largo…): se calculan al leer, no cambian ningún dato; «Es correcto» queda registrado.
 // No muestra sueldos ni datos de contacto. Colección con prefijo nomina_ (las reglas de Firestore ya la bloquean al rol Cliente).
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch } from "firebase/firestore";
@@ -19,6 +20,7 @@ import {
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
   EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
+  inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
@@ -85,7 +87,7 @@ async function prepararArchivo(file) {
 // Un período. (2026-12-09, a pedido de Xiomara) El título muestra la empresa y las fechas que valen (no los años de los archivos de Contabilidad).
 // Pendiente: tabla para confirmar (dice Contabilidad / dice ATLAS / dato correcto). Confirmado o aprobado: ficha limpia con solo los datos confirmados;
 // «Ver de dónde salió cada dato» abre la comparación con Contabilidad y ATLAS.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa }) {
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [] }) {
   const [quitando, setQuitando] = useState("");
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
   const [editando, setEditando] = useState(false);
@@ -161,6 +163,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
           {verFicha ? <TipoTag tipo={tipoVigente(p)} /> : null}
           {corrEmpresa ? <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: C.yankoBg, color: C.yanko }}>Empresa corregida</span> : null}
           {p.origen ? <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 20, background: C.indutexBg, color: C.indutex }}>{origen}</span> : null}
+          {etiquetas.map((e) => <span key={e.texto} title="Aviso de fechas: mira el cuadro «Fechas que no concuerdan» arriba" style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: e.gravedad === "error" ? C.redBg : C.amberBg, color: e.gravedad === "error" ? C.red : C.amber }}>⚠ {e.texto}</span>)}
           {!verFicha && !confirmado && !bloqueado ? (
             <button type="button" disabled={ocupado} onClick={() => { setEmpresaNueva(empresaVigente(p)); setCambiandoEmpresa((x) => !x); }} style={{ border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>¿No es esta empresa? Cambiar</button>
           ) : null}
@@ -449,7 +452,35 @@ function SepararModal({ d, p, onGuardar, onCerrar }) {
   );
 }
 
-function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir }) {
+// Un aviso de fechas. Error: se corrige en el período. Por revisar: se corrige o se marca «Es correcto» (con nota opcional). Informativo: solo se ve.
+function AvisoFecha({ it, ocupado, bloqueado, onIr, onMarcar, onQuitar }) {
+  const [nota, setNota] = useState("");
+  const col = it.resuelto || it.gravedad === "info" ? { bg: C.gris, fg: C.slate } : it.gravedad === "error" ? { bg: C.redBg, fg: C.red } : { bg: C.amberBg, fg: C.amber };
+  const rotulo = it.resuelto ? "Revisado" : it.gravedad === "error" ? "Error" : it.gravedad === "revisar" ? "Revisar" : "Informativo";
+  return (
+    <div style={{ background: col.bg, color: col.fg, borderRadius: 10, padding: "10px 13px", marginTop: 8, fontSize: 13, display: "flex", gap: 10, justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap" }}>
+      <div style={{ flex: "1 1 300px", minWidth: 0 }}>
+        <span style={{ display: "inline-block", fontSize: 10.5, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", borderRadius: 20, padding: "1px 9px", marginRight: 6, background: col.fg, color: C.white }}>{rotulo}</span>
+        <b style={{ fontSize: 13.5 }}>{it.titulo}</b>
+        <div style={{ marginTop: 3, lineHeight: 1.45 }}>{it.detalle}</div>
+        {it.resuelto ? (
+          <div style={{ marginTop: 5, fontSize: 12 }}>
+            ✓ Marcado como correcto por {it.por || "—"}{it.cuando ? ` · ${fmtFecha(String(it.cuando).slice(0, 10))}` : ""}{it.nota ? ` · «${it.nota}»` : ""}{" "}
+            <button type="button" disabled={ocupado || bloqueado} onClick={() => onQuitar(it.id)} style={{ border: "none", background: "transparent", color: col.fg, textDecoration: "underline", cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>Quitar marca</button>
+          </div>
+        ) : it.marcable ? (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+            <input value={nota} onChange={(e) => setNota(e.target.value)} disabled={ocupado || bloqueado} placeholder="Nota: por qué es correcto (opcional)" aria-label="Nota del aviso" style={{ ...campo, flex: "1 1 220px", width: "auto" }} />
+            <button type="button" disabled={ocupado || bloqueado} onClick={() => onMarcar(it.id, nota)} style={boton("claro")}>Es correcto</button>
+          </div>
+        ) : it.gravedad === "error" ? <div style={{ marginTop: 4, fontSize: 12 }}>Se corrige en el período (escribe la fecha correcta y guarda).</div> : null}
+      </div>
+      <button type="button" onClick={() => onIr(it.claves[0])} style={{ ...boton("claro"), height: 30, fontSize: 12.5 }}>Ir al período</button>
+    </div>
+  );
+}
+
+function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha }) {
   const linea = lineaDeTiempo(d);
   const tras = traslados(d);
   const est = estadoPersona(d);
@@ -466,7 +497,15 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
     setAnioSel((a) => (a === y ? null : y));
     if (typeof window !== "undefined" && window.innerWidth < 760 && bloquePeriodos.current && bloquePeriodos.current.scrollIntoView) bloquePeriodos.current.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  const motivos = bloqueado ? [] : motivosSinAprobar(d);
+  const hoy = hoyBogotaISO();
+  const motivos = bloqueado ? [] : motivosSinAprobar(d, { hoy });
+  const fechas = inconsistenciasPersona(d, { atlas, hoy });
+  const etiquetasP = etiquetasPorPeriodo(fechas);
+  const pendFechas = fechas.filter((i) => !i.resuelto && i.gravedad !== "info").length;
+  function irAlPeriodo(clave) {
+    setAnioSel(null);
+    setTimeout(() => { const el = typeof document !== "undefined" ? document.getElementById(`per-${d.id}-${clave}`) : null; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 60);
+  }
   const [modal, setModal] = useState(null); // { tipo: "agregar" } | { tipo: "separar", p }
   const [reabriendo, setReabriendo] = useState(false);
   const [notaReabrir, setNotaReabrir] = useState("");
@@ -540,6 +579,13 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
           <button type="button" disabled={ocupado || bloqueado} style={{ ...boton("claro"), height: 28, fontSize: 12 }} onClick={() => onResolver(r.id)}>Ya lo revisé</button>
         </div>
       ))}
+      {fechas.length ? (
+        <div style={{ border: `1.5px solid ${pendFechas ? C.amber : C.border}`, borderRadius: 12, padding: "10px 12px", margin: "10px 0" }}>
+          <b style={{ fontSize: 14, color: pendFechas ? C.amber : C.slate }}>{pendFechas ? `⚠ Fechas que no concuerdan (${pendFechas})` : "Avisos de fechas (informativos o ya revisados)"}</b>
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 2 }}>Se calculan solas con las fechas que valen; no cambian ningún dato.</div>
+          {fechas.map((it) => <AvisoFecha key={it.id} it={it} ocupado={ocupado} bloqueado={bloqueado} onIr={irAlPeriodo} onMarcar={onMarcarFecha} onQuitar={onQuitarMarcaFecha} />)}
+        </div>
+      ) : null}
       <div ref={bloquePeriodos} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <b style={{ fontSize: 13.5, color: C.ink }}>{bloqueado ? "Detalle de cada período" : "Períodos de trabajo"} ({verAnio ? `${periodosVista.length} de ${(d.periodos || []).length}` : (d.periodos || []).length})</b>
@@ -552,7 +598,7 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
         </div>
         <button type="button" disabled={ocupado || bloqueado} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar" })}>➕ Agregar período</button>
       </div>
-      {periodosVista.map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bloqueado ? "b" : ""}`} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} onCambiarEmpresa={onCambiarEmpresa} />)}
+      {periodosVista.map((p) => <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bloqueado ? "b" : ""}`} id={`per-${d.id}-${p.clave}`}><EditorPeriodo etiquetas={etiquetasP[p.clave] || []} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} onCambiarEmpresa={onCambiarEmpresa} /></div>)}
       {avisoCruce ? <div style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", marginTop: 10, fontSize: 12.5 }}>⚠ {avisoCruce} Quedó guardado; es solo un aviso para que revises si el período está repetido o falta separarlo.</div> : null}
       {error ? <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>{error}</div> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
@@ -596,7 +642,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const { lista: trabajadores } = useColeccion("nomina_trabajadores");
   const { lista: soportes } = useColeccion(COL_SOPORTES);
   const [subiendoClave, setSubiendoClave] = useState("");
-  const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "", tipo: "" });
+  const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "", tipo: "", fechas: "" });
   const [selId, setSelId] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
@@ -612,6 +658,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const lista = useMemo(() => filtrarPersonas(docs, filtros), [docs, filtros]);
   const anios = useMemo(() => aniosDisponibles(docs), [docs]);
   const conteo = useMemo(() => { const c = { por_revisar: 0, pendiente: 0, no_confirmado: 0, confirmado: 0, aprobado: 0 }; docs.forEach((d) => { c[estadoPersona(d)]++; }); return c; }, [docs]);
+  const fechasPorId = useMemo(() => { const m = {}; const hoy = hoyBogotaISO(); docs.forEach((d) => { m[d.id] = resumenFechas(d, { hoy }); }); return m; }, [docs]);
   const sel = mapaDocs[selId] || null;
 
   async function guardar(id, docObj) {
@@ -693,8 +740,18 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     if (!r.ok) setError(r.error);
   }
   async function aprobarFn() {
-    const r = await guardarYDevolver(aprobarPersona(sel, quien, ahora()));
+    const r = await guardarYDevolver(aprobarPersona(sel, quien, ahora(), { hoy: hoyBogotaISO() }));
     if (!r.ok) setError(r.error);
+  }
+  function marcarFechaFn(id, nota) {
+    const r = marcarFechaCorrecta(sel, id, nota, quien, ahora(), hoyBogotaISO());
+    if (!r.ok) { setError(r.error); return; }
+    setError(""); guardar(sel.id, r.doc);
+  }
+  function quitarMarcaFechaFn(id) {
+    const r = quitarMarcaFecha(sel, id);
+    if (!r.ok) { setError(r.error); return; }
+    setError(""); guardar(sel.id, r.doc);
   }
   const reabrirFn = (nota) => guardarYDevolver(reabrirPersona(sel, nota, quien, ahora()));
 
@@ -824,6 +881,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                   <select value={filtros.anio} onChange={(e) => setFiltros((f) => ({ ...f, anio: e.target.value }))} style={campo} aria-label="Año"><option value="">Año: todos</option>{anios.map((a) => <option key={a} value={a}>{a}</option>)}</select>
                   <select value={filtros.empresa} onChange={(e) => setFiltros((f) => ({ ...f, empresa: e.target.value }))} style={campo} aria-label="Empresa"><option value="">Empresa: todas</option><option value="INDUTEX">Indutex</option><option value="YANKO">Industrias Yanko</option></select>
                   <select value={filtros.tipo} onChange={(e) => setFiltros((f) => ({ ...f, tipo: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Tipo de nómina"><option value="">Tipo de nómina: todos</option>{TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}<option value={TIPO_SIN_DEFINIR}>Sin definir</option></select>
+                  <select value={filtros.fechas} onChange={(e) => setFiltros((f) => ({ ...f, fechas: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Fechas"><option value="">Fechas: todas</option><option value="errores">Fechas: con errores</option><option value="avisos">Fechas: con avisos (errores o por revisar)</option><option value="orden">Fechas: en orden</option></select>
                 </div>
                 <div style={{ fontSize: 11.5, color: C.slate }}>{lista.length} de {docs.length} personas · primero las que hay que revisar</div>
               </div>
@@ -833,6 +891,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                   const est = estadoPersona(d);
                   const emp = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
                   const nCorr = periodosConCorreccion(d);
+                  const fch = fechasPorId[d.id];
                   return (
                     <div key={d.id} onClick={() => { setSelId(d.id); setError(""); setAvisoCruce(""); }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") { setSelId(d.id); setError(""); setAvisoCruce(""); } }}
                       style={{ padding: "10px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", gap: 8, background: d.id === selId ? "#EFEAF7" : C.white }}>
@@ -841,6 +900,9 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                         <div style={{ color: C.slate, fontSize: 11.5, marginTop: 2 }}>{d.cedula} · {emp.map((e) => nombreEmpresa(e).replace("Industrias ", "")).join(" → ")} · {d.anioMin === d.anioMax ? d.anioMin : `${d.anioMin}–${d.anioMax}`}</div>
                         <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
                           {tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}
+                          {fch && fch.errores ? <span title="Hay fechas imposibles: se corrigen en el período" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>⚠ {fch.errores} {fch.errores === 1 ? "error" : "errores"} de fechas</span> : null}
+                          {fch && fch.porRevisar ? <span title="Fechas que no concuerdan: se corrigen o se marcan «Es correcto»" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{fch.porRevisar} {fch.porRevisar === 1 ? "fecha por revisar" : "fechas por revisar"}</span> : null}
+                          {fch && !fch.errores && !fch.porRevisar ? <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: C.gris, color: C.slate, whiteSpace: "nowrap" }}>✓ Fechas en orden</span> : null}
                           {nCorr ? <span title="Períodos con la empresa o los años corregidos (la base original se conserva)" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>✎ {nCorr} {nCorr === 1 ? "corregido" : "corregidos"}</span> : null}
                         </div>
                       </div>
@@ -852,7 +914,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
               </div>
             </div>
             {sel ? (
-              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} />
+              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}
