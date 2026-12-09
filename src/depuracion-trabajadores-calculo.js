@@ -289,6 +289,18 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   return { ok: true, error: "", avisos, doc: nuevo };
 }
 
+// Aviso antes de guardar (2026-12-09): años que dejarían de tener algún período si se guarda esta corrección (p. ej. al cambiar el ingreso de 2022 a 2024 se pierden 2022 y 2023).
+// No cambia nada; solo mira qué pasaría. Si otro período cubre ese año, no cuenta como perdido.
+export function aniosQueQuedanSinPeriodo(doc, clave, datos) {
+  try {
+    const r = aplicarRevision(doc, clave, datos, "", "");
+    if (!r.ok) return [];
+    const cubiertos = (d) => { const set = new Set(); (d.periodos || []).forEach((p) => { const v = aniosVigentes(p); for (let y = v.primero; y <= v.ultimo; y++) set.add(y); }); return set; };
+    const antes = cubiertos(doc), despues = cubiertos(r.doc);
+    return [...antes].filter((y) => !despues.has(y)).sort((x, y) => x - y);
+  } catch (e) { return []; }
+}
+
 // «¿No es esta empresa? Cambiar»: corrige solo la empresa del período (en `empresaOk`), sin tocar su estado de revisión ni la base. "" o la misma de la base = volver a la base.
 export function cambiarEmpresaPeriodo(doc, clave, empresa, usuario, cuando) {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };

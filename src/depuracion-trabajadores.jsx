@@ -19,7 +19,7 @@ import {
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
-  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
+  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, aniosQueQuedanSinPeriodo, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
   estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo,
@@ -89,8 +89,9 @@ async function prepararArchivo(file) {
 // Un período. (2026-12-09, a pedido de Xiomara) El título muestra la empresa y las fechas que valen (no los años de los archivos de Contabilidad).
 // Pendiente: tabla para confirmar (dice Contabilidad / dice ATLAS / dato correcto). Confirmado o aprobado: ficha limpia con solo los datos confirmados;
 // «Ver de dónde salió cada dato» abre la comparación con Contabilidad y ATLAS.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [], cedula = "" }) {
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [], cedula = "", aniosPerdidos = null }) {
   const [quitando, setQuitando] = useState("");
+  const [avisoAnios, setAvisoAnios] = useState(null); // { estado, anios }: la corrección dejaría años sin ningún período; se pregunta antes de guardar
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
   const [editando, setEditando] = useState(false);
   const [verOrigen, setVerOrigen] = useState(false);
@@ -131,6 +132,13 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const celdaCorr = (corr) => (corr ? { ...td, background: C.amberBg } : td);
   const tachado = (corr, txtV) => (corr ? <span style={{ textDecoration: "line-through", color: C.slate }}>{txtV}</span> : txtV);
   const deshabilitado = ocupado || bloqueado;
+  // Guardar: si la corrección deja años sin ningún período, primero avisa (separar en dos o guardar igual).
+  const guardar = (estado) => {
+    const anios = estado !== "No se pudo confirmar" && aniosPerdidos ? aniosPerdidos(datos(estado)) : [];
+    if (anios.length) { setAvisoAnios({ estado, anios }); return; }
+    setAvisoAnios(null); onGuardar(p.clave, datos(estado));
+  };
+  const listaAnios = (a) => (a.length > 1 ? `${a.slice(0, -1).join(", ")} y ${a[a.length - 1]}` : String(a[0]));
   const origen = origenPeriodo(p);
   const ce = colorEmpresa(empresaVigente(p));
   const ingresoV = v.ingreso, retiroV = v.retiro;
@@ -347,10 +355,21 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
         ))}
         {!soportes.length && <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Sin adjuntos. Sube la foto o el PDF de la liquidación de este período; queda guardado aquí como evidencia.</div>}
       </div>
+      {!verFicha && avisoAnios ? (
+        <div role="alert" style={{ background: C.amberBg, color: C.amber, border: `1.5px solid ${C.amber}`, borderRadius: 10, padding: "10px 13px", marginTop: 10, fontSize: 13 }}>
+          <b>⚠ Con este cambio {avisoAnios.anios.length > 1 ? "los años" : "el año"} {listaAnios(avisoAnios.anios)} quedar{avisoAnios.anios.length > 1 ? "ían" : "ía"} sin ningún período.</b>
+          <div style={{ marginTop: 3, lineHeight: 1.45 }}>Este período hoy cubre {avisoAnios.anios.length > 1 ? "esos años" : "ese año"}. Si la persona sí trabajó {avisoAnios.anios.length > 1 ? "en ellos" : "en él"} (por ejemplo en otra empresa), no lo sobrescribas: sepáralo en dos períodos para conservarlos. Lo que dice Contabilidad no se borra de ninguna forma.</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+            <button type="button" disabled={deshabilitado} style={boton("oscuro")} onClick={() => { setAvisoAnios(null); onSeparar(p); }}>✂ Separar en dos períodos</button>
+            <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => { const e = avisoAnios.estado; setAvisoAnios(null); onGuardar(p.clave, datos(e)); }}>Guardar igual</button>
+            <button type="button" style={boton("claro")} onClick={() => setAvisoAnios(null)}>Volver a editar</button>
+          </div>
+        </div>
+      ) : null}
       {!verFicha ? (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
-          <button type="button" disabled={deshabilitado} style={boton("verde")} onClick={() => onGuardar(p.clave, datos("Confirmado"))}>Confirmar período</button>
-          <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("Corregido"))}>Guardar corrección</button>
+          <button type="button" disabled={deshabilitado} style={boton("verde")} onClick={() => guardar("Confirmado")}>Confirmar período</button>
+          <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => guardar("Corregido")}>Guardar corrección</button>
           <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("No se pudo confirmar"))}>Marcar «no se pudo confirmar»</button>
           <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onSeparar(p)} title="Úsalo cuando la base juntó dos ingresos en un solo período">✂ Separar en dos períodos</button>
           {editando ? <button type="button" style={boton("claro")} onClick={() => setEditando(false)}>Cancelar</button> : null}
@@ -748,7 +767,7 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
         const bl = estaBloqueada(m);
         return (
           <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bl ? "b" : ""}`} id={`per-${d.id}-${p.clave}`}>
-            <EditorPeriodo etiquetas={etiquetasP[p.clave] || []} cedula={grupo ? p._cedula : ""} p={orig} atlas={atlasDe(docId)} ocupado={ocupado} bloqueado={bl} onGuardar={(clave, datos) => onGuardarPeriodo(clave, datos, docId)} soportes={soportesDePeriodo(soportes, docId, orig.clave)} subiendo={subiendoClave === `${docId}|${orig.clave}`} onSubir={(per, archivos) => onSubir(per, archivos, docId)} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per, docId })} onQuitarPeriodo={(clave) => onQuitarPeriodo(clave, docId)} onCambiarEmpresa={(clave, e) => onCambiarEmpresa(clave, e, docId)} />
+            <EditorPeriodo etiquetas={etiquetasP[p.clave] || []} cedula={grupo ? p._cedula : ""} aniosPerdidos={(datos) => aniosQueQuedanSinPeriodo(d, p.clave, datos)} p={orig} atlas={atlasDe(docId)} ocupado={ocupado} bloqueado={bl} onGuardar={(clave, datos) => onGuardarPeriodo(clave, datos, docId)} soportes={soportesDePeriodo(soportes, docId, orig.clave)} subiendo={subiendoClave === `${docId}|${orig.clave}`} onSubir={(per, archivos) => onSubir(per, archivos, docId)} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per, docId })} onQuitarPeriodo={(clave) => onQuitarPeriodo(clave, docId)} onCambiarEmpresa={(clave, e) => onCambiarEmpresa(clave, e, docId)} />
           </div>
         );
       })}

@@ -768,7 +768,7 @@ test("fechas: filtro de la lista y la base recargada no pierde las marcas", () =
 function base2() { return fusionarPersona(null, base()).doc; }
 
 // ---- Una persona con varias cédulas (agrupar en la vista) ----
-import { candidatosMismaPersona, miembrosDeGrupo, principalDe, agruparPersonas, desagruparPersonas, descartarSugerencia, estadoGrupo, docCombinado, avisosDeMiembro, marcarFechaGrupo, quitarMarcaGrupo, filasLista, nombreClave, fechasDelAnio, revisarDelAnio, pendientesPorAnio } from "./depuracion-trabajadores-calculo";
+import { candidatosMismaPersona, miembrosDeGrupo, principalDe, agruparPersonas, desagruparPersonas, descartarSugerencia, estadoGrupo, docCombinado, avisosDeMiembro, marcarFechaGrupo, quitarMarcaGrupo, filasLista, nombreClave, fechasDelAnio, revisarDelAnio, pendientesPorAnio, aniosQueQuedanSinPeriodo } from "./depuracion-trabajadores-calculo";
 const conf = (p) => ({ ...p, revision: { estado: "Confirmado", ingresoOk: p.ingreso, retiroOk: p.retiro, evidencia: "", nota: "", por: "X", cuando: "t" } });
 const ana = () => [
   { id: "a", cedula: "19925974", nombre: "ANA ADELAIDA USECHE", periodos: [perF("INDUTEX", "2022-05-23", "")], revisar: [] },
@@ -941,4 +941,24 @@ test("«No es correcto» en un solo trabajador y no vale para errores ni informa
   expect(r.doc.inconsistenciasOk[0]).toMatchObject({ tipo: "incorrecto", nota: "mal" });
   expect(resumenFechas(r.doc, { hoy: HOY })).toMatchObject({ porCorregir: 1, porRevisar: 0 });
   expect(marcarFechaCorrecta(d, "no-existe", "mal", "X", "t", HOY, "incorrecto").ok).toBe(false);
+});
+
+test("aviso antes de guardar: años que quedarían sin ningún período (caso del período de 2022 reescrito como 2024)", () => {
+  const d = armarPersonas(periodosDesdeFilas([
+    filaP({ Empresa: "INDUTEX", "Primer año": 2022, "Último año": 2026, Ingreso: "2022-05-23", Retiro: "" }),
+    filaP({ Empresa: "YANKO NF", "Primer año": 2025, "Último año": 2025, Ingreso: "2025-02-03", Retiro: "2025-11-30" }),
+  ]), [])["12345678"];
+  const clave = d.periodos.find((p) => p.ingreso === "2022-05-23").clave;
+  const base = { estado: "Corregido", ingresoOk: "2022-05-23", retiroOk: "", evidencia: "", nota: "", empresa: "INDUTEX", tipoNomina: "Destajo" };
+  // sin cambiar fechas: nada que avisar
+  expect(aniosQueQuedanSinPeriodo(d, clave, base)).toEqual([]);
+  // reescribirlo como 2024 (13/01/2024 → 15/12/2024): 2022, 2023 y 2026 dejarían de tener período; 2025 sigue por el otro
+  expect(aniosQueQuedanSinPeriodo(d, clave, { ...base, ingresoOk: "2024-01-13", retiroOk: "2024-12-15" })).toEqual([2022, 2023, 2026]);
+  // solo acortar el retiro a 2023: se pierden 2024 y 2026 (2025 lo cubre el otro período)
+  expect(aniosQueQuedanSinPeriodo(d, clave, { ...base, retiroOk: "2023-12-31" })).toEqual([2024, 2026]);
+  // datos inválidos o período inexistente: no avisa ni se cae
+  expect(aniosQueQuedanSinPeriodo(d, clave, { ...base, ingresoOk: "xx" })).toEqual([]);
+  expect(aniosQueQuedanSinPeriodo(d, "no-existe", base)).toEqual([]);
+  // no cambia el documento
+  expect(d.periodos.find((p) => p.clave === clave).revision).toBeUndefined();
 });
