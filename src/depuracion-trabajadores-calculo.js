@@ -289,6 +289,29 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
   return { ok: true, error: "", avisos, doc: nuevo };
 }
 
+// «¿No es esta empresa? Cambiar»: corrige solo la empresa del período (en `empresaOk`), sin tocar su estado de revisión ni la base. "" o la misma de la base = volver a la base.
+export function cambiarEmpresaPeriodo(doc, clave, empresa, usuario, cuando) {
+  if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
+  const p = (doc.periodos || []).find((x) => x.clave === clave);
+  if (!p) return { ok: false, error: "No encuentro ese período." };
+  const e = empresa === null || txt(empresa) === "" ? "" : normEmpresa(empresa);
+  if (e && !EMPRESAS[e]) return { ok: false, error: "La empresa no es válida." };
+  const empresaOk = e && e !== p.empresa ? e : "";
+  let cambios = [];
+  const nuevo = reemplazarPeriodo(doc, clave, (x) => {
+    const nx = { ...x, empresaOk };
+    cambios = diferenciasVigentes(x, nx, usuario, cuando);
+    return cambios.length ? { ...nx, historialCambios: [...(x.historialCambios || []), ...cambios] } : nx;
+  });
+  let avisos = [];
+  if (cambios.length) {
+    const np = nuevo.periodos.find((x) => x.clave === clave);
+    const v = fechasVigentes(np);
+    avisos = crucesPeriodo(nuevo, v.ingreso, v.retiro, clave).map((o) => `Se cruza con «${etiquetaPeriodo(o)}».`);
+  }
+  return { ok: true, error: "", avisos, doc: nuevo };
+}
+
 // «Confirmar persona»: da por buenos todos los períodos pendientes con la fecha de la base y resuelve los avisos.
 export function confirmarPersona(doc, usuario, cuando) {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO, doc };
@@ -359,6 +382,41 @@ export const etiquetaBase = (p) => { const b = datoBase(p); return `${nombreEmpr
 // ¿Tiene alguna corrección en empresa o años (lo nuevo)?
 export const tieneCorreccion = (p) => empresaCorregida(p) || aniosCorregidos(p);
 export const periodosConCorreccion = (doc) => ((doc && doc.periodos) || []).filter(tieneCorreccion).length;
+
+// ---- Lectura clara del período (2026-12-09, a pedido de Xiomara vía Fredy) ----
+// El título muestra las fechas que valen (no los años de los archivos de Contabilidad) y, ya confirmado, solo los datos confirmados.
+const pl = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+// Tiempo entre dos fechas «aaaa-mm-dd»: «9 meses y 14 días», «2 años y 3 meses». Vacío si falta alguna o el orden no es válido.
+export function duracionTexto(desde, hasta) {
+  const d = aISO(desde), h = aISO(hasta);
+  if (!d || !h || h < d) return "";
+  let y = Number(h.slice(0, 4)) - Number(d.slice(0, 4));
+  let m = Number(h.slice(5, 7)) - Number(d.slice(5, 7));
+  let dd = Number(h.slice(8, 10)) - Number(d.slice(8, 10));
+  if (dd < 0) { m -= 1; dd += new Date(Date.UTC(Number(h.slice(0, 4)), Number(h.slice(5, 7)) - 1, 0)).getUTCDate(); }
+  if (m < 0) { y -= 1; m += 12; }
+  const partes = [];
+  if (y) partes.push(pl(y, "año", "años"));
+  if (m) partes.push(pl(m, "mes", "meses"));
+  if (dd || !partes.length) partes.push(pl(dd || 1, "día", "días"));
+  return partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}` : partes[0];
+}
+// «Contabilidad lo mostró en los archivos de 2022 y 2023»: los años de la base, solo como referencia mientras el período está pendiente.
+export function textoArchivos(p) {
+  const b = datoBase(p);
+  const a = b.primerAnio, z = b.ultimoAnio;
+  if (!a) return "";
+  if (!z || a === z) return `Contabilidad lo mostró en el archivo de ${a}`;
+  if (z === a + 1) return `Contabilidad lo mostró en los archivos de ${a} y ${z}`;
+  return `Contabilidad lo mostró en los archivos de ${a} a ${z}`;
+}
+// Resumen del trabajador con lo confirmado, período por período y en orden (para el aprobado y la certificación).
+export function resumenConfirmado(doc, hoy) {
+  return ((doc && doc.periodos) || []).map((p) => {
+    const v = fechasVigentes(p);
+    return { clave: p.clave, empresa: empresaVigente(p), desde: v.ingreso || "", hasta: v.retiro || "", sigue: !v.retiro, tiempo: duracionTexto(v.ingreso, v.retiro || hoy), tipo: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p) };
+  }).sort((a, b) => (a.desde ? 0 : 1) - (b.desde ? 0 : 1) || String(a.desde).localeCompare(String(b.desde)) || String(a.empresa).localeCompare(String(b.empresa)));
+}
 
 // Registro de cambios (solo se agrega): compara lo vigente antes y después de guardar.
 function vigentesDe(p) {

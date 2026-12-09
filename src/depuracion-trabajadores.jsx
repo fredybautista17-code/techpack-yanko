@@ -17,7 +17,8 @@ import {
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
-  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, aniosVigentes, datoBase, etiquetaBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
+  EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, filasCambios,
+  duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
@@ -81,10 +82,16 @@ async function prepararArchivo(file) {
   return original;
 }
 
-// Un período: lo que dice Contabilidad, lo que dice ATLAS y el dato correcto que escribe quien depura.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo }) {
+// Un período. (2026-12-09, a pedido de Xiomara) El título muestra la empresa y las fechas que valen (no los años de los archivos de Contabilidad).
+// Pendiente: tabla para confirmar (dice Contabilidad / dice ATLAS / dato correcto). Confirmado o aprobado: ficha limpia con solo los datos confirmados;
+// «Ver de dónde salió cada dato» abre la comparación con Contabilidad y ATLAS.
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa }) {
   const [quitando, setQuitando] = useState("");
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
+  const [editando, setEditando] = useState(false);
+  const [verOrigen, setVerOrigen] = useState(false);
+  const [cambiandoEmpresa, setCambiandoEmpresa] = useState(false);
+  const [empresaNueva, setEmpresaNueva] = useState(empresaVigente(p));
   const [empresa, setEmpresa] = useState(empresaVigente(p));
   const [tipo, setTipo] = useState(tipoVigente(p));
   const [area, setArea] = useState(areaVigente(p));
@@ -96,6 +103,8 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const [evidencia, setEvidencia] = useState(r.evidencia || "");
   const [nota, setNota] = useState(r.nota || "");
   const est = r.estado || "Pendiente";
+  const confirmado = est === "Confirmado" || est === "Corregido";
+  const verFicha = confirmado && !editando;
   const hayAtlas = !!atlas && normEmpresa(atlas.empleador) === empresaVigente(p);
   const bs = datoBase(p); // lo que dijo Contabilidad (si el período se separó, la copia guardada): nunca se modifica
   const deAtlas = String(p.fuentes || "").startsWith("ATLAS") || (!!p.origen && !p.baseOriginal); // período creado desde ATLAS, agregado o separado a mano: no hay dato de Contabilidad
@@ -104,101 +113,185 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const corrTipo = esBase && tipoVigente(p) !== tipoNominaDesdeTexto(bs.formaPago);
   const corrArea = esBase && areaVigente(p) !== String(bs.area || "").trim();
   const corrCargo = esBase && cargoVigente(p) !== String(bs.cargo || "").trim();
-  const av = aniosVigentes(p);
   const log = p.historialCambios || [];
   const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, empresa, tipoNomina: tipo, area, cargo });
   // «↩ Volver al dato de la base»: guarda lo ya guardado tal cual, salvo ese campo, que vuelve a lo que dijo Contabilidad (y queda en el registro).
   const volverBase = (campoClave, valor) => onGuardar(p.clave, { estado: est, ingresoOk: v.ingreso, retiroOk: v.retiro, evidencia: r.evidencia || "", nota: r.nota || "", empresa: empresaVigente(p), tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), [campoClave]: valor });
-  const botonVolver = (campoClave, valor) => (est === "Pendiente" ? null : (
-    <button type="button" disabled={ocupado || bloqueado} onClick={() => volverBase(campoClave, valor)} title="Borra solo esta corrección; el período recupera lo que dice Contabilidad" style={{ display: "block", marginTop: 4, border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 8px", fontSize: 11.5, fontWeight: 700, cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit" }}>↩ Volver al dato de la base</button>
-  ));
+  const botonVolver = (campoClave, valor) => {
+    if (campoClave !== "empresa" && est === "Pendiente") return null;
+    const accion = campoClave === "empresa" ? () => onCambiarEmpresa(p.clave, "") : () => volverBase(campoClave, valor);
+    return (
+      <button type="button" disabled={ocupado || bloqueado} onClick={accion} title="Borra solo esta corrección; el período recupera lo que dice Contabilidad" style={{ display: "block", marginTop: 4, border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 8px", fontSize: 11.5, fontWeight: 700, cursor: ocupado || bloqueado ? "not-allowed" : "pointer", fontFamily: "inherit" }}>↩ Volver al dato de la base</button>
+    );
+  };
   const celdaCorr = (corr) => (corr ? { ...td, background: C.amberBg } : td);
   const tachado = (corr, txtV) => (corr ? <span style={{ textDecoration: "line-through", color: C.slate }}>{txtV}</span> : txtV);
   const deshabilitado = ocupado || bloqueado;
   const origen = origenPeriodo(p);
   const ce = colorEmpresa(empresaVigente(p));
+  const ingresoV = v.ingreso, retiroV = v.retiro;
+  const duracion = confirmado && ingresoV ? duracionTexto(ingresoV, retiroV || hoyBogotaISO()) : "";
+  const fechasTitulo = ingresoV
+    ? `${fmtFecha(ingresoV)} → ${retiroV ? fmtFecha(retiroV) : (verFicha ? "Sigue vinculado" : "sin retiro")}`
+    : `Sin fecha de ingreso${retiroV ? ` → ${fmtFecha(retiroV)}` : ""}`;
+  const lineaGris = p.origen ? origen : (String(p.fuentes || "").startsWith("ATLAS") ? "Viene de ATLAS (ficha del trabajador)" : textoArchivos(p));
+  const cajas = [
+    { t: "Empresa", v: nombreEmpresa(empresaVigente(p)), nota: corrEmpresa ? `La base decía ${nombreEmpresa(bs.empresa)}` : "" },
+    { t: "Ingreso", v: ingresoV ? fmtFecha(ingresoV) : "Sin fecha", nota: esBase && ingresoV !== (bs.ingreso || "") ? (bs.ingreso ? `La base decía ${fmtFecha(bs.ingreso)}` : "La base no tenía fecha") : "" },
+    { t: "Retiro", v: retiroV ? fmtFecha(retiroV) : "Sigue vinculado", nota: esBase && retiroV !== (bs.retiro || "") ? (bs.retiro ? `La base decía ${fmtFecha(bs.retiro)}` : "La base no tenía retiro") : "" },
+    { t: "Tipo de nómina", v: tipoVigente(p) || "Sin definir", nota: corrTipo ? `La base decía ${bs.formaPago || "—"}` : "" },
+    { t: "Área", v: areaVigente(p) || "—", nota: corrArea ? `La base decía ${bs.area || "—"}` : "" },
+    { t: "Cargo", v: cargoVigente(p) || "—", nota: corrCargo ? `La base decía ${bs.cargo || "—"}` : "" },
+  ];
+  const filasOrigen = [
+    ["Empresa", deAtlas ? "—" : nombreEmpresa(bs.empresa), atlas ? nombreEmpresa(normEmpresa(atlas.empleador)) : "—", nombreEmpresa(empresaVigente(p))],
+    ["Ingreso", deAtlas ? "—" : fmtFecha(bs.ingreso), hayAtlas ? fmtFecha(aISO(atlas.fechaIngreso)) : "—", ingresoV ? fmtFecha(ingresoV) : "—"],
+    ["Retiro", deAtlas ? "—" : fmtFecha(bs.retiro), hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—", retiroV ? fmtFecha(retiroV) : "Sigue vinculado"],
+    ["Tipo de nómina", deAtlas ? "—" : (bs.formaPago || "—"), hayAtlas ? (atlas.tipoNomina || "—") : "—", tipoVigente(p) || "Sin definir"],
+    ["Área", deAtlas ? "—" : (bs.area || "—"), hayAtlas ? (atlas.area || "—") : "—", areaVigente(p) || "—"],
+    ["Cargo", deAtlas ? "—" : (bs.cargo || "—"), hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—", cargoVigente(p) || "—"],
+  ];
   return (
     <div style={{ ...tarjeta, padding: 14, marginTop: 12, borderLeft: `4px solid ${ce.fg}` }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <div style={{ fontWeight: 800, fontSize: 14, color: C.ink, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <span>{nombreEmpresa(empresaVigente(p))} · {av.primero === av.ultimo ? av.primero : `${av.primero} – ${av.ultimo}`}</span>
-          <TipoTag tipo={tipoVigente(p)} />
+          <span style={{ background: ce.bg, color: ce.fg, borderRadius: 8, padding: "3px 11px", fontSize: 14, fontWeight: 800 }}>{nombreEmpresa(empresaVigente(p))}</span>
+          <span style={{ fontSize: 15, fontWeight: 700 }}>{fechasTitulo}</span>
+          {duracion ? <span style={{ fontSize: 12.5, color: C.slate, fontWeight: 400 }}>· {duracion}</span> : null}
+          {verFicha ? <TipoTag tipo={tipoVigente(p)} /> : null}
+          {corrEmpresa ? <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: C.yankoBg, color: C.yanko }}>Empresa corregida</span> : null}
           {p.origen ? <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 20, background: C.indutexBg, color: C.indutex }}>{origen}</span> : null}
+          {!verFicha && !confirmado && !bloqueado ? (
+            <button type="button" disabled={ocupado} onClick={() => { setEmpresaNueva(empresaVigente(p)); setCambiandoEmpresa((x) => !x); }} style={{ border: `1px dashed ${C.indutex}`, background: "transparent", color: C.indutex, borderRadius: 7, padding: "2px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>¿No es esta empresa? Cambiar</button>
+          ) : null}
         </div>
-        <Pill est={est === "Pendiente" ? "pendiente" : est === "No se pudo confirmar" ? "no_confirmado" : "confirmado"} texto={est} />
+        <Pill est={confirmado ? "confirmado" : est === "No se pudo confirmar" ? "no_confirmado" : ingresoV ? "pendiente" : "por_revisar"} texto={confirmado ? est : est === "No se pudo confirmar" ? est : ingresoV ? "Pendiente por confirmar" : "Falta el ingreso"} />
       </div>
-      {tieneCorreccion(p) || p.baseOriginal ? (
-        <div style={{ background: C.canvas, borderRadius: 8, padding: "6px 10px", marginTop: 8, fontSize: 12.5, color: C.slate }}>
-          🛈 Base original: <b style={{ color: C.ink }}>{etiquetaBase(p)}</b> · la base no se modifica; lo corregido va aparte{corrEmpresa || av.primero !== p.primerAnio || av.ultimo !== p.ultimoAnio ? " y los años salen de las fechas confirmadas" : ""}.
+      {cambiandoEmpresa ? (
+        <div style={{ ...tarjeta, padding: "12px 14px", marginTop: 8, maxWidth: 420, boxShadow: "0 6px 18px rgba(0,0,0,0.14)" }} role="dialog" aria-label="Cambiar empresa">
+          <b style={{ fontSize: 13, color: C.ink }}>¿En qué empresa trabajó en este período?</b>
+          {Object.keys(EMPRESAS).map((k) => (
+            <label key={k} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 0", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
+              <input type="radio" name={`emp-${p.clave}`} checked={empresaNueva === k} onChange={() => setEmpresaNueva(k)} />
+              {EMPRESAS[k]}{!deAtlas && k === bs.empresa ? <span style={{ fontWeight: 400, color: C.slate }}> (dice Contabilidad)</span> : null}
+            </label>
+          ))}
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button type="button" disabled={ocupado} style={boton("oscuro")} onClick={() => { setCambiandoEmpresa(false); onCambiarEmpresa(p.clave, empresaNueva); }}>Cambiar empresa</button>
+            <button type="button" style={boton("claro")} onClick={() => setCambiandoEmpresa(false)}>Cancelar</button>
+          </div>
         </div>
       ) : null}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 6, marginTop: 8 }}>
-        {[["Ingreso", v.ingreso ? fmtFecha(v.ingreso) : "—"], ["Retiro", v.retiro ? fmtFecha(v.retiro) : "—"], ["Adjuntos", String(soportes.length)], ["Cambios", String(log.length)]].map(([t, x]) => (
-          <div key={t} style={{ background: C.canvas, borderRadius: 7, padding: "4px 9px", fontSize: 12.5 }}><span style={{ display: "block", fontSize: 10, fontWeight: 800, color: C.slate, textTransform: "uppercase", letterSpacing: 0.4 }}>{t}</span>{x}</div>
-        ))}
-      </div>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
-          <thead><tr><th style={th}>Dato</th><th style={th}>Contabilidad</th><th style={th}>ATLAS</th><th style={th}>Dato correcto</th></tr></thead>
-          <tbody>
-            <tr>
-              <td style={td}>Empresa</td>
-              <td style={td}>{deAtlas ? "—" : tachado(corrEmpresa, nombreEmpresa(bs.empresa))}</td>
-              <td style={td}>{atlas ? nombreEmpresa(normEmpresa(atlas.empleador)) : "—"}</td>
-              <td style={celdaCorr(corrEmpresa)}>
-                <select value={empresa} disabled={bloqueado} onChange={(e) => setEmpresa(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Empresa correcta">
-                  {Object.keys(EMPRESAS).map((k) => <option key={k} value={k}>{EMPRESAS[k]}</option>)}
-                </select>
-                {corrEmpresa ? botonVolver("empresa", "") : null}
-              </td>
-            </tr>
-            <tr>
-              <td style={td}>Ingreso</td>
-              <td style={td}>{deAtlas ? "—" : fmtFecha(bs.ingreso)}</td>
-              <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaIngreso)) : "—"}</td>
-              <td style={td}><input type="date" value={ingreso} onChange={(e) => setIngreso(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de ingreso correcta" disabled={bloqueado} /></td>
-            </tr>
-            <tr>
-              <td style={td}>Retiro</td>
-              <td style={td}>{deAtlas ? "—" : fmtFecha(bs.retiro)}</td>
-              <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—"}</td>
-              <td style={td}><input type="date" value={retiro} onChange={(e) => setRetiro(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de retiro correcta" disabled={bloqueado} /><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>Déjalo vacío si sigue vinculado o no hay retiro.</div></td>
-            </tr>
-            <tr>
-              <td style={td}>Tipo de nómina</td>
-              <td style={td}>{deAtlas ? "—" : (bs.formaPago || "—")}</td>
-              <td style={td}>{hayAtlas ? (atlas.tipoNomina || "—") : "—"}</td>
-              <td style={celdaCorr(corrTipo)}>
-                <select value={tipo} disabled={bloqueado} onChange={(e) => setTipo(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Tipo de nómina correcto">
-                  <option value="">Sin definir</option>
-                  {TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-                {corrTipo ? botonVolver("tipoNomina", "") : null}
-              </td>
-            </tr>
-            <tr>
-              <td style={td}>Área</td>
-              <td style={td}>{deAtlas ? "—" : (bs.area || "—")}</td>
-              <td style={td}>{hayAtlas ? (atlas.area || "—") : "—"}</td>
-              <td style={celdaCorr(corrArea)}><input value={area} disabled={bloqueado} onChange={(e) => setArea(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Área correcta" />{corrArea ? botonVolver("area", null) : null}</td>
-            </tr>
-            <tr>
-              <td style={td}>Cargo</td>
-              <td style={td}>{deAtlas ? "—" : (bs.cargo || "—")}</td>
-              <td style={td}>{hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—"}</td>
-              <td style={celdaCorr(corrCargo)}><input value={cargo} disabled={bloqueado} onChange={(e) => setCargo(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Cargo correcto" />{corrCargo ? botonVolver("cargo", null) : null}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>
-        {[p.fuentes && `Fuente: ${p.fuentes}`].filter(Boolean).join(" · ")}
-        {p.observaciones ? <div style={{ marginTop: 2 }}>Nota de la base: {p.observaciones}</div> : null}
-      </div>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-        <input value={evidencia} disabled={bloqueado} onChange={(e) => setEvidencia(e.target.value)} placeholder="Fuente o evidencia (contrato, liquidación, planilla…)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
-        <input value={nota} disabled={bloqueado} onChange={(e) => setNota(e.target.value)} placeholder="Nota (obligatoria si no se pudo confirmar)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
-      </div>
+      {!verFicha && lineaGris ? <div style={{ fontSize: 12, color: C.slate, marginTop: 5, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>{lineaGris}{!confirmado ? <TipoTag tipo={tipoVigente(p)} /> : null}</div> : null}
+      {!verFicha && corrEmpresa ? (
+        <div style={{ fontSize: 12, color: C.slate, marginTop: 4 }}>
+          Contabilidad decía: {nombreEmpresa(bs.empresa)} · <button type="button" disabled={deshabilitado} onClick={() => onCambiarEmpresa(p.clave, "")} style={{ border: "none", background: "transparent", color: C.indutex, fontWeight: 700, textDecoration: "underline", cursor: deshabilitado ? "not-allowed" : "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>↩ Volver a lo que decía Contabilidad</button>
+        </div>
+      ) : null}
+      {verFicha ? (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginTop: 12 }}>
+            {cajas.map((c) => (
+              <div key={c.t} style={{ background: C.canvas, borderRadius: 9, padding: "8px 12px", fontSize: 14, fontWeight: 700 }}>
+                <span style={{ display: "block", fontSize: 10.5, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: 0.5 }}>{c.t}</span>
+                {c.v} <span style={{ color: C.green }}>✓</span>
+                {c.nota ? <div style={{ fontSize: 11.5, fontWeight: 400, color: C.amber, marginTop: 2 }}>{c.nota}</div> : null}
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginTop: 12, fontSize: 12.5, color: C.slate }}>
+            <span>Evidencia: <b style={{ color: C.ink }}>{r.evidencia || "—"}</b></span>
+            {r.nota ? <span>Nota: <b style={{ color: C.ink }}>{r.nota}</b></span> : null}
+            {r.por ? <span>{est} por {r.por}{r.cuando ? ` · ${fmtFecha(String(r.cuando).slice(0, 10))}` : ""}</span> : null}
+            <span>📎 {soportes.length} {soportes.length === 1 ? "adjunto" : "adjuntos"}</span>
+            <span>🕘 {log.length} {log.length === 1 ? "cambio" : "cambios"}</span>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
+            {!bloqueado ? <button type="button" disabled={ocupado} style={boton("claro")} onClick={() => setEditando(true)}>✏ Corregir este período</button> : <span style={{ fontSize: 12.5, color: C.slate }}>🔒 Bloqueado: el trabajador está aprobado.</span>}
+            {!bloqueado ? <button type="button" disabled={ocupado} style={boton("claro")} onClick={() => onSeparar(p)} title="Úsalo cuando la base juntó dos ingresos en un solo período">✂ Separar en dos períodos</button> : null}
+            <button type="button" onClick={() => setVerOrigen((x) => !x)} style={{ border: "none", background: "transparent", color: C.indutex, fontWeight: 700, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", fontSize: 13 }}>{verOrigen ? "Ocultar de dónde salió cada dato" : "Ver de dónde salió cada dato"}</button>
+          </div>
+          {verOrigen ? (
+            <div style={{ marginTop: 10, border: `1px dashed ${C.border}`, borderRadius: 10, padding: "10px 12px", background: C.canvas }}>
+              <b style={{ fontSize: 12.5, color: C.ink }}>De dónde salió cada dato</b>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4 }}>
+                  <thead><tr><th style={th}>Dato</th><th style={th}>Lo que decía Contabilidad</th><th style={th}>Lo que dice ATLAS</th><th style={th}>Dato confirmado</th></tr></thead>
+                  <tbody>{filasOrigen.map((f) => <tr key={f[0]}><td style={td}>{f[0]}</td><td style={td}>{f[1]}</td><td style={td}>{f[2]}</td><td style={td}><b>{f[3]}</b></td></tr>)}</tbody>
+                </table>
+              </div>
+              <div style={{ fontSize: 11.5, color: C.slate, marginTop: 4 }}>Es solo para consultar. La base de Contabilidad nunca se modifica.</div>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
+            <thead><tr><th style={th}>Dato</th><th style={th}>Dice Contabilidad</th><th style={th}>Dice ATLAS</th><th style={th}>Escribe el dato correcto</th></tr></thead>
+            <tbody>
+              <tr>
+                <td style={td}>Empresa</td>
+                <td style={td}>{deAtlas ? "—" : tachado(corrEmpresa, nombreEmpresa(bs.empresa))}</td>
+                <td style={td}>{atlas ? nombreEmpresa(normEmpresa(atlas.empleador)) : "—"}</td>
+                <td style={celdaCorr(corrEmpresa)}>
+                  <select value={empresa} disabled={bloqueado} onChange={(e) => setEmpresa(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Empresa correcta">
+                    {Object.keys(EMPRESAS).map((k) => <option key={k} value={k}>{EMPRESAS[k]}</option>)}
+                  </select>
+                  {corrEmpresa ? botonVolver("empresa", "") : null}
+                </td>
+              </tr>
+              <tr>
+                <td style={td}>Ingreso</td>
+                <td style={td}>{deAtlas ? "—" : fmtFecha(bs.ingreso)}</td>
+                <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaIngreso)) : "—"}</td>
+                <td style={td}><input type="date" value={ingreso} onChange={(e) => setIngreso(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de ingreso correcta" disabled={bloqueado} /></td>
+              </tr>
+              <tr>
+                <td style={td}>Retiro</td>
+                <td style={td}>{deAtlas ? "—" : fmtFecha(bs.retiro)}</td>
+                <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—"}</td>
+                <td style={td}><input type="date" value={retiro} onChange={(e) => setRetiro(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de retiro correcta" disabled={bloqueado} /><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>Déjalo vacío si sigue vinculado o no hay retiro.</div></td>
+              </tr>
+              <tr>
+                <td style={td}>Tipo de nómina</td>
+                <td style={td}>{deAtlas ? "—" : (bs.formaPago || "—")}</td>
+                <td style={td}>{hayAtlas ? (atlas.tipoNomina || "—") : "—"}</td>
+                <td style={celdaCorr(corrTipo)}>
+                  <select value={tipo} disabled={bloqueado} onChange={(e) => setTipo(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Tipo de nómina correcto">
+                    <option value="">Sin definir</option>
+                    {TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                  {corrTipo ? botonVolver("tipoNomina", "") : null}
+                </td>
+              </tr>
+              <tr>
+                <td style={td}>Área</td>
+                <td style={td}>{deAtlas ? "—" : (bs.area || "—")}</td>
+                <td style={td}>{hayAtlas ? (atlas.area || "—") : "—"}</td>
+                <td style={celdaCorr(corrArea)}><input value={area} disabled={bloqueado} onChange={(e) => setArea(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Área correcta" />{corrArea ? botonVolver("area", null) : null}</td>
+              </tr>
+              <tr>
+                <td style={td}>Cargo</td>
+                <td style={td}>{deAtlas ? "—" : (bs.cargo || "—")}</td>
+                <td style={td}>{hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—"}</td>
+                <td style={celdaCorr(corrCargo)}><input value={cargo} disabled={bloqueado} onChange={(e) => setCargo(e.target.value)} style={{ ...campo, maxWidth: 260 }} aria-label="Cargo correcto" />{corrCargo ? botonVolver("cargo", null) : null}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!verFicha ? (
+        <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>
+          {[p.fuentes && `Fuente: ${p.fuentes}`].filter(Boolean).join(" · ")}
+          {p.observaciones ? <div style={{ marginTop: 2 }}>Nota de la base: {p.observaciones}</div> : null}
+        </div>
+      ) : null}
+      {!verFicha ? (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+          <input value={evidencia} disabled={bloqueado} onChange={(e) => setEvidencia(e.target.value)} placeholder="Fuente o evidencia (contrato, liquidación, planilla…)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
+          <input value={nota} disabled={bloqueado} onChange={(e) => setNota(e.target.value)} placeholder="Nota (obligatoria si no se pudo confirmar)" style={{ ...campo, flex: "1 1 240px", width: "auto" }} />
+        </div>
+      ) : null}
       {log.length ? (
         <details style={{ marginTop: 10 }}>
           <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 700, color: C.ink }}>🕘 Registro de cambios de este período ({log.length})</summary>
@@ -248,19 +341,22 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
         ))}
         {!soportes.length && <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Sin adjuntos. Sube la foto o el PDF de la liquidación de este período; queda guardado aquí como evidencia.</div>}
       </div>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
-        <button type="button" disabled={deshabilitado} style={boton("verde")} onClick={() => onGuardar(p.clave, datos("Confirmado"))}>Confirmar período</button>
-        <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("Corregido"))}>Guardar corrección</button>
-        <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("No se pudo confirmar"))}>Marcar «no se pudo confirmar»</button>
-        <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onSeparar(p)} title="Úsalo cuando la base juntó dos ingresos en un solo período">✂ Separar en dos períodos</button>
-        {p.creado ? (quitandoPeriodo
-          ? <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-              <button type="button" disabled={deshabilitado} style={{ ...boton("claro"), color: C.red }} onClick={() => { setQuitandoPeriodo(false); onQuitarPeriodo(p.clave); }}>Sí, quitar período</button>
-              <button type="button" style={boton("claro")} onClick={() => setQuitandoPeriodo(false)}>No</button>
-            </span>
-          : <button type="button" disabled={deshabilitado || soportes.length > 0} style={boton("claro")} onClick={() => setQuitandoPeriodo(true)} title={soportes.length ? "Quita primero sus adjuntos" : "Quitar este período"}>🗑 Quitar período</button>) : null}
-        {r.por ? <span style={{ fontSize: 11.5, color: C.slate }}>Último cambio: {r.por}{r.cuando ? ` · ${fmtFecha(String(r.cuando).slice(0, 10))}` : ""}</span> : null}
-      </div>
+      {!verFicha ? (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+          <button type="button" disabled={deshabilitado} style={boton("verde")} onClick={() => onGuardar(p.clave, datos("Confirmado"))}>Confirmar período</button>
+          <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("Corregido"))}>Guardar corrección</button>
+          <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onGuardar(p.clave, datos("No se pudo confirmar"))}>Marcar «no se pudo confirmar»</button>
+          <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onSeparar(p)} title="Úsalo cuando la base juntó dos ingresos en un solo período">✂ Separar en dos períodos</button>
+          {editando ? <button type="button" style={boton("claro")} onClick={() => setEditando(false)}>Cancelar</button> : null}
+          {p.creado ? (quitandoPeriodo
+            ? <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <button type="button" disabled={deshabilitado} style={{ ...boton("claro"), color: C.red }} onClick={() => { setQuitandoPeriodo(false); onQuitarPeriodo(p.clave); }}>Sí, quitar período</button>
+                <button type="button" style={boton("claro")} onClick={() => setQuitandoPeriodo(false)}>No</button>
+              </span>
+            : <button type="button" disabled={deshabilitado || soportes.length > 0} style={boton("claro")} onClick={() => setQuitandoPeriodo(true)} title={soportes.length ? "Quita primero sus adjuntos" : "Quitar este período"}>🗑 Quitar período</button>) : null}
+          {r.por ? <span style={{ fontSize: 11.5, color: C.slate }}>Último cambio: {r.por}{r.cuando ? ` · ${fmtFecha(String(r.cuando).slice(0, 10))}` : ""}</span> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -353,7 +449,7 @@ function SepararModal({ d, p, onGuardar, onCerrar }) {
   );
 }
 
-function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onAprobar, onReabrir }) {
+function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir }) {
   const linea = lineaDeTiempo(d);
   const tras = traslados(d);
   const est = estadoPersona(d);
@@ -415,6 +511,29 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
           ✓ Aprobado por {(d.aprobacion && d.aprobacion.por) || "—"}{d.aprobacion && d.aprobacion.cuando ? ` · ${fmtFecha(String(d.aprobacion.cuando).slice(0, 10))}` : ""} · Bloqueado: no se pueden editar períodos ni agregar otros.
         </div>
       ) : null}
+      {bloqueado ? (
+        <div style={{ overflowX: "auto", margin: "10px 0" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr><th style={th}>Empresa</th><th style={th}>Desde</th><th style={th}>Hasta</th><th style={th}>Tiempo</th><th style={th}>Tipo de nómina</th><th style={th}>Área</th><th style={th}>Cargo</th></tr></thead>
+            <tbody>
+              {resumenConfirmado(d, hoyBogotaISO()).map((x) => {
+                const c = colorEmpresa(x.empresa);
+                return (
+                  <tr key={x.clave}>
+                    <td style={td}><span style={{ background: c.bg, color: c.fg, borderRadius: 8, padding: "2px 9px", fontWeight: 800, fontSize: 12.5, whiteSpace: "nowrap" }}>{nombreEmpresa(x.empresa)}</span></td>
+                    <td style={td}>{x.desde ? fmtFecha(x.desde) : "—"}</td>
+                    <td style={td}>{x.hasta ? fmtFecha(x.hasta) : "Sigue vinculado"}</td>
+                    <td style={td}>{x.tiempo || "—"}</td>
+                    <td style={td}><TipoTag tipo={x.tipo} /></td>
+                    <td style={td}>{x.area || "—"}</td>
+                    <td style={td}>{x.cargo || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
       {avisos.map((r) => (
         <div key={r.id} style={{ background: C.amberBg, borderRadius: 8, padding: "8px 10px", margin: "8px 0", fontSize: 12.5, color: C.amber, display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <span><b>Por revisar{r.anio ? ` (${r.anio}${r.empresa ? ` · ${nombreEmpresa(r.empresa)}` : ""})` : ""}:</b> {r.texto}</span>
@@ -423,7 +542,7 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
       ))}
       <div ref={bloquePeriodos} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <b style={{ fontSize: 13.5, color: C.ink }}>Períodos de trabajo ({verAnio ? `${periodosVista.length} de ${(d.periodos || []).length}` : (d.periodos || []).length})</b>
+          <b style={{ fontSize: 13.5, color: C.ink }}>{bloqueado ? "Detalle de cada período" : "Períodos de trabajo"} ({verAnio ? `${periodosVista.length} de ${(d.periodos || []).length}` : (d.periodos || []).length})</b>
           {verAnio ? (
             <span style={{ display: "inline-flex", gap: 8, alignItems: "center", background: C.ink, color: C.white, borderRadius: 20, padding: "3px 5px 3px 12px", fontSize: 12, fontWeight: 700 }}>
               Viendo solo {verAnio}
@@ -433,7 +552,7 @@ function Detalle({ d, atlas, ocupado, error, avisoCruce = "", onGuardarPeriodo, 
         </div>
         <button type="button" disabled={ocupado || bloqueado} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar" })}>➕ Agregar período</button>
       </div>
-      {periodosVista.map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${bloqueado ? "b" : ""}`} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} />)}
+      {periodosVista.map((p) => <EditorPeriodo key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bloqueado ? "b" : ""}`} p={p} atlas={atlas} ocupado={ocupado} bloqueado={bloqueado} onGuardar={onGuardarPeriodo} soportes={soportesDePeriodo(soportes, d.id, p.clave)} subiendo={subiendoClave === p.clave} onSubir={onSubir} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per })} onQuitarPeriodo={onQuitarPeriodo} onCambiarEmpresa={onCambiarEmpresa} />)}
       {avisoCruce ? <div style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", marginTop: 10, fontSize: 12.5 }}>⚠ {avisoCruce} Quedó guardado; es solo un aviso para que revises si el período está repetido o falta separarlo.</div> : null}
       {error ? <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>{error}</div> : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
@@ -563,6 +682,12 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   }
   const agregarPeriodoFn = (datos) => guardarYDevolver(agregarPeriodo(sel, datos, quien, ahora()));
   const separarPeriodoFn = (clave, datos) => guardarYDevolver(separarPeriodo(sel, clave, datos, quien, ahora()));
+  function cambiarEmpresaFn(clave, empresaNueva) {
+    const r = cambiarEmpresaPeriodo(sel, clave, empresaNueva, quien, ahora());
+    if (!r.ok) { setError(r.error); return; }
+    setError(""); setAvisoCruce((r.avisos || []).join(" "));
+    guardar(sel.id, r.doc);
+  }
   async function quitarPeriodoFn(clave) {
     const r = await guardarYDevolver(quitarPeriodo(sel, clave));
     if (!r.ok) setError(r.error);
@@ -727,7 +852,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
               </div>
             </div>
             {sel ? (
-              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onAprobar={aprobarFn} onReabrir={reabrirFn} />
+              <Detalle d={sel} atlas={atlasPorId[idPersona(sel.cedula)]} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}
