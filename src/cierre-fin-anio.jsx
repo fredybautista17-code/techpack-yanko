@@ -37,7 +37,7 @@ const CSS = `
 @media(hover:none){.cfa-acc{opacity:1}}
 @media(max-width:860px){
  .cfa-cab{grid-template-columns:1fr}.cfa-cuerpo{grid-template-columns:1fr}
- .cfa-riel{flex-direction:row!important;overflow-x:auto}.cfa-riel .cfa-solo-escritorio{display:none!important}.cfa-area{min-width:170px}
+ .cfa-riel{flex-direction:row!important;overflow-x:auto}.cfa-riel .cfa-solo-escritorio{display:none!important}.cfa-area{min-width:170px}.cfa-area-fila{flex:0 0 auto}.cfa-edita{flex:0 0 auto;min-width:250px}
  .cfa-agregar,.cfa-agregar.sin-area{grid-template-columns:1fr 1fr}.cfa-agregar>input:first-child{grid-column:1/-1}
  .cfa-fila{grid-template-columns:24px minmax(0,1fr) auto}.cfa-fila .cfa-avatar,.cfa-fila .cfa-acc{display:none}
 }`;
@@ -257,15 +257,35 @@ export default function CierreFinAnioView({ db, currentUser }) {
         <div className="cfa-cuerpo">
           <nav className="cfa-riel" aria-label="Áreas" style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: 12, display: "flex", flexDirection: "column", gap: 2 }}>
             <div className="cfa-solo-escritorio" style={{ fontSize: 11.5, letterSpacing: "0.06em", textTransform: "uppercase", color: C.slate, margin: "4px 8px 8px", fontWeight: 800 }}>Áreas</div>
-            {[{ nombre: "", etiqueta: "Todas", color: C.ink, n: r.hechas, t: r.total, pct: r.pct }, ...d.areas.map((a) => ({ nombre: a, etiqueta: a, color: colorArea(a), n: r.porArea[a].hechas, t: r.porArea[a].total, pct: r.porArea[a].pct }))].map((a) => (
-              <button key={a.nombre || "todas"} type="button" className="cfa-area" aria-current={areaSel === a.nombre} onClick={() => { setSel(a.nombre); setEditId(null); setRenombrando(null); }}
-                style={{ display: "grid", gridTemplateColumns: "12px minmax(0,1fr) auto", gap: 10, alignItems: "center", padding: "9px 10px", borderRadius: 11, cursor: "pointer", border: "none", textAlign: "left", fontSize: 14, color: C.ink, width: "100%", background: areaSel === a.nombre ? C.hover : "transparent", boxShadow: areaSel === a.nombre ? `inset 0 0 0 1.5px ${C.ink}` : "none" }}>
-                <span style={{ width: 12, height: 12, borderRadius: "50%", background: a.color }} />
-                <b style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.etiqueta}</b>
-                <small style={{ color: C.slate }}>{a.n}/{a.t}</small>
-                <span style={{ gridColumn: "2 / 4", height: 4, borderRadius: 4, background: C.soft, overflow: "hidden", marginTop: -3 }}><i style={{ display: "block", height: "100%", width: `${a.pct}%`, background: a.color, borderRadius: 4 }} /></span>
-              </button>
-            ))}
+            {[{ nombre: "", etiqueta: "Todas", color: C.ink, n: r.hechas, t: r.total, pct: r.pct }, ...d.areas.map((a) => ({ nombre: a, etiqueta: a, color: colorArea(a), n: r.porArea[a].hechas, t: r.porArea[a].total, pct: r.porArea[a].pct }))].map((a) => {
+              if (a.nombre && renombrando === a.nombre) {
+                return (
+                  <div key={a.nombre} className="cfa-edita" style={{ display: "flex", gap: 4, alignItems: "center", padding: "6px 6px", borderRadius: 11, background: C.hover, boxShadow: `inset 0 0 0 1.5px ${C.ink}` }}>
+                    <span style={{ width: 12, height: 12, borderRadius: "50%", background: a.color, flex: "none", marginLeft: 4 }} />
+                    <input autoFocus value={nombreNuevo} onChange={(e) => setNombreNuevo(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") guardarNombreArea(); if (e.key === "Escape") setRenombrando(null); }} style={{ ...campo, flex: 1, minWidth: 0 }} aria-label="Nuevo nombre del área" />
+                    <Icono label="Guardar el nombre" title="Guardar (Enter)" disabled={ocupado} onClick={guardarNombreArea}>✓</Icono>
+                    <Icono label="Cancelar" title="Cancelar (Esc)" onClick={() => setRenombrando(null)}>✕</Icono>
+                  </div>
+                );
+              }
+              return (
+                <div key={a.nombre || "todas"} className="cfa-area-fila" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto auto", alignItems: "center", gap: 0 }}>
+                  <button type="button" className="cfa-area" aria-current={areaSel === a.nombre} onClick={() => { setSel(a.nombre); setEditId(null); setRenombrando(null); }}
+                    style={{ display: "grid", gridTemplateColumns: "12px minmax(0,1fr) auto", gap: 10, alignItems: "center", padding: "9px 10px", borderRadius: 11, cursor: "pointer", border: "none", textAlign: "left", fontSize: 14, color: C.ink, width: "100%", background: areaSel === a.nombre ? C.hover : "transparent", boxShadow: areaSel === a.nombre ? `inset 0 0 0 1.5px ${C.ink}` : "none" }}>
+                    <span style={{ width: 12, height: 12, borderRadius: "50%", background: a.color }} />
+                    <b style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.etiqueta}</b>
+                    <small style={{ color: C.slate }}>{a.n}/{a.t}</small>
+                    <span style={{ gridColumn: "2 / 4", height: 4, borderRadius: 4, background: C.soft, overflow: "hidden", marginTop: -3 }}><i style={{ display: "block", height: "100%", width: `${a.pct}%`, background: a.color, borderRadius: 4 }} /></span>
+                  </button>
+                  {a.nombre && !d.cerrado ? (
+                    <Icono label={`Renombrar ${a.nombre}`} title={adm ? "Cambiar el nombre del área" : "Solo el administrador cambia el nombre"} disabled={!adm || ocupado} onClick={() => { setSel(a.nombre); setEditId(null); setRenombrando(a.nombre); setNombreNuevo(a.nombre); }}>✎</Icono>
+                  ) : null}
+                  {a.nombre && !d.cerrado && a.t === 0 ? (
+                    <Icono label={`Quitar ${a.nombre}`} title={adm ? "Quitar el área (está vacía)" : "Solo el administrador quita áreas"} disabled={!adm || ocupado} onClick={async () => { if (await aplicar((b) => quitarArea(b, a.nombre))) { if (areaSel === a.nombre) setSel(""); } }}>🗑</Icono>
+                  ) : null}
+                </div>
+              );
+            })}
             {!d.cerrado ? (
               <div className="cfa-solo-escritorio" style={{ display: "flex", gap: 6, margin: "8px 4px 2px", paddingTop: 10, borderTop: `1px solid ${C.border}` }}>
                 <input value={nuevaArea} onChange={(e) => setNuevaArea(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") crearArea(); }} placeholder="Nueva área" disabled={!adm} style={{ ...campo, flex: 1 }} aria-label="Nueva área" />
@@ -286,13 +306,6 @@ export default function CierreFinAnioView({ db, currentUser }) {
                 </>) : null}
               </div>
             </div>
-            {renombrando && renombrando === areaSel ? (
-              <div style={{ display: "flex", gap: 8, padding: 10, background: C.soft, borderRadius: 12, flexWrap: "wrap" }}>
-                <input value={nombreNuevo} onChange={(e) => setNombreNuevo(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") guardarNombreArea(); }} style={{ ...campo, flex: 1 }} aria-label="Nuevo nombre del área" />
-                <Btn pri disabled={ocupado} onClick={guardarNombreArea}>Guardar</Btn><Btn onClick={() => setRenombrando(null)}>Cancelar</Btn>
-              </div>
-            ) : null}
-
             {!d.cerrado ? (
               <div className={`cfa-agregar${areaSel ? " sin-area" : ""}`} style={{ background: C.soft, border: `1px dashed ${C.border}`, borderRadius: 12, padding: 10 }}>
                 <input value={nuevo.titulo} onChange={(e) => setNuevo({ ...nuevo, titulo: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") agregarItem(); }}
