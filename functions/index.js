@@ -5913,7 +5913,8 @@ exports.getCuentasPorPagarBusintGen = onCallAuth(
     memory: "1GiB",
   },
   async (request) => {
-    await verificarLlamadorEsAdmin(request);
+    // (2026-12-10, a pedido de Fredy) Antes solo el administrador; ahora también un rol con el permiso «contabilidad_cxp_traer_busint» (Roles → Contabilidad). El rol Cliente nunca pasa.
+    await verificarLlamadorConModulos(request, ["contabilidad_cxp_traer_busint"], "las cuentas por pagar");
     return calcularCuentasPorPagarBusintGen();
   }
 );

@@ -6743,7 +6743,7 @@ function PagarTreintaDiasView({ empresaCxp, corteYanko, filasYanko, corteIndutex
   );
 }
 
-function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, nombresProveedor, categoriasCxp, categoriasLista, categoriasPorConcepto, onImportarCorte, onDeleteCorte, onAddManual, onDeleteManual, onDeleteProveedorCorte, onGuardarNombreConcepto, onGuardarNombreProveedor, onGuardarCategoria, isAdmin }) {
+function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, nombresProveedor, categoriasCxp, categoriasLista, categoriasPorConcepto, onImportarCorte, onDeleteCorte, onAddManual, onDeleteManual, onDeleteProveedorCorte, onGuardarNombreConcepto, onGuardarNombreProveedor, onGuardarCategoria, isAdmin, puedeTraerBusint }) {
   const [showImport, setShowImport] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [orden, setOrden] = useState("total");
@@ -7116,10 +7116,13 @@ function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, no
               <Btn variant="secondary" onClick={() => setShowPlazos((v) => !v)} title="Días de plazo que da cada proveedor, para calcular vencimientos desde la emisión">
                 ⏱ Plazos de pago
               </Btn>
-              <Btn onClick={traerCorteDesdeBusint} disabled={cargandoBusint} title="Trae el corte actual cruzando facturas y pagos de Busint, en vivo -- sin exportar ni subir Excel">
-                {cargandoBusint ? "Consultando Busint..." : "🔄 Traer desde Busint"}
-              </Btn>
             </>
+          )}
+          {/* (2026-12-10, a pedido de Fredy) El botón de traer el corte lo ve el administrador o quien tenga el permiso «contabilidad_cxp_traer_busint»; lo demás de arriba sigue solo para el administrador. */}
+          {puedeTraerBusint && (
+            <Btn onClick={traerCorteDesdeBusint} disabled={cargandoBusint} title="Trae el corte actual cruzando facturas y pagos de Busint, en vivo -- sin exportar ni subir Excel">
+              {cargandoBusint ? "Consultando Busint..." : "🔄 Traer desde Busint"}
+            </Btn>
           )}
         </div>
       </div>
@@ -9561,7 +9564,7 @@ function CuadrePorClienteView({ currentUser, pedidos }) {
   );
 }
 
-export default function ModuloContabilidad({ currentUser, onVolver, onLogout, puedeAdministrarBasesDadoPorCumplido, puedeSincronizarDadoPorCumplido, puedeEditarAprobadosDadoPorCumplido, puedeVerOrdenesCompra, soloOrdenesCompra, puedeVerCostosMuestras, pedidos }) {
+export default function ModuloContabilidad({ currentUser, onVolver, onLogout, puedeAdministrarBasesDadoPorCumplido, puedeSincronizarDadoPorCumplido, puedeEditarAprobadosDadoPorCumplido, puedeVerOrdenesCompra, puedeTraerCxpBusint, soloOrdenesCompra, puedeVerCostosMuestras, pedidos }) {
   const [subView, setSubView] = useState(soloOrdenesCompra ? "ordenes_compra" : "home");
   const [movimientos, setMovimientos] = useState([]);
   const [compras, setCompras] = useState([]);
@@ -10131,6 +10134,7 @@ export default function ModuloContabilidad({ currentUser, onVolver, onLogout, pu
               onGuardarNombreProveedor={guardarNombreProveedorCxp}
               onGuardarCategoria={guardarCategoriaProveedorCxp}
               isAdmin={isAdmin}
+              puedeTraerBusint={isAdmin || !!puedeTraerCxpBusint}
             />
           )}
           {subView === "administracion" && (
