@@ -962,3 +962,32 @@ test("aviso antes de guardar: años que quedarían sin ningún período (caso de
   // no cambia el documento
   expect(d.periodos.find((p) => p.clave === clave).revision).toBeUndefined();
 });
+
+test("separar período: se puede corregir el ingreso del 1.er período al separar (caso retiro 07/04 e ingreso 2.º 16/05 con ingreso actual 23/05)", () => {
+  const doc = confirmada();
+  const d = { retiroPrimero: "2022-04-07", ingresoSegundo: "2022-05-16", nota: "se separa para ingresar las liquidaciones por período" };
+  // como estaba: el mensaje explica qué hacer
+  const mal = separarPeriodo(doc, "INDUTEX|2022", d, "X", "t");
+  expect(mal.ok).toBe(false);
+  expect(mal.error).toMatch(/posterior a su ingreso/);
+  expect(mal.error).toMatch(/07\/04\/2022/);
+  expect(mal.error).toMatch(/23\/05\/2022/);
+  expect(mal.error).toMatch(/Ingreso del 1\.er período/);
+  // corrigiendo el ingreso del primero en el mismo paso
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, ingresoPrimero: "xx" }, "X", "t").ok).toBe(false);
+  expect(separarPeriodo(doc, "INDUTEX|2022", { ...d, ingresoPrimero: "2022-04-07" }, "X", "t").ok).toBe(false); // retiro = ingreso: no es posterior
+  const r = separarPeriodo(doc, "INDUTEX|2022", { ...d, ingresoPrimero: "2022-01-10" }, "Xiomara", "2026-12-10T10:00:00Z");
+  expect(r.ok).toBe(true);
+  const primero = r.doc.periodos.find((p) => p.clave === "INDUTEX|2022");
+  const segundo = r.doc.periodos.find((p) => p.clave === r.clave);
+  expect(fechasVigentes(primero)).toEqual({ ingreso: "2022-01-10", retiro: "2022-04-07" });
+  expect(fechasVigentes(segundo)).toEqual({ ingreso: "2022-05-16", retiro: "" });
+  expect(primero.primerAnio).toBe(2022);
+  // queda en el registro y la base original conserva el ingreso que decía Contabilidad
+  expect(primero.historialCambios.map((h) => [h.campo, h.antes, h.despues])).toEqual(expect.arrayContaining([["Ingreso", "23/05/2022", "10/01/2022"]]));
+  expect(primero.baseOriginal.ingreso).toBe("2022-05-23");
+  // sin ingresoPrimero todo sigue como antes (conserva el ingreso vigente)
+  const ok = separarPeriodo(doc, "INDUTEX|2022", { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" }, "X", "t");
+  expect(fechasVigentes(ok.doc.periodos.find((p) => p.clave === "INDUTEX|2022")).ingreso).toBe("2022-05-23");
+  expect(ok.doc.periodos.find((p) => p.clave === "INDUTEX|2022").historialCambios.some((h) => h.campo === "Ingreso")).toBe(false);
+});

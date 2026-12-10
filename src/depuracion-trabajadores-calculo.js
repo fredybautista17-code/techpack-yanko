@@ -495,19 +495,22 @@ export function agregarPeriodo(doc, datos, usuario, cuando) {
   return { ok: true, error: "", avisos, clave, doc: derivados({ ...doc, periodos: ordenarPeriodos([...(doc.periodos || []), periodo]) }) };
 }
 
-// Parte un período en dos (cuando la base juntó dos ingresos). datos: { retiroPrimero, ingresoSegundo, nota, evidencia }.
+// Parte un período en dos (cuando la base juntó dos ingresos). datos: { retiroPrimero, ingresoSegundo, nota, evidencia, ingresoPrimero? }.
+// `ingresoPrimero` (opcional): corrige el ingreso del primer tramo al separar (queda en el historial); si no viene, conserva el ingreso vigente.
 // El primero conserva la clave y los adjuntos; el segundo es nuevo y hereda tipo de nómina, área y cargo.
 export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   if (estaBloqueada(doc)) return { ok: false, error: MSG_BLOQUEADO };
   const p = (doc.periodos || []).find((x) => x.clave === clave);
   if (!p) return { ok: false, error: "No encuentro ese período." };
   const v = fechasVigentes(p);
-  if (!v.ingreso) return { ok: false, error: "Este período no tiene fecha de ingreso: escríbela primero." };
+  if (datos.ingresoPrimero && !aISO(datos.ingresoPrimero)) return { ok: false, error: "La fecha de ingreso del primer período no es válida." };
+  const ing1 = datos.ingresoPrimero ? aISO(datos.ingresoPrimero) : v.ingreso;
+  if (!ing1) return { ok: false, error: "Este período no tiene fecha de ingreso: escríbela primero." };
   const ret1 = aISO(datos.retiroPrimero);
   const ing2 = aISO(datos.ingresoSegundo);
   if (!ret1) return { ok: false, error: "Escribe el retiro del primer período." };
   if (!ing2) return { ok: false, error: "Escribe el ingreso del segundo período." };
-  if (ret1 <= v.ingreso) return { ok: false, error: "El retiro del primer período debe ser posterior a su ingreso." };
+  if (ret1 <= ing1) return { ok: false, error: `El retiro del primer período (${fmtFecha(ret1)}) debe ser posterior a su ingreso (${fmtFecha(ing1)}). Si ese ingreso no es el real, corrígelo en «Ingreso del 1.er período».` };
   if (ing2 < ret1) return { ok: false, error: "El ingreso del segundo período no puede ser anterior al retiro del primero." };
   if (v.retiro && ing2 > v.retiro) return { ok: false, error: "El ingreso del segundo período es posterior al retiro de este período." };
   const nota = txt(datos.nota);
@@ -519,9 +522,9 @@ export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   // El primer tramo conserva la clave, los adjuntos y el historial; lo que decía la base se guarda en `baseOriginal` antes de ajustar sus fechas.
   const primero = {
     ...p, ...(!p.origen && !p.baseOriginal ? { baseOriginal: pickBase(p) } : {}),
-    ingreso: v.ingreso, retiro: ret1, primerAnio: av.primero, ultimoAnio: Math.max(av.primero, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
-    historialCambios: [...(p.historialCambios || []), { cuando: cuando || "", por: usuario || "", campo: "Retiro", antes: v.retiro ? fmtFecha(v.retiro) : "—", despues: fmtFecha(ret1), marca: "separado en dos períodos" }],
-    revision: { estado: "Corregido", ingresoOk: v.ingreso, retiroOk: ret1, evidencia, nota, por: usuario || "", cuando: cuando || "" },
+    ingreso: ing1, retiro: ret1, primerAnio: ing1 !== v.ingreso ? anioDe(ing1) : av.primero, ultimoAnio: Math.max(ing1 !== v.ingreso ? anioDe(ing1) : av.primero, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
+    historialCambios: [...(p.historialCambios || []), ...(ing1 !== v.ingreso ? [{ cuando: cuando || "", por: usuario || "", campo: "Ingreso", antes: v.ingreso ? fmtFecha(v.ingreso) : "—", despues: fmtFecha(ing1), marca: "corregido al separar en dos períodos" }] : []), { cuando: cuando || "", por: usuario || "", campo: "Retiro", antes: v.retiro ? fmtFecha(v.retiro) : "—", despues: fmtFecha(ret1), marca: "separado en dos períodos" }],
+    revision: { estado: "Corregido", ingresoOk: ing1, retiroOk: ret1, evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
   const segundo = {
     clave: claveNueva(doc, emp, primerAnio2), empresa: emp, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,

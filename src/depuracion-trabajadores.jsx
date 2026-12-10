@@ -440,35 +440,64 @@ function AgregarPeriodoModal({ d, onGuardar, onCerrar }) {
   );
 }
 
-function SepararModal({ d, p, onGuardar, onCerrar }) {
+function SepararModal({ d, p, onGuardar, onSubir, onCerrar }) {
   const v = fechasVigentes(p);
-  const [f, setF] = useState({ retiroPrimero: "", ingresoSegundo: "", cargoSegundo: cargoVigente(p), areaSegundo: areaVigente(p), evidencia: "", nota: "" });
+  const [f, setF] = useState({ ingresoPrimero: v.ingreso || "", retiroPrimero: "", ingresoSegundo: "", cargoSegundo: cargoVigente(p), areaSegundo: areaVigente(p), evidencia: "", nota: "" });
+  const [arch1, setArch1] = useState([]); // liquidación(es) del 1.er período
+  const [arch2, setArch2] = useState([]); // liquidación(es) del 2.º período
   const [error, setError] = useState("");
   const [guardando, setGuardando] = useState(false);
-  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const [aviso, setAviso] = useState(""); // se separó, pero no se pudo subir algún archivo
+  const set = (k) => (e) => { setError(""); setF((x) => ({ ...x, [k]: e.target.value })); };
+  const ing1 = aISO(f.ingresoPrimero);
+  const pista = f.retiroPrimero && ing1 && f.retiroPrimero <= ing1
+    ? `El retiro (${fmtFecha(f.retiroPrimero)}) debe ser posterior al ingreso del 1.er período (${fmtFecha(ing1)}). Si ese ingreso no es el real, corrígelo arriba.`
+    : (f.ingresoSegundo && f.retiroPrimero && f.ingresoSegundo < f.retiroPrimero ? "El ingreso del 2.º período no puede ser anterior al retiro del 1.º." : "");
   async function guardar() {
-    setGuardando(true); setError("");
+    setError("");
+    for (const a of [...arch1, ...arch2]) { const vv = validarSoporte(a); if (!vv.ok) { setError(vv.error); return; } } // se revisan antes de separar
+    setGuardando(true);
     const r = await onGuardar(p.clave, f);
+    if (!(r && r.ok)) { setGuardando(false); setError((r && r.error) || "No se pudo guardar."); return; }
+    let fallos = [];
+    if (arch1.length) fallos = fallos.concat(await onSubir(p, arch1) || []);
+    if (arch2.length) fallos = fallos.concat(await onSubir({ clave: r.clave, empresa: empresaVigente(p) }, arch2) || []);
     setGuardando(false);
-    if (r && r.ok) onCerrar(); else setError((r && r.error) || "No se pudo guardar.");
+    if (fallos.length) { setAviso(`El período ya quedó separado, pero ${fallos.join(" ")} Súbelas desde el botón «Adjuntar liquidación» de cada período.`); return; }
+    onCerrar();
   }
+  const filaArchivos = (titulo, arch, setArch) => (
+    <div style={{ ...etiqueta, gridColumn: "1 / -1" }}>
+      {titulo}
+      <label style={{ ...boton("claro"), display: "inline-flex", alignItems: "center", width: "fit-content", cursor: guardando ? "not-allowed" : "pointer", marginTop: 4 }}>
+        📎 {arch.length ? "Cambiar archivos" : "Elegir foto o PDF"}
+        <input type="file" accept="image/*,application/pdf" multiple hidden disabled={guardando} onChange={(e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) setArch(fs); }} />
+      </label>
+      {arch.length ? <span style={{ fontSize: 12, color: C.slate, fontWeight: 600, marginTop: 4 }}>{arch.map((a) => a.name).join(" · ")} <button type="button" disabled={guardando} onClick={() => setArch([])} style={{ border: "none", background: "transparent", color: C.red, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>Quitar</button></span> : null}
+    </div>
+  );
   return (
     <Ventana titulo={`✂ Separar «${etiquetaPeriodo(p)}»`} onCerrar={onCerrar}>
       <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12 }}>
-        Ingreso actual {fmtFecha(v.ingreso)} · retiro {fmtFecha(v.retiro)}. Escribe cuándo salió la primera vez y cuándo volvió a entrar. El primer período conserva sus adjuntos; el segundo hereda el tipo de nómina, y el cargo y el área que escribas abajo (por defecto, los del período actual).
+        Ingreso actual {fmtFecha(v.ingreso)} · retiro {fmtFecha(v.retiro)}. Escribe cuándo salió la primera vez y cuándo volvió a entrar; puedes subir de una vez la liquidación de cada período. El primer período conserva sus adjuntos; el segundo hereda el tipo de nómina, y el cargo y el área que escribas abajo (por defecto, los del período actual).
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
+        <label style={etiqueta}>Ingreso del 1.er período<input type="date" value={f.ingresoPrimero} onChange={set("ingresoPrimero")} style={campo} /><span style={{ fontSize: 11, fontWeight: 500, color: C.slate }}>Cámbialo solo si el de la base no es el real; queda en el registro de cambios.</span></label>
         <label style={etiqueta}>Retiro del 1.er período<input type="date" value={f.retiroPrimero} onChange={set("retiroPrimero")} style={campo} /></label>
         <label style={etiqueta}>Ingreso del 2.º período<input type="date" value={f.ingresoSegundo} onChange={set("ingresoSegundo")} style={campo} /></label>
         <label style={etiqueta}>Cargo del 2.º período<input value={f.cargoSegundo} onChange={set("cargoSegundo")} style={campo} /></label>
         <label style={etiqueta}>Área del 2.º período<input value={f.areaSegundo} onChange={set("areaSegundo")} style={campo} /></label>
+        {pista ? <div role="alert" style={{ gridColumn: "1 / -1", background: C.amberBg, color: C.amber, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, fontWeight: 700 }}>{pista}</div> : null}
+        {filaArchivos("Liquidación del 1.er período (foto o PDF, opcional)", arch1, setArch1)}
+        {filaArchivos("Liquidación del 2.º período (foto o PDF, opcional)", arch2, setArch2)}
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Fuente o evidencia (opcional)<input value={f.evidencia} onChange={set("evidencia")} style={campo} /></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Nota (obligatoria)<input value={f.nota} onChange={set("nota")} placeholder="Por qué se separa" style={campo} /></label>
       </div>
       {error ? <div style={{ color: C.red, fontSize: 13, fontWeight: 700, marginTop: 10 }}>{error}</div> : null}
+      {aviso ? <div role="alert" style={{ color: C.amber, background: C.amberBg, borderRadius: 8, padding: "8px 10px", fontSize: 13, fontWeight: 700, marginTop: 10 }}>{aviso}</div> : null}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
-        <button type="button" style={boton("claro")} onClick={onCerrar}>Cancelar</button>
-        <button type="button" disabled={guardando} style={boton("verde")} onClick={guardar}>{guardando ? "Guardando…" : "Separar"}</button>
+        <button type="button" style={boton("claro")} onClick={onCerrar}>{aviso ? "Cerrar" : "Cancelar"}</button>
+        {aviso ? null : <button type="button" disabled={guardando} style={boton("verde")} onClick={guardar}>{guardando ? ((arch1.length || arch2.length) ? "Separando y subiendo…" : "Guardando…") : "Separar"}</button>}
       </div>
     </Ventana>
   );
@@ -780,7 +809,7 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
       </div>
       {cedulas.map((m) => <BloqueAprobacion key={m.id} d={m} titulo={grupo ? `Aprobación · cédula ${m.cedula}` : "Aprobación del trabajador"} motivos={motivosDe(m)} ocupado={ocupado} esAdmin={esAdmin} onAprobar={() => onAprobar(m.id)} onReabrir={(nota) => onReabrir(nota, m.id)} />)}
       {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onCerrar={() => setModal(null)} /> : null}
-      {periodoModal ? <SepararModal d={memb(modal.docId)} p={periodoModal} onGuardar={(clave, datos) => onSepararPeriodo(clave, datos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
+      {periodoModal ? <SepararModal d={memb(modal.docId)} p={periodoModal} onGuardar={(clave, datos) => onSepararPeriodo(clave, datos, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       <div style={{ marginTop: 18, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontSize: 12.5, color: C.slate }}>
         <b style={{ color: C.ink }}>Liquidaciones y soportes</b><br />
         Las liquidaciones de 2026 ya están en ATLAS (Nómina → Liquidación de Trabajador). Las liquidaciones antiguas (foto o PDF) se adjuntan dentro de cada período, con el botón «Adjuntar liquidación».
@@ -877,6 +906,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     }
     if (fallos.length) setError(fallos.join(" "));
     setSubiendoClave("");
+    return fallos;
   }
   async function quitarSoporte(s) {
     setError("");
