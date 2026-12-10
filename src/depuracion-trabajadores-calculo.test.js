@@ -172,7 +172,7 @@ test("filas para el Excel usan las fechas vigentes", () => {
 });
 
 import { validarSoporte, nombreSeguro, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano } from "./depuracion-trabajadores-calculo";
-import { aniosExtendidos, aniosCorregidos, etiquetaPeriodo } from "./depuracion-trabajadores-calculo";
+import { aniosExtendidos, aniosCorregidos, etiquetaPeriodo, siguientePeriodoPendiente, rangosDeAnios } from "./depuracion-trabajadores-calculo";
 test("validarSoporte: acepta foto y PDF, rechaza lo demás y lo pesado", () => {
   expect(validarSoporte({ name: "a.jpg", type: "image/jpeg", size: 3e6 }).ok).toBe(true);
   expect(validarSoporte({ name: "a.pdf", type: "application/pdf", size: 5e6 }).ok).toBe(true);
@@ -1035,4 +1035,46 @@ test("separar período: se puede corregir el ingreso del 1.er período al separa
   const ok = separarPeriodo(doc, "INDUTEX|2022", { retiroPrimero: "2023-11-30", ingresoSegundo: "2024-01-08", nota: "n" }, "X", "t");
   expect(fechasVigentes(ok.doc.periodos.find((p) => p.clave === "INDUTEX|2022")).ingreso).toBe("2022-05-23");
   expect(ok.doc.periodos.find((p) => p.clave === "INDUTEX|2022").historialCambios.some((h) => h.campo === "Ingreso")).toBe(false);
+});
+
+test("rangosDeAnios junta los años seguidos", () => {
+  expect(rangosDeAnios([2023, 2024, 2025, 2026])).toBe("2023 a 2026");
+  expect(rangosDeAnios([2022, 2024])).toBe("2022 y 2024");
+  expect(rangosDeAnios([2022, 2024, 2025])).toBe("2022 y 2024 a 2025");
+  expect(rangosDeAnios([2023])).toBe("2023");
+  expect(rangosDeAnios([])).toBe("");
+});
+
+test("un retiro que deja años sin período queda anotado en el registro de cambios (y repetir el guardado no lo duplica)", () => {
+  const d = armarPersonas(periodosDesdeFilas([filaP({ Empresa: "INDUTEX", "Primer año": 2022, "Último año": 2025, Ingreso: "2022-05-23", Retiro: "" })]), [])["12345678"];
+  const clave = d.periodos[0].clave;
+  const datos = { estado: "Corregido", ingresoOk: "2022-01-04", retiroOk: "2022-04-07", evidencia: "", nota: "se retiró", empresa: "INDUTEX", tipoNomina: "Destajo" };
+  const r = aplicarRevision(d, clave, datos, "Xiomara", "2026-12-10T10:00:00Z");
+  expect(r.ok).toBe(true);
+  const log = r.doc.periodos[0].historialCambios.filter((c) => c.campo === "Años sin período");
+  expect(log).toHaveLength(1);
+  expect(log[0].despues).toBe("2023 a 2026");
+  // un segundo guardado con los mismos datos no repite la anotación
+  const r2 = aplicarRevision(r.doc, clave, datos, "Xiomara", "2026-12-10T11:00:00Z");
+  expect(r2.doc.periodos[0].historialCambios.filter((c) => c.campo === "Años sin período")).toHaveLength(1);
+  // sin pérdida de años no se anota nada
+  const ok = aplicarRevision(d, clave, { ...datos, retiroOk: "" }, "Xiomara", "2026-12-10T10:00:00Z");
+  expect(ok.doc.periodos[0].historialCambios.filter((c) => c.campo === "Años sin período")).toHaveLength(0);
+});
+
+test("siguiente período por revisar: el de ingreso inmediatamente posterior; si no hay, el primero pendiente; null si todo está confirmado", () => {
+  const filas = [
+    filaP({ Empresa: "YANKO", "Primer año": 2020, "Último año": 2021, Ingreso: "2020-01-13", Retiro: "2021-12-15" }),
+    filaP({ Empresa: "INDUTEX", "Primer año": 2022, "Último año": 2022, Ingreso: "2022-01-04", Retiro: "2022-04-07" }),
+    filaP({ Empresa: "INDUTEX", "Primer año": 2023, "Último año": 2023, Ingreso: "2023-05-16", Retiro: "" }),
+  ];
+  let d = armarPersonas(periodosDesdeFilas(filas), [])["12345678"];
+  const [a, b, c] = d.periodos.map((p) => p.clave);
+  expect(siguientePeriodoPendiente(d, a).clave).toBe(b);
+  expect(siguientePeriodoPendiente(d, b).clave).toBe(c);
+  const conf = (doc, k) => aplicarRevision(doc, k, { estado: "Confirmado", ingresoOk: doc.periodos.find((p) => p.clave === k).ingreso, retiroOk: doc.periodos.find((p) => p.clave === k).retiro, evidencia: "", nota: "", tipoNomina: "Destajo" }, "X", "t").doc;
+  d = conf(d, b);
+  expect(siguientePeriodoPendiente(d, c).clave).toBe(a); // no hay posterior pendiente: vuelve al primero que falta
+  d = conf(conf(d, a), c);
+  expect(siguientePeriodoPendiente(d, c)).toBeNull();
 });

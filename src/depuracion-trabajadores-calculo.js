@@ -269,7 +269,7 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
     if (retiroOk && retiroOk < ing) return { ok: false, error: "El retiro no puede ser anterior al ingreso." };
   }
   let cambios = [], avisos = [];
-  const nuevo = reemplazarPeriodo(doc, clave, (x) => {
+  let nuevo = reemplazarPeriodo(doc, clave, (x) => {
     const nx = {
       ...x,
       ...(datos.tipoNomina !== undefined ? { tipoNominaOk: tipoNomina } : {}),
@@ -281,6 +281,14 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
     cambios = diferenciasVigentes(x, nx, usuario, cuando);
     return cambios.length ? { ...nx, historialCambios: [...(x.historialCambios || []), ...cambios] } : nx;
   });
+  // Si la corrección deja años sin ningún período (ej. un retiro que cierra un período que seguía abierto), queda anotado en el registro: nada se pierde en silencio.
+  if (estado !== "No se pudo confirmar") {
+    const sin = aniosPerdidosEntre(doc, nuevo);
+    if (sin.length) {
+      const nota = { cuando: cuando || "", por: usuario || "", campo: "Años sin período", antes: "—", despues: rangosDeAnios(sin), marca: "" };
+      nuevo = reemplazarPeriodo(nuevo, clave, (x) => ({ ...x, historialCambios: [...(x.historialCambios || []), nota] }));
+    }
+  }
   if (cambios.some((c) => ["Empresa", "Ingreso", "Retiro"].includes(c.campo))) {
     const np = nuevo.periodos.find((x) => x.clave === clave);
     const v = fechasVigentes(np);
@@ -291,13 +299,30 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
 
 // Aviso antes de guardar (2026-12-09): años que dejarían de tener algún período si se guarda esta corrección (p. ej. al cambiar el ingreso de 2022 a 2024 se pierden 2022 y 2023).
 // No cambia nada; solo mira qué pasaría. Si otro período cubre ese año, no cuenta como perdido.
+const aniosCubiertosDe = (d) => { const set = new Set(); ((d && d.periodos) || []).forEach((p) => { const v = aniosVigentes(p); for (let y = v.primero; y <= v.ultimo; y++) set.add(y); }); return set; };
+function aniosPerdidosEntre(antes, despues) {
+  const a = aniosCubiertosDe(antes), b = aniosCubiertosDe(despues);
+  return [...a].filter((y) => !b.has(y)).sort((x, y) => x - y);
+}
+// «2023 a 2026», «2022 y 2024», «2023, 2025 a 2026»: años seguidos juntos.
+export function rangosDeAnios(anios) {
+  const out = []; let i = 0;
+  while (i < anios.length) { let j = i; while (j + 1 < anios.length && anios[j + 1] === anios[j] + 1) j++; out.push(j > i ? `${anios[i]} a ${anios[j]}` : `${anios[i]}`); i = j + 1; }
+  return out.length > 1 ? `${out.slice(0, -1).join(", ")} y ${out[out.length - 1]}` : out[0] || "";
+}
+// Tras confirmar un período: el siguiente por revisar (el de ingreso inmediatamente posterior; si no hay, el primero que quede pendiente). null si no queda ninguno.
+export function siguientePeriodoPendiente(doc, clave) {
+  const todos = (doc && doc.periodos) || [];
+  const ing = (p) => fechasVigentes(p).ingreso || "9999-12-31";
+  const pend = todos.filter((p) => p.clave !== clave && !["Confirmado", "Corregido"].includes((p.revision || {}).estado)).sort((a, b) => (ing(a) < ing(b) ? -1 : ing(a) > ing(b) ? 1 : 0));
+  const ref = todos.find((p) => p.clave === clave);
+  return (ref && pend.find((p) => ing(p) >= ing(ref))) || pend[0] || null;
+}
 export function aniosQueQuedanSinPeriodo(doc, clave, datos) {
   try {
     const r = aplicarRevision(doc, clave, datos, "", "");
     if (!r.ok) return [];
-    const cubiertos = (d) => { const set = new Set(); (d.periodos || []).forEach((p) => { const v = aniosVigentes(p); for (let y = v.primero; y <= v.ultimo; y++) set.add(y); }); return set; };
-    const antes = cubiertos(doc), despues = cubiertos(r.doc);
-    return [...antes].filter((y) => !despues.has(y)).sort((x, y) => x - y);
+    return aniosPerdidosEntre(doc, r.doc);
   } catch (e) { return []; }
 }
 

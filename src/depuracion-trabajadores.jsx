@@ -20,7 +20,7 @@ import {
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
   EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, aniosQueQuedanSinPeriodo, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
-  duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo,
+  duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo, siguientePeriodoPendiente,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
   estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo,
 } from "./depuracion-trabajadores-calculo";
@@ -89,9 +89,8 @@ async function prepararArchivo(file) {
 // Un período. (2026-12-09, a pedido de Xiomara) El título muestra la empresa y las fechas que valen (no los años de los archivos de Contabilidad).
 // Pendiente: tabla para confirmar (dice Contabilidad / dice ATLAS / dato correcto). Confirmado o aprobado: ficha limpia con solo los datos confirmados;
 // «Ver de dónde salió cada dato» abre la comparación con Contabilidad y ATLAS.
-function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [], cedula = "", aniosPerdidos = null }) {
+function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo = false, onSubir, onQuitar, bloqueado = false, onSeparar, onQuitarPeriodo, onCambiarEmpresa, etiquetas = [], cedula = "", aniosPerdidos = null, onAgregarSiguiente = null }) {
   const [quitando, setQuitando] = useState("");
-  const [avisoAnios, setAvisoAnios] = useState(null); // { estado, anios }: la corrección dejaría años sin ningún período; se pregunta antes de guardar
   const [quitandoPeriodo, setQuitandoPeriodo] = useState(false);
   const [editando, setEditando] = useState(false);
   const [verOrigen, setVerOrigen] = useState(false);
@@ -132,12 +131,9 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const celdaCorr = (corr) => (corr ? { ...td, background: C.amberBg } : td);
   const tachado = (corr, txtV) => (corr ? <span style={{ textDecoration: "line-through", color: C.slate }}>{txtV}</span> : txtV);
   const deshabilitado = ocupado || bloqueado;
-  // Guardar: si la corrección deja años sin ningún período, primero avisa (separar en dos o guardar igual).
-  const guardar = (estado) => {
-    const anios = estado !== "No se pudo confirmar" && aniosPerdidos ? aniosPerdidos(datos(estado)) : [];
-    if (anios.length) { setAvisoAnios({ estado, anios }); return; }
-    setAvisoAnios(null); onGuardar(p.clave, datos(estado));
-  };
+  const guardar = (estado) => onGuardar(p.clave, datos(estado));
+  // Mientras se edita: si lo escrito dejaría años sin ningún período, una línea lo dice (no bloquea; al guardar queda anotado en el registro de cambios).
+  const perdidosVivo = !verFicha && !bloqueado && aniosPerdidos ? aniosPerdidos(datos("Confirmado")) : [];
   const listaAnios = (a) => (a.length > 1 ? `${a.slice(0, -1).join(", ")} y ${a[a.length - 1]}` : String(a[0]));
   const origen = origenPeriodo(p);
   const ce = colorEmpresa(empresaVigente(p));
@@ -355,15 +351,10 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
         ))}
         {!soportes.length && <div style={{ fontSize: 12, color: C.slate, marginTop: 6 }}>Sin adjuntos. Sube la foto o el PDF de la liquidación de este período; queda guardado aquí como evidencia.</div>}
       </div>
-      {!verFicha && avisoAnios ? (
-        <div role="alert" style={{ background: C.amberBg, color: C.amber, border: `1.5px solid ${C.amber}`, borderRadius: 10, padding: "10px 13px", marginTop: 10, fontSize: 13 }}>
-          <b>⚠ Con este cambio {avisoAnios.anios.length > 1 ? "los años" : "el año"} {listaAnios(avisoAnios.anios)} quedar{avisoAnios.anios.length > 1 ? "ían" : "ía"} sin ningún período.</b>
-          <div style={{ marginTop: 3, lineHeight: 1.45 }}>Este período hoy cubre {avisoAnios.anios.length > 1 ? "esos años" : "ese año"}. Si la persona sí trabajó {avisoAnios.anios.length > 1 ? "en ellos" : "en él"} (por ejemplo en otra empresa), no lo sobrescribas: sepáralo en dos períodos para conservarlos. Lo que dice Contabilidad no se borra de ninguna forma.</div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-            <button type="button" disabled={deshabilitado} style={boton("oscuro")} onClick={() => { setAvisoAnios(null); onSeparar(p); }}>✂ Separar en dos períodos</button>
-            <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => { const e = avisoAnios.estado; setAvisoAnios(null); onGuardar(p.clave, datos(e)); }}>Guardar igual</button>
-            <button type="button" style={boton("claro")} onClick={() => setAvisoAnios(null)}>Volver a editar</button>
-          </div>
+      {perdidosVivo.length ? (
+        <div role="status" style={{ background: C.amberBg, color: C.amber, borderRadius: 10, padding: "9px 12px", marginTop: 10, fontSize: 13, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+          <span>Con este cambio quedan <b>sin período {listaAnios(perdidosVivo)}</b>. Si el trabajador volvió a entrar, agrega el siguiente período. Si de verdad se retiró, confirma: queda anotado en el registro de cambios.</span>
+          {onAgregarSiguiente ? <button type="button" disabled={deshabilitado} style={boton("claro")} onClick={() => onAgregarSiguiente({ empresa, tipoNomina: TIPOS_NOMINA.includes(tipo) ? tipo : "" })}>➕ Agregar el siguiente período</button> : null}
         </div>
       ) : null}
       {!verFicha ? (
@@ -402,20 +393,29 @@ function Ventana({ titulo, children, onCerrar }) {
 }
 const etiqueta = { display: "flex", flexDirection: "column", gap: 4, fontSize: 12, fontWeight: 700, color: C.slate };
 
-function AgregarPeriodoModal({ d, onGuardar, onCerrar }) {
-  const [f, setF] = useState({ empresa: "", tipoNomina: "", ingreso: "", retiro: "", area: "", cargo: "", evidencia: "", nota: "" });
+function AgregarPeriodoModal({ d, inicial = null, onGuardar, onSubir, onCerrar }) {
+  const [f, setF] = useState({ empresa: (inicial && inicial.empresa) || "", tipoNomina: (inicial && inicial.tipoNomina) || "", ingreso: "", retiro: "", area: "", cargo: "", evidencia: "", nota: "" });
+  const [arch, setArch] = useState([]); // liquidación(es) de este período
   const [error, setError] = useState("");
   const [guardando, setGuardando] = useState(false);
+  const [aviso, setAviso] = useState(""); // se agregó, pero no se pudo subir algún archivo
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const cruces = crucesPeriodo(d, f.ingreso, f.retiro);
   async function guardar() {
-    setGuardando(true); setError("");
+    setError("");
+    for (const a of arch) { const vv = validarSoporte(a); if (!vv.ok) { setError(vv.error); return; } } // se revisan antes de agregar
+    setGuardando(true);
     const r = await onGuardar(f);
+    if (!(r && r.ok)) { setGuardando(false); setError((r && r.error) || "No se pudo guardar."); return; }
+    let fallos = [];
+    if (arch.length && onSubir) fallos = (await onSubir({ clave: r.clave, empresa: normEmpresa(f.empresa) }, arch)) || [];
     setGuardando(false);
-    if (r && r.ok) onCerrar(); else setError((r && r.error) || "No se pudo guardar.");
+    if (fallos.length) { setAviso(`El período ya quedó agregado, pero ${fallos.join(" ")} Súbela desde el botón «Adjuntar liquidación» de ese período.`); return; }
+    onCerrar();
   }
   return (
-    <Ventana titulo={`➕ Agregar período a ${d.nombre || d.cedula}`} onCerrar={onCerrar}>
+    <Ventana titulo={inicial ? `➕ Siguiente período de ${d.nombre || d.cedula}` : `➕ Agregar período a ${d.nombre || d.cedula}`} onCerrar={onCerrar}>
+      {inicial ? <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12 }}>La empresa y el tipo de nómina vienen del período anterior; cámbialos si hace falta. Escribe cuándo volvió a entrar; deja el retiro vacío si sigue vinculado (contrato indefinido).</div> : null}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
         <label style={etiqueta}>Empresa
           <select value={f.empresa} onChange={set("empresa")} style={campo}><option value="">Escoge…</option><option value="INDUTEX">Indutex</option><option value="YANKO">Industrias Yanko</option></select>
@@ -428,13 +428,22 @@ function AgregarPeriodoModal({ d, onGuardar, onCerrar }) {
         <label style={etiqueta}>Fecha de ingreso<input type="date" value={f.ingreso} onChange={set("ingreso")} style={campo} /></label>
         <label style={etiqueta}>Fecha de retiro<input type="date" value={f.retiro} onChange={set("retiro")} style={campo} /><span style={{ fontWeight: 400, fontSize: 11 }}>Déjala vacía si sigue vinculado.</span></label>
         <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Fuente o evidencia<input value={f.evidencia} onChange={set("evidencia")} placeholder="Contrato, liquidación, planilla…" style={campo} /></label>
-        <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Nota (obligatoria: di por qué agregas este período)<input value={f.nota} onChange={set("nota")} style={campo} /></label>
+        <div style={{ ...etiqueta, gridColumn: "1 / -1" }}>
+          Liquidación de este período (foto o PDF, opcional)
+          <label style={{ ...boton("claro"), display: "inline-flex", alignItems: "center", width: "fit-content", cursor: guardando ? "not-allowed" : "pointer", marginTop: 4 }}>
+            📎 {arch.length ? "Cambiar archivos" : "Elegir foto o PDF"}
+            <input type="file" accept="image/*,application/pdf" multiple hidden disabled={guardando} onChange={(e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) setArch(fs); }} />
+          </label>
+          {arch.length ? <span style={{ fontSize: 12, color: C.slate, fontWeight: 600, marginTop: 4 }}>{arch.map((a) => a.name).join(" · ")} <button type="button" disabled={guardando} onClick={() => setArch([])} style={{ border: "none", background: "transparent", color: C.red, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", fontSize: 12, padding: 0 }}>Quitar</button></span> : null}
+        </div>
+        <label style={{ ...etiqueta, gridColumn: "1 / -1" }}>Nota (obligatoria: di por qué agregas este período)<input value={f.nota} onChange={set("nota")} placeholder={inicial ? "Ej.: volvió a entrar a la empresa" : ""} style={campo} /></label>
       </div>
       {cruces.length ? <div style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", fontSize: 12.5, marginTop: 12 }}>⚠ Este período se cruza con {cruces.map((p) => `«${etiquetaPeriodo(p)}»`).join(", ")}. Puedes guardarlo igual; es solo un aviso.</div> : null}
       {error ? <div style={{ color: C.red, fontSize: 13, fontWeight: 700, marginTop: 10 }}>{error}</div> : null}
+      {aviso ? <div role="alert" style={{ color: C.amber, background: C.amberBg, borderRadius: 8, padding: "8px 10px", fontSize: 13, fontWeight: 700, marginTop: 10 }}>{aviso}</div> : null}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
-        <button type="button" style={boton("claro")} onClick={onCerrar}>Cancelar</button>
-        <button type="button" disabled={guardando} style={boton("verde")} onClick={guardar}>{guardando ? "Guardando…" : "Guardar período"}</button>
+        <button type="button" style={boton("claro")} onClick={onCerrar}>{aviso ? "Cerrar" : "Cancelar"}</button>
+        {aviso ? null : <button type="button" disabled={guardando} style={boton("verde")} onClick={guardar}>{guardando ? (arch.length ? "Guardando y subiendo…" : "Guardando…") : "Guardar período"}</button>}
       </div>
     </Ventana>
   );
@@ -639,7 +648,22 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const [verGenerales, setVerGenerales] = useState(false); // avisos que no son de ningún año (duplicado, formato de cédula…) cuando hay un año elegido
   const bloquePeriodos = useRef(null);
   const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
-  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); }, [d.id]);
+  const [pendConf, setPendConf] = useState(null); // período que se acaba de confirmar: se espera a que llegue lo guardado para pasar al siguiente
+  const [seguir, setSeguir] = useState(null); // { nombre, sig: { clave, nombre } | null }: franja «confirmado · sigue…» y período resaltado
+  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); setPendConf(null); setSeguir(null); }, [d.id]);
+  useEffect(() => {
+    if (!pendConf) return;
+    const per = (d.periodos || []).find((x) => x.clave === pendConf.clave);
+    const r = per && per.revision;
+    if (!r || (r.estado !== "Confirmado" && r.estado !== "Corregido") || (r.cuando || "") === pendConf.antes) return; // la escritura aún no llega
+    const sig = siguientePeriodoPendiente(d, pendConf.clave);
+    setSeguir({ nombre: etiquetaPeriodo(per), sig: sig ? { clave: sig.clave, nombre: etiquetaPeriodo(sig) } : null });
+    setPendConf(null);
+    if (sig) {
+      setAnioSel((a) => (a && periodosDelAnio(d, a).some((x) => x.clave === sig.clave) ? a : null)); // si el siguiente no es del año elegido, se quita el filtro para poder verlo
+      setTimeout(() => { const el = typeof document !== "undefined" ? document.getElementById(`per-${d.id}-${sig.clave}`) : null; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 120);
+    }
+  }, [d, pendConf]);
   const delAnio = anioSel ? periodosDelAnio(d, anioSel) : [];
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
@@ -790,14 +814,23 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           <button type="button" disabled={ocupado || estaBloqueada(memb(cedulaAgregar))} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar", docId: grupo ? cedulaAgregar : d.id })}>➕ Agregar período</button>
         </div>
       </div>
+      {seguir ? (
+        <div role="status" style={{ background: C.greenBg, color: C.green, borderRadius: 10, padding: "10px 13px", margin: "10px 0", fontSize: 13, fontWeight: 700, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+          <span>✓ «{seguir.nombre}» confirmado. {seguir.sig ? `Sigue: «${seguir.sig.nombre}».` : "Todos los períodos están confirmados: ya puedes aprobar al trabajador (más abajo)."}</span>
+          <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+            {seguir.sig ? <button type="button" style={boton("oscuro")} onClick={() => irAlPeriodo(seguir.sig.clave)}>Siguiente período por revisar →</button> : null}
+            <button type="button" aria-label="Cerrar este aviso" style={{ ...boton("claro"), height: 30 }} onClick={() => setSeguir(null)}>✕</button>
+          </span>
+        </div>
+      ) : null}
       {periodosVista.map((p) => {
         const docId = grupo ? p._doc : d.id;
         const orig = grupo ? { ...p, clave: p._clave } : p;
         const m = memb(docId);
         const bl = estaBloqueada(m);
         return (
-          <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bl ? "b" : ""}`} id={`per-${d.id}-${p.clave}`}>
-            <EditorPeriodo etiquetas={etiquetasP[p.clave] || []} cedula={grupo ? p._cedula : ""} aniosPerdidos={(datos) => aniosQueQuedanSinPeriodo(d, p.clave, datos)} p={orig} atlas={atlasDe(docId)} ocupado={ocupado} bloqueado={bl} onGuardar={(clave, datos) => onGuardarPeriodo(clave, datos, docId)} soportes={soportesDePeriodo(soportes, docId, orig.clave)} subiendo={subiendoClave === `${docId}|${orig.clave}`} onSubir={(per, archivos) => onSubir(per, archivos, docId)} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per, docId })} onQuitarPeriodo={(clave) => onQuitarPeriodo(clave, docId)} onCambiarEmpresa={(clave, e) => onCambiarEmpresa(clave, e, docId)} />
+          <div key={`${d.id}|${p.clave}|${(p.revision && p.revision.cuando) || ""}|${(p.revision && p.revision.estado) || ""}|${p.empresaOk || ""}|${bl ? "b" : ""}`} id={`per-${d.id}-${p.clave}`} style={seguir && seguir.sig && seguir.sig.clave === p.clave ? { outline: `3px solid ${C.ink}`, outlineOffset: 3, borderRadius: 12 } : undefined}>
+            <EditorPeriodo etiquetas={etiquetasP[p.clave] || []} cedula={grupo ? p._cedula : ""} aniosPerdidos={(datos) => aniosQueQuedanSinPeriodo(d, p.clave, datos)} p={orig} atlas={atlasDe(docId)} ocupado={ocupado} bloqueado={bl} onGuardar={(clave, datos) => { onGuardarPeriodo(clave, datos, docId); if (datos.estado === "Confirmado" || datos.estado === "Corregido") setPendConf({ clave: p.clave, antes: (orig.revision && orig.revision.cuando) || "" }); }} soportes={soportesDePeriodo(soportes, docId, orig.clave)} subiendo={subiendoClave === `${docId}|${orig.clave}`} onSubir={(per, archivos) => onSubir(per, archivos, docId)} onQuitar={onQuitar} onSeparar={(per) => setModal({ tipo: "separar", p: per, docId })} onAgregarSiguiente={(ini) => setModal({ tipo: "agregar", docId, inicial: ini })} onQuitarPeriodo={(clave) => onQuitarPeriodo(clave, docId)} onCambiarEmpresa={(clave, e) => onCambiarEmpresa(clave, e, docId)} />
           </div>
         );
       })}
@@ -809,7 +842,7 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           : <button type="button" disabled={ocupado || bloqueado} style={boton("verde")} onClick={() => onConfirmarPersona(d.id)}>Confirmar persona (todos los períodos)</button>}
       </div>
       {cedulas.map((m) => <BloqueAprobacion key={m.id} d={m} titulo={grupo ? `Aprobación · cédula ${m.cedula}` : "Aprobación del trabajador"} motivos={motivosDe(m)} ocupado={ocupado} esAdmin={esAdmin} onAprobar={() => onAprobar(m.id)} onReabrir={(nota) => onReabrir(nota, m.id)} />)}
-      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onCerrar={() => setModal(null)} /> : null}
+      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} inicial={modal.inicial} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       {periodoModal ? <SepararModal d={memb(modal.docId)} p={periodoModal} onGuardar={(clave, datos) => onSepararPeriodo(clave, datos, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       <div style={{ marginTop: 18, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontSize: 12.5, color: C.slate }}>
         <b style={{ color: C.ink }}>Liquidaciones y soportes</b><br />
