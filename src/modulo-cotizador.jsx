@@ -691,6 +691,29 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
     if (puedeEditar && String(cot.referencia || "").trim() && (sinCliente(cot.cliente) || !String(cot.nombre || "").trim() || !cot.vinculo)) actualizarDatos(true);
   }, []); // eslint-disable-line
 
+  // (2026-12-10, a pedido de Fredy) En una cotización NUEVA, al escribir la referencia se traen solos el nombre, el cliente y el vínculo
+  // (la misma búsqueda de «Actualizar datos»; solo llena lo vacío). Espera ~1 s después de la última letra o corre al salir del campo.
+  const actualizarRef = useRef(actualizarDatos);
+  actualizarRef.current = actualizarDatos;
+  const refBuscadaAuto = useRef("");
+  const buscarRefAuto = () => {
+    const k = normRef(cot.referencia);
+    if (!puedeEditar || inicial.existe || k.length < 3 || k === refBuscadaAuto.current) return;
+    refBuscadaAuto.current = k;
+    actualizarRef.current(true);
+  };
+  useEffect(() => {
+    if (!puedeEditar || inicial.existe) return undefined;
+    const k = normRef(cot.referencia);
+    if (k.length < 3 || k === refBuscadaAuto.current) return undefined;
+    const t = setTimeout(() => {
+      if (k === refBuscadaAuto.current) return;
+      refBuscadaAuto.current = k;
+      actualizarRef.current(true);
+    }, 900);
+    return () => clearTimeout(t);
+  }, [cot.referencia, puedeEditar, inicial.existe]);
+
   // ── Flujo de aprobación ──
   function conEvento(n, txt) {
     n.historial = [...(n.historial || []), { fecha: new Date().toISOString(), quien: usuario || "—", v: n.versiones[n.activa].numero, txt }];
@@ -1012,7 +1035,7 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
       )}
 
       <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: "14px 18px", marginBottom: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 14, boxShadow: "0 1px 2px rgba(26,26,46,.04), 0 4px 14px rgba(26,26,46,.03)" }}>
-        <Campo label="Referencia"><input disabled={!puedeEditar} value={cot.referencia} onChange={(e) => setCab("referencia", e.target.value)} style={inp} placeholder="975093" /></Campo>
+        <Campo label="Referencia"><input disabled={!puedeEditar} value={cot.referencia} onChange={(e) => setCab("referencia", e.target.value)} onBlur={buscarRefAuto} style={inp} placeholder="975093" /></Campo>
         <Campo label="Nombre / descripción"><input disabled={!puedeEditar} value={cot.nombre} onChange={(e) => setCab("nombre", e.target.value)} style={inp} placeholder="Camiseta ..." /></Campo>
         <Campo label="Cliente">
           <select disabled={!puedeEditar} value={cot.cliente || "General"} onChange={(e) => cambiarCliente(e.target.value)} style={inp}>
