@@ -19,6 +19,7 @@ import { cargaEntradasActivaDe } from "./entradas-planta-util";
 import { DashboardEntregasView, EstadisticasPlantaView } from "./plantas-vistas";
 import { SelectorMotivo, pedirMotivoIncumplimiento, registrarIncumplimiento, claveAreaMotivo, NOMBRE_AREA_MOTIVO } from "./motivos-incumplimiento";
 import ProyeccionAreasView from "./proyeccion-areas";
+import CierreFinAnioView from "./cierre-fin-anio"; // (2026-12-10) Lista de pendientes para el cierre de fin de año
 import { num as numCotizador } from "./cotizador-calculo";
 import { DevolucionesCalidadView } from "./devoluciones-cliente";
 import { EmpacadorasEstadisticasView } from "./devoluciones-empacadoras";
@@ -11468,6 +11469,7 @@ export default function ModuloPlaneacion({ currentUser, onVolver, onLogout }) {
     { id: "lotes_por_dia", icon: "📅", label: "Lotes por Día" },
     { id: "proyeccion_areas", icon: "🗓", label: "Proyección por Área" },
     { id: "control_calidad", icon: "🔍", label: "Control de Calidad" },
+    { id: "cierre_fin_anio", icon: "🗓️", label: "Cierre fin de año" },
   ];
   if (loading) {
     return (
@@ -11560,6 +11562,7 @@ export default function ModuloPlaneacion({ currentUser, onVolver, onLogout }) {
               currentUser={currentUser}
             />
           )}
+          {subView === "cierre_fin_anio" && <CierreFinAnioView db={db} currentUser={currentUser} />}
           {subView === "entradas_talleres" && <EntradasTalleresView entradas={entradasTalleres} cargas={cargas} />}
           {subView === "plantas" && <PlantasView entradas={entradasTalleres} cargas={cargas} cargaEntradas={cargaEntradasPlantaActiva} onSubir={agregarCargaEntradasPlantas} isAdmin={isAdmin} />}
           {subView === "lotes_por_dia" && <LotesPorDiaView entradas={entradasTalleres} cargas={cargas} />}
