@@ -9,6 +9,8 @@ import {
 } from "./cotizador-calculo";
 import { descargarCotizacionesExcel, excelLibroBase64, CARPETA_DISENO } from "./cotizador-excel";
 import TraerRealesBusintModal from "./costos-reales-busint-vista";
+import TraerFichaBusintModal from "./cotizador-ficha-busint-vista";
+import { aplicarFicha, textoAplicado } from "./cotizador-ficha-busint";
 import { precioVendidoDe, versionVendidaDe, cambiaPrecioVendido, precioDistintoAlVendido, crearAutorizacionPrecio, validarCodigoPrecio, autorizacionesVigentes, normalizaCodigo, redondeaPrecio, HORAS_VIGENCIA_CODIGO, ivaDeCostos, precioSinIva, planCorregirPreciosAplicados } from "./precio-vendido";
 import {
   FILAS_VINILO, IMPREVISTOS_PCT, filasViniloVacias, calcularVinilo, aplicarInsumoAFila,
@@ -57,6 +59,12 @@ function cargarTelasBusint(forzar) {
       .catch((e) => { telasBusintPromesa = null; throw e; });
   }
   return telasBusintPromesa;
+}
+// (2026-12-10, a pedido de Fredy) Ficha de materiales de una referencia desde Busint (telas e insumos con consumo, código y precio).
+// Función de módulo (identidad estable) para que la ventana no vuelva a consultar en cada pintada.
+async function pedirFichaBusint(ref) {
+  const r = await httpsCallable(functionsClient, "getFichaMaterialesBusint", { timeout: 540000 })({ items: [{ ref, pinta: "" }] });
+  return r.data?.items?.[0] || null;
 }
 const C = {
   ink: "#1A1A2E", slate: "#6B6B88", border: "#E9E3DB", canvas: "#F6F3EF", white: "#FFFFFF", seam: "#C8B8A2", seamDark: "#9E8870", navy: "#1E2142", navy2: "#2A2E58", field: "#FAF8F5",
@@ -466,6 +474,7 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
   const [modalCodigo, setModalCodigo] = useState(null); // {destino}: pide el código para aprobar una versión que cambia el precio vendido
   const [modalAutorizar, setModalAutorizar] = useState(null); // {crearVersion, precio}: genera el código de autorización
   const [codigoPrefill, setCodigoPrefill] = useState("");
+  const [fichaBusint, setFichaBusint] = useState(false); // ventana "Traer ficha de Busint" (telas e insumos de la referencia)
   const [realesBusint, setRealesBusint] = useState(false); // ventana "Traer costos reales de Busint" (precarga desde el informe de Gerencia)
   const [viniloGrande, setViniloGrande] = useState(() => { try { return localStorage.getItem("cotizador_vinilo_grande") === "1"; } catch (e) { return false; } }); // ventana de Vinilo / DTF en pantalla casi completa
   const alternarViniloGrande = () => setViniloGrande((g) => { try { localStorage.setItem("cotizador_vinilo_grande", g ? "0" : "1"); } catch (e) { /* sin almacenamiento */ } return !g; });
@@ -862,6 +871,19 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
     setDevolviendo(false); setComentario("");
   }
 
+  // (2026-12-10, a pedido de Fredy) Llena la versión con lo elegido de la ficha de Busint (solo agrega o completa filas en blanco).
+  function aplicarFichaBusint(propuesta, elegidas) {
+    if (!propuesta || !elegidas || elegidas.size === 0) { setFichaBusint(false); return; }
+    let r = { telas: 0, insumos: 0 };
+    mutar((n) => {
+      const vv = n.versiones[n.activa];
+      r = aplicarFicha(enReal && vv.real ? vv.real.v : vv.v, propuesta, elegidas, hoyISO());
+      conEvento(n, `trajo la ficha de Busint (${propuesta.refLiteral || cot.referencia}) a la V${vv.numero}: ${textoAplicado(r)}`);
+    });
+    setFichaBusint(false);
+    notify?.(`Ficha de Busint: ${textoAplicado(r)}. Revisa el consumo y el rendimiento y pulsa «Guardar versión».`);
+  }
+
   // ── Costos reales (Dado por cumplido) ──
   async function crearCostosReales() {
     const n = limpio(cot);
@@ -977,6 +999,7 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
         {cot.id && inicial.existe && puedeBorrar && <button onClick={() => onEliminar(cot)} style={btn(C.white, C.red, C.red)}>Eliminar</button>}
         {puedeEditar && <button onClick={() => setViniloModal({ id: ver.v.vinilo?.miniId || null })} disabled={bloqueada} title="Abre la hoja de Vinilo / DTF de esta referencia y pasa sus valores a esta versión" style={{ ...btn(C.white, C.amber, C.amber), opacity: bloqueada ? 0.5 : 1 }}>🎨 Vinilo / DTF</button>}
         {puedeEditar && <button onClick={() => actualizarDatos(false)} disabled={actualizando} title="Busca la referencia en TechPack y en Busint y llena el cliente, el nombre y el vínculo que estén vacíos. No cambia precios." style={{ ...btn(C.white, C.green, C.green), opacity: actualizando ? 0.6 : 1 }}>{actualizando ? "Buscando…" : "🔄 Actualizar datos"}</button>}
+        {puedeEditar && <button onClick={() => setFichaBusint(true)} disabled={bloqueada} title="Trae de Busint las telas e insumos de esta referencia (consumo, código y precio). Solo llena lo que falta." style={{ ...btn(C.white, C.blue, C.blue), opacity: bloqueada ? 0.5 : 1 }}>⬇ Ficha de Busint</button>}
         <button onClick={() => descargarExcel([cot], `Cotizacion ${String(cot.referencia || "nueva").replace(/[\\/:*?"<>|]/g, "-")}.xlsx`, imagenVinculada(), notify)} style={btn(C.white, C.blue, C.blue)}>📥 Descargar Excel</button>
         {(puedeEditar || (enReal && puedeCostosReales)) && <button onClick={guardar} style={btn(C.green, C.white)}>💾 Guardar versión</button>}
       </div>
@@ -1460,6 +1483,9 @@ function CotizacionEditor({ inicial, minis, parametros, tarifaMuestras = null, c
 
       {realesBusint && verBase.real && (
         <TraerRealesBusintModal referencia={cot.referencia} v={verBase.real.v} vAprobado={verBase.v} precioAprobado={precioAprobadoDe(cot, verBase)} functionsClient={functionsClient} C={C} onAplicar={aplicarRealesBusint} onCerrar={() => setRealesBusint(false)} />
+      )}
+      {fichaBusint && (
+        <TraerFichaBusintModal referencia={cot.referencia} version={ver.v} pedirFicha={pedirFichaBusint} cargarTelas={cargarTelasBusint} onAplicar={aplicarFichaBusint} onClose={() => setFichaBusint(false)} />
       )}
       {telaBusint !== null && telas[telaBusint] && (
         <ModalTelaBusint inicial={telas[telaBusint].material} rendimiento={telas[telaBusint].rendimiento} onClose={() => setTelaBusint(null)}
