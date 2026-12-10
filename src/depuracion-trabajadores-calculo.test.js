@@ -4,6 +4,10 @@ import {
   lineaDeTiempo, traslados, filasHistorial, filasPorAnio, aniosDisponibles,
 } from "./depuracion-trabajadores-calculo";
 
+// Reloj fijo: «sin retiro = sigue vinculado» cuenta los años hasta el año actual, y los tests no deben depender de la fecha real.
+beforeAll(() => { jest.useFakeTimers({ now: new Date("2026-12-09T12:00:00"), doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "queueMicrotask", "performance", "hrtime"] }); });
+afterAll(() => { jest.useRealTimers(); });
+
 const filaP = (o = {}) => ({ "Cédula": "12345678", Nombre: "PERSONA UNO", Empresa: "INDUTEX", "Código original": "INDUTEX", "Primer año": 2022, "Último año": 2023, Ingreso: 44704, Retiro: "", Estado: "", "Forma de pago (Contabilidad)": "DESTAJO", ...o });
 const base = () => armarPersonas(
   periodosDesdeFilas([filaP(), filaP({ Empresa: "YANKO NF", "Primer año": 2024, "Último año": 2026, Ingreso: "09/01/2024" })]),
@@ -149,7 +153,8 @@ test("filtros, línea de tiempo, traslados y años", () => {
   expect(filtrarPersonas([a, b], { empresa: "YANKO" })).toHaveLength(2);
   expect(filtrarPersonas([a, c], { estado: "confirmado" }).map((d) => d.cedula)).toEqual(["999"]);
   expect(filtrarPersonas([c, a]).map((d) => d.cedula)).toEqual(["12345678", "999"]); // por revisar primero, confirmados al final
-  expect(lineaDeTiempo(a).map((x) => `${x.anio}:${x.empresas.join("+")}`)).toEqual(["2022:INDUTEX", "2023:INDUTEX", "2024:YANKO", "2025:YANKO", "2026:YANKO"]);
+  // sin retiro = contrato indefinido: Indutex sigue contando hasta el año actual (2026) aunque la base no lo mostró en los archivos
+  expect(lineaDeTiempo(a).map((x) => `${x.anio}:${x.empresas.join("+")}`)).toEqual(["2022:INDUTEX", "2023:INDUTEX", "2024:INDUTEX+YANKO", "2025:INDUTEX+YANKO", "2026:INDUTEX+YANKO"]);
   expect(traslados(a)).toEqual([{ de: "INDUTEX", a: "YANKO", anio: 2024 }]);
   expect(aniosDisponibles([a, b])).toEqual([2026, 2025, 2024, 2023, 2022]);
 });
@@ -167,6 +172,7 @@ test("filas para el Excel usan las fechas vigentes", () => {
 });
 
 import { validarSoporte, nombreSeguro, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano } from "./depuracion-trabajadores-calculo";
+import { aniosExtendidos, aniosCorregidos, etiquetaPeriodo } from "./depuracion-trabajadores-calculo";
 test("validarSoporte: acepta foto y PDF, rechaza lo demás y lo pesado", () => {
   expect(validarSoporte({ name: "a.jpg", type: "image/jpeg", size: 3e6 }).ok).toBe(true);
   expect(validarSoporte({ name: "a.pdf", type: "application/pdf", size: 5e6 }).ok).toBe(true);
@@ -365,7 +371,7 @@ test("lista: filtro por tipo («alguna vez»), línea de tiempo con número de p
   expect(filtrarPersonas([doc, otro], { tipo: TIPO_SIN_DEFINIR }).map((d) => d.cedula)).toEqual(["555"]);
   const a = agregarPeriodo(confirmada(), { empresa: "YANKO", tipoNomina: "Fiscal", ingreso: "2024-02-02", retiro: "2024-06-15", nota: "n" }, "X", "2026-12-07T00:00:00Z").doc;
   const t2024 = lineaDeTiempo(a).find((x) => x.anio === 2024);
-  expect(t2024.periodos).toBe(2);
+  expect(t2024.periodos).toBe(3); // Indutex (sin retiro, sigue vinculado) + Yanko de la base + el agregado a mano
   const h = filasHistorial([a]);
   expect(h.map((x) => x.origen).sort()).toEqual(["Agregado a mano", "Base", "Base"]);
   expect(h[0]).toMatchObject({ tipoNomina: "Destajo", aprobado: "" });
@@ -470,20 +476,58 @@ test("volver a la base en cargo y área con null", () => {
 
 test("años vigentes: salen de las fechas corregidas; sin corrección, los de la base", () => {
   const doc0 = fusionarPersona(null, base()).doc;
-  expect(aniosVigentes(doc0.periodos[0])).toEqual({ primero: 2022, ultimo: 2023 });
+  expect(aniosVigentes(doc0.periodos[0])).toEqual({ primero: 2022, ultimo: 2026 }); // la base decía 2022–2023, pero sin retiro sigue vinculado hasta el año actual
   const c = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: "2021-03-15" }, "X", "t").doc;
-  expect(aniosVigentes(c.periodos[0])).toEqual({ primero: 2021, ultimo: 2023 }); // sin retiro, el último año queda como en la base
+  expect(aniosVigentes(c.periodos[0])).toEqual({ primero: 2021, ultimo: 2026 }); // sin retiro, sigue contando hasta el año actual
   expect(c.periodos[0].primerAnio).toBe(2022); // base intacta
   expect(c.anioMin).toBe(2021);
   expect(aniosDisponibles([c]).includes(2021)).toBe(true);
   expect(periodosDelAnio(c, 2021).map((p) => p.clave)).toEqual(["INDUTEX|2022"]);
-  expect(periodosDelAnio(c, 2024).map((p) => p.clave)).toEqual(["YANKO|2024"]);
+  expect(periodosDelAnio(c, 2024).map((p) => p.clave)).toEqual(["INDUTEX|2022", "YANKO|2024"]); // Indutex sigue sin retiro
   expect(tieneCorreccion(c.periodos[0])).toBe(true);
   expect(tieneCorreccion(c.periodos[1])).toBe(false);
   expect(periodosConCorreccion(c)).toBe(1);
   // confirmar con la misma fecha de la base no mueve los años
   const k = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Confirmado", ingresoOk: doc0.periodos[0].ingreso }, "X", "t").doc;
-  expect(aniosVigentes(k.periodos[0])).toEqual({ primero: 2022, ultimo: 2023 });
+  expect(aniosVigentes(k.periodos[0])).toEqual({ primero: 2022, ultimo: 2026 });
+});
+
+test("sin retiro = contrato indefinido: cuenta año tras año hasta el año actual; con retiro termina ese año; no es una «corrección»", () => {
+  const doc0 = fusionarPersona(null, base()).doc;
+  const p0 = doc0.periodos[0]; // Indutex 2022–2023 en la base, sin retiro
+  expect(aniosExtendidos(p0)).toEqual({ desde: 2024, hasta: 2026 });
+  expect(tieneCorreccion(p0)).toBe(false); // extender no es una corrección de Xiomara
+  expect(aniosCorregidos(p0)).toBe(false);
+  expect(etiquetaPeriodo(p0)).toBe("Indutex 2022–2026");
+  // la línea de tiempo marca los años que se cuentan solo porque no tiene retiro
+  const lt = lineaDeTiempo(doc0);
+  expect(lt.filter((x) => x.continua).map((x) => x.anio)).toEqual([2024, 2025, 2026]);
+  expect(lt.find((x) => x.anio === 2023).continua).toBe(false);
+  // el filtro «Año» y las filas por año lo incluyen
+  expect(filtrarPersonas([doc0], { anio: "2026" })).toHaveLength(1);
+  expect(filasPorAnio([doc0]).filter((x) => x.empresa === "Indutex").map((x) => x.anio)).toEqual([2022, 2023, 2024, 2025, 2026]);
+  // Xiomara escribe el retiro: termina ese año y ya no se extiende
+  const r = aplicarRevision(doc0, "INDUTEX|2022", { estado: "Corregido", ingresoOk: p0.ingreso, retiroOk: "2023-06-30" }, "X", "t").doc;
+  expect(aniosVigentes(r.periodos[0])).toEqual({ primero: 2022, ultimo: 2023 });
+  expect(aniosExtendidos(r.periodos[0])).toBeNull();
+  // si borra el retiro (queda sin retiro) vuelve a seguir vinculado
+  const v = aplicarRevision(r, "INDUTEX|2022", { estado: "Corregido", ingresoOk: p0.ingreso, retiroOk: "" }, "X", "t").doc;
+  expect(aniosVigentes(v.periodos[0]).ultimo).toBe(2026);
+  // un período con retiro en la base (y sin corregir) nunca se extiende
+  const conRetiro = { ...p0, retiro: "2023-06-30" };
+  expect(aniosVigentes(conRetiro)).toEqual({ primero: 2022, ultimo: 2023 });
+  // el año siguiente se suma solo
+  jest.setSystemTime(new Date("2027-01-15T12:00:00"));
+  expect(aniosVigentes(p0)).toEqual({ primero: 2022, ultimo: 2027 });
+  jest.setSystemTime(new Date("2026-12-09T12:00:00"));
+});
+
+test("caso Carolina: al cerrar con retiro un período que seguía abierto se pierden los años siguientes (el aviso previo los nombra)", () => {
+  const d = armarPersonas(periodosDesdeFilas([filaP({ Empresa: "INDUTEX", "Primer año": 2022, "Último año": 2025, Ingreso: "2022-05-23", Retiro: "" })]), [])["12345678"];
+  const clave = d.periodos[0].clave;
+  const ab = { estado: "Corregido", ingresoOk: "2022-01-04", retiroOk: "", evidencia: "", nota: "", empresa: "INDUTEX", tipoNomina: "Destajo" };
+  expect(aniosQueQuedanSinPeriodo(d, clave, ab)).toEqual([]); // abierto: sigue cubriendo todos los años
+  expect(aniosQueQuedanSinPeriodo(d, clave, { ...ab, retiroOk: "2022-04-07" })).toEqual([2023, 2024, 2025, 2026]);
 });
 
 test("registro de cambios: solo se agrega; guarda antes, después, quién y cuándo", () => {
@@ -833,8 +877,9 @@ test("agrupar: estado de la persona = el más atrasado; lista con una fila por p
 test("agrupar: años de todas las cédulas juntos y avisos de fechas entre cédulas", () => {
   const docs = aplicar(ana(), agruparPersonas(ana(), ["a", "b", "c"], "a"));
   const dg = docCombinado(docs.slice(0, 3));
-  expect(dg).toMatchObject({ id: "a", cedula: "19925974", anioMin: 2022, anioMax: 2024 });
-  expect(lineaDeTiempo(dg).map((x) => [x.anio, x.periodos])).toEqual([[2022, 1], [2023, 1], [2024, 1]]);
+  expect(dg).toMatchObject({ id: "a", cedula: "19925974", anioMin: 2022, anioMax: 2026 });
+  // a y c no tienen retiro (siguen vinculadas hasta 2026); b sí (2023)
+  expect(lineaDeTiempo(dg).map((x) => [x.anio, x.periodos])).toEqual([[2022, 1], [2023, 2], [2024, 2], [2025, 2], [2026, 2]]);
   const del2022 = periodosDelAnio(dg, 2022);
   expect(del2022.length).toBe(1);
   expect(del2022[0]).toMatchObject({ _doc: "a", _cedula: "19925974", _clave: "INDUTEX|2022|2022-05-23" });

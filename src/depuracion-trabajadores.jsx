@@ -264,7 +264,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
                 <td style={td}>Retiro</td>
                 <td style={td}>{deAtlas ? "—" : fmtFecha(bs.retiro)}</td>
                 <td style={td}>{hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—"}</td>
-                <td style={td}><input type="date" value={retiro} onChange={(e) => setRetiro(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de retiro correcta" disabled={bloqueado} /><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>Déjalo vacío si sigue vinculado o no hay retiro.</div></td>
+                <td style={td}><input type="date" value={retiro} onChange={(e) => setRetiro(e.target.value)} style={{ ...campo, maxWidth: 160 }} aria-label="Fecha de retiro correcta" disabled={bloqueado} /><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>Déjalo vacío si tiene contrato indefinido: sigue vinculado y se cuenta año tras año.</div></td>
               </tr>
               <tr>
                 <td style={td}>Tipo de nómina</td>
@@ -697,12 +697,13 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
               style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, position: "relative", cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
               <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
+              {x.continua ? <div title="Este año se cuenta porque el período no tiene retiro: sigue vinculado (contrato indefinido). Si ya se retiró, anota el retiro en «Corregir este período»." style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>↻ sigue vinculado</div> : null}
               {pa ? <span aria-label={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}`} title={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}${pa.error ? " (hay un error)" : ""}`} style={{ position: "absolute", top: -7, right: -5, minWidth: 20, height: 20, borderRadius: 20, padding: "0 6px", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${C.white}`, color: "#fff", background: pa.error ? "#C8352B" : "#C98A00" }}>{pa.n}</span> : null}
             </div>
           );
         })}
       </div>
-      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · El círculo de cada año cuenta sus avisos pendientes (rojo = hay un error, ámbar = por revisar) · Pulsa un año para ver solo sus problemas y sus períodos{grupo ? ", de cualquiera de sus cédulas" : ""}</div>
+      <div style={{ fontSize: 11.5, color: C.slate, margin: "6px 0 10px" }}>Morado = Indutex · Naranja = Industrias Yanko · Borde punteado = el año 2026 también está en ATLAS · ✎ = tiene correcciones · ↻ = el año se cuenta porque el período no tiene retiro (sigue vinculado) · El círculo de cada año cuenta sus avisos pendientes (rojo = hay un error, ámbar = por revisar) · Pulsa un año para ver solo sus problemas y sus períodos{grupo ? ", de cualquiera de sus cédulas" : ""}</div>
       {atlasLineas.map(({ m, a }) => (
         <div key={m.id} style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
           En ATLAS{grupo ? ` (cédula ${m.cedula})` : ""}: {nombreEmpresa(normEmpresa(a.empleador))} · ingreso {fmtFecha(aISO(a.fechaIngreso))} · retiro {fmtFecha(aISO(a.fechaRetiro))}{a.tipoNomina ? ` · ${a.tipoNomina}` : ""}

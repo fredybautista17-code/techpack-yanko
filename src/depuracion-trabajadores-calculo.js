@@ -375,8 +375,8 @@ export const empresaVigente = (p) => (p && p.empresaOk && EMPRESAS[p.empresaOk] 
 export const empresaCorregida = (p) => !!(p && p.empresaOk && EMPRESAS[p.empresaOk] && p.empresaOk !== p.empresa);
 // Lo que dijo la base originalmente (si el período se separó, se guardó una copia en `baseOriginal`).
 export const datoBase = (p) => (p && p.baseOriginal) || p || {};
-// Años que valen hoy: salen de las fechas CORREGIDAS (ingreso → primer año; retiro → último año). Sin corrección de fechas, los de la base.
-export function aniosVigentes(p) {
+// Años de las fechas que valen, SIN la regla de «sin retiro = contrato indefinido» (ver aniosVigentes).
+function aniosSinExtension(p) {
   const r = (p && p.revision) || {};
   let primero = p ? p.primerAnio : undefined, ultimo = p ? p.ultimoAnio : undefined;
   if (p && (r.estado === "Confirmado" || r.estado === "Corregido")) {
@@ -386,7 +386,23 @@ export function aniosVigentes(p) {
   if (primero && ultimo && ultimo < primero) primero = ultimo;
   return { primero, ultimo };
 }
-export const aniosCorregidos = (p) => { const a = aniosVigentes(p); return a.primero !== p.primerAnio || a.ultimo !== p.ultimoAnio; };
+// Años que valen hoy: salen de las fechas CORREGIDAS (ingreso → primer año; retiro → último año). Sin corrección de fechas, los de la base.
+// (2026-12-10, a pedido de Fredy) Un período SIN retiro es un contrato indefinido: sigue vinculado y se cuenta año tras año hasta el año actual.
+// Si en realidad la persona se retiró, Xiomara escribe el retiro y el período termina ese año.
+export function aniosVigentes(p) {
+  const a = aniosSinExtension(p);
+  if (p && a.primero && a.ultimo && !fechasVigentes(p).retiro) {
+    const hoy = Number(hoyLocalISO().slice(0, 4));
+    if (a.ultimo < hoy) return { primero: a.primero, ultimo: hoy };
+  }
+  return a;
+}
+// Años que se cuentan solo porque el período no tiene retiro: { desde, hasta } o null.
+export function aniosExtendidos(p) {
+  const a = aniosSinExtension(p), b = aniosVigentes(p);
+  return a.ultimo && b.ultimo > a.ultimo ? { desde: a.ultimo + 1, hasta: b.ultimo } : null;
+}
+export const aniosCorregidos = (p) => { const a = aniosSinExtension(p); return a.primero !== p.primerAnio || a.ultimo !== p.ultimoAnio; };
 const rangoDe = (a, b) => (a === b ? `${a}` : `${a}–${b}`);
 const rangoAnios = (p) => { const a = aniosVigentes(p); return rangoDe(a.primero, a.ultimo); };
 export const etiquetaPeriodo = (p) => `${nombreEmpresa(empresaVigente(p))} ${rangoAnios(p)}`;
@@ -518,7 +534,7 @@ export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   const evidencia = txt(datos.evidencia) || ((p.revision && p.revision.evidencia) || "");
   const tipo = tipoVigente(p);
   const primerAnio2 = anioDe(ing2);
-  const av = aniosVigentes(p), emp = empresaVigente(p);
+  const av = aniosSinExtension(p), emp = empresaVigente(p); // años guardados tal cual (sin la regla «sin retiro = sigue vinculado»)
   // El primer tramo conserva la clave, los adjuntos y el historial; lo que decía la base se guarda en `baseOriginal` antes de ajustar sus fechas.
   const primero = {
     ...p, ...(!p.origen && !p.baseOriginal ? { baseOriginal: pickBase(p) } : {}),
@@ -903,7 +919,7 @@ export function lineaDeTiempo(doc) {
   for (let y = doc.anioMin; y <= doc.anioMax; y++) {
     const delAnio = periodosDelAnio(doc, y);
     const empresas = [...new Set(delAnio.map((p) => empresaVigente(p)))];
-    salida.push({ anio: y, empresas, periodos: delAnio.length, corregidos: delAnio.filter(tieneCorreccion).length });
+    salida.push({ anio: y, empresas, periodos: delAnio.length, corregidos: delAnio.filter(tieneCorreccion).length, continua: delAnio.some((p) => { const e = aniosExtendidos(p); return !!e && y >= e.desde && y <= e.hasta; }) });
   }
   return salida;
 }
