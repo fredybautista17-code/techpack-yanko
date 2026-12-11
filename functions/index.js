@@ -8779,6 +8779,194 @@ exports.getPreciosMatriculadosBusint = onCallAuth(
   }
 );
 
+// (2026-12-11, a pedido de Fredy) DETALLE POR FACTURA de la cartera de UN cliente, al estilo del reporte de Busint
+// (Facturación / Devolución / Recaudos / Por pagar). Motivo: OBOE (136) mostraba la factura 3798 en 0 y no se entendía por qué:
+// tenía una devolución completa. La consulta en vivo "ApiGen_CarteraFacturacionBusint" solo trae el saldo final por documento (`total`,
+// ya descontadas devoluciones y abonos); aquí se reconstruye de dónde sale con las tablas crudas:
+//   Facturación = "cartera - fact" (FACTOT por CODIGO/NFACT) · Devolución = "cartera - dev" · Recaudos = "pagos detalles" (por Nfact) de los
+//   recibos de la cabecera "pagos" cuyo `Cod` es el cliente (el detalle no trae el cliente; `CodP` NO es el cliente).
+// «Sin explicar» = Facturación − Devolución − Recaudos − Descuentos/retenciones − saldo de la consulta en vivo (queda ahí lo que no se cruzó:
+// notas de contabilidad, ajustes...). Si el total no cuadra se avisa con la diferencia. SOLO LEE: no escribe nada.
+exports.getDetalleCarteraClienteBusint = onCallAuth(
+  {
+    secrets: [BUSINT_BD_BASE_URL, BUSINT_BD_API_KEY, BUSINT_TOKEN, BUSINT_BASE_URL],
+    timeoutSeconds: 300,
+    memory: "1GiB",
+  },
+  async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+    const snapUser = await db.collection("users").where("authUid", "==", request.auth.uid).limit(1).get();
+    if (snapUser.empty) throw new HttpsError("permission-denied", "No tienes permiso para hacer esto.");
+    const u = snapUser.docs[0].data();
+    const esUsuarioCliente = !u.isAdmin && ((Array.isArray(u.clientesProduccion) && u.clientesProduccion.length > 0) || !!u.clienteProduccion);
+    if (esUsuarioCliente || u.role === "Cliente") throw new HttpsError("permission-denied", "No tienes permiso para ver cartera.");
+    const codigo = String(request.data?.codigo ?? "").trim();
+    if (!/^\d{1,9}$/.test(codigo)) throw new HttpsError("invalid-argument", "Falta el código del cliente en Busint.");
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const aISO = (f) => {
+      if (!f) return null;
+      if (typeof f === "string") return /^\d{4}-\d{2}-\d{2}/.test(f) ? f.slice(0, 10) : null;
+      if (f.year && f.month && f.day) return `${f.year}-${String(f.month).padStart(2, "0")}-${String(f.day).padStart(2, "0")}`;
+      return null;
+    };
+    const llave = (v) => String(v ?? "").trim();
+    const avisos = [];
+    const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+
+    // 1) Saldo por documento de la consulta en vivo (la que muestra ATLAS)
+    let filasApi = [];
+    try {
+      const todas = await consultarCatalogoBusint("ApiGen_CarteraFacturacionBusint", { FechaConsulta: hoy });
+      filasApi = todas.filter((f) => llave(f?.codigoCliente) === codigo);
+    } catch (err) {
+      throw new HttpsError("unavailable", `No se pudo consultar la cartera en Busint: ${err?.message || String(err)}`);
+    }
+    const camposApi = filasApi.length ? Object.keys(filasApi[0]) : [];
+    const colDocApi = ingresosColumna(filasApi, ["nfact", "Nfact", "NFACT", "numeroFactura", "numeroDocumento", "numero", "documento", "factura"], /(nfact|numero|docu|factura)/i);
+    if (filasApi.length && !colDocApi) avisos.push(`No se identificó la columna del número de documento en la consulta en vivo (campos: ${camposApi.join(", ")}).`);
+    const saldoApiPorDoc = new Map();
+    let saldoApiTotal = 0;
+    for (const f of filasApi) {
+      const t = num(f.total);
+      saldoApiTotal += t;
+      const d = colDocApi ? llave(f[colDocApi]) : "";
+      if (d) saldoApiPorDoc.set(d, (saldoApiPorDoc.get(d) || 0) + t);
+    }
+
+    // 2) Facturación del cliente
+    let facts = [];
+    try {
+      const todas = await consultarTablaBusintBDCompleta("cartera - fact");
+      facts = todas.filter((f) => llave(f.CODIGO) === codigo);
+    } catch (err) {
+      throw new HttpsError("unavailable", `No se pudo consultar "cartera - fact": ${err?.message || String(err)}`);
+    }
+
+    // 3) Devoluciones ("cartera - dev"; columnas esperadas como en "cartera - trasdev": CODIGO, NDEV, Nfact, DEVTOT -- se detectan por nombre)
+    const devPorDoc = new Map();
+    const devoluciones = [];
+    let tablaDev = null;
+    const columnas = {};
+    try {
+      const devs = await consultarTablaBusintBDCompleta("cartera - dev");
+      tablaDev = "cartera - dev";
+      const cCli = ingresosColumna(devs, ["CODIGO", "Codigo", "Cod", "COD"], /^cod/i);
+      const cFact = ingresosColumna(devs, ["Nfact", "NFACT", "NFact"], /^nfact/i);
+      const cVal = ingresosColumna(devs, ["DEVTOT", "Devtot", "Valor", "Total"], /(devtot|total|valor)/i);
+      const cNum = ingresosColumna(devs, ["NDEV", "Ndev", "Numero"], /^n(dev|umero)/i);
+      const cFecha = ingresosColumna(devs, ["Fechaini", "Fecha", "Fechadev"], /fecha/i);
+      columnas.devoluciones = { cliente: cCli, factura: cFact, valor: cVal, numero: cNum, fecha: cFecha };
+      if (!cCli || !cFact || !cVal) {
+        avisos.push(`La tabla "cartera - dev" no tiene las columnas esperadas (cliente/factura/valor); no se pudieron separar las devoluciones. Columnas vistas: ${devs.length ? Object.keys(devs[0]).join(", ") : "(vacía)"}.`);
+      } else {
+        for (const d of devs) {
+          if (llave(d[cCli]) !== codigo) continue;
+          const v = num(d[cVal]);
+          const nf = llave(d[cFact]);
+          devPorDoc.set(nf, (devPorDoc.get(nf) || 0) + v);
+          devoluciones.push({ numero: cNum ? llave(d[cNum]) : "", nfact: nf, fecha: cFecha ? aISO(d[cFecha]) : null, valor: r2(v) });
+        }
+      }
+    } catch (err) {
+      avisos.push(`No se pudieron leer las devoluciones ("cartera - dev"): ${err?.message || String(err)}`);
+    }
+
+    // 4) Recaudos: renglones de "pagos detalles" de los recibos cuyo `Cod` (cabecera "pagos") es el cliente
+    const recaudoPorDoc = new Map();
+    const ajustePorDoc = new Map();
+    let recibosCliente = 0;
+    try {
+      const [cab, det] = await Promise.all([consultarTablaBusintBDCompleta("pagos"), consultarTablaBusintBDCompleta("pagos detalles")]);
+      const cCliCab = ingresosColumna(cab, ["Cod", "Codigo", "CODIGO", "Codcliente", "CodCliente"], /^cod/i);
+      const cNpCab = ingresosColumna(cab, ["Npago", "NPago", "Numero", "Ndoc", "Nrecibo"], /^n(pago|recibo|doc)/i);
+      const cAnul = ingresosColumna(cab, ["Anulado", "Anulada", "Estado"], /anul/i);
+      const cNpDet = ingresosColumna(det, ["Npago", "NPago", "Numero", "Ndoc", "Nrecibo"], /^n(pago|recibo|doc)/i);
+      const cFactDet = ingresosColumna(det, ["Nfact", "NFact", "Factura"], /^nfact/i);
+      columnas.pagos = { clienteCabecera: cCliCab, reciboCabecera: cNpCab, anulado: cAnul, reciboDetalle: cNpDet, facturaDetalle: cFactDet };
+      if (!cCliCab || !cNpCab || !cNpDet || !cFactDet) {
+        avisos.push(`No se pudieron cruzar los recaudos: faltan columnas en "pagos"/"pagos detalles" (${JSON.stringify(columnas.pagos)}).`);
+      } else {
+        const recibos = new Set();
+        for (const c of cab) {
+          if (llave(c[cCliCab]) !== codigo) continue;
+          if (cAnul) {
+            const a = c[cAnul];
+            if (a === true || a === 1 || /^(1|s|si|sí|true|x|anulad[oa])$/i.test(String(a ?? "").trim())) continue;
+          }
+          const np = llave(c[cNpCab]);
+          if (np) recibos.add(np);
+        }
+        recibosCliente = recibos.size;
+        for (const d of det) {
+          if (!recibos.has(llave(d[cNpDet]))) continue;
+          const nf = llave(d[cFactDet]);
+          if (!nf || nf === "0") continue;
+          recaudoPorDoc.set(nf, (recaudoPorDoc.get(nf) || 0) + num(d.Valor));
+          ajustePorDoc.set(nf, (ajustePorDoc.get(nf) || 0) + num(d.Desc) + num(d.Rtfe) + num(d.RtfeIva));
+        }
+      }
+    } catch (err) {
+      avisos.push(`No se pudieron leer los recaudos ("pagos" / "pagos detalles"): ${err?.message || String(err)}`);
+    }
+
+    // 5) Armar filas por factura
+    const todas = facts.map((f) => {
+      const nf = llave(f.NFACT);
+      const facturacion = num(f.FACTOT);
+      const devolucion = devPorDoc.get(nf) || 0;
+      const recaudos = recaudoPorDoc.get(nf) || 0;
+      const ajustes = ajustePorDoc.get(nf) || 0;
+      const enApi = saldoApiPorDoc.has(nf);
+      const saldoApi = saldoApiPorDoc.get(nf) || 0;
+      return {
+        nfact: nf,
+        serie: llave(f.Ctpuc),
+        tipo: llave(f.TipoFact),
+        fecha: aISO(f.Fechaini),
+        vence: aISO(f.Fechafin),
+        facturacion: r2(facturacion),
+        devolucion: r2(devolucion),
+        recaudos: r2(recaudos),
+        ajustes: r2(ajustes),
+        porPagar: r2(saldoApi),
+        enApi,
+        sinExplicar: r2(facturacion - devolucion - recaudos - ajustes - saldoApi),
+      };
+    });
+    const totales = todas.reduce((a, f) => ({
+      facturacion: a.facturacion + f.facturacion, devolucion: a.devolucion + f.devolucion, recaudos: a.recaudos + f.recaudos,
+      ajustes: a.ajustes + f.ajustes, porPagar: a.porPagar + f.porPagar, sinExplicar: a.sinExplicar + f.sinExplicar,
+    }), { facturacion: 0, devolucion: 0, recaudos: 0, ajustes: 0, porPagar: 0, sinExplicar: 0 });
+    // Documentos del saldo en vivo que no aparecen en "cartera - fact" del cliente (no se perdería su saldo)
+    const nfactsConocidos = new Set(facts.map((f) => llave(f.NFACT)));
+    let saldoApiSinFactura = 0;
+    saldoApiPorDoc.forEach((v, d) => { if (!nfactsConocidos.has(d)) saldoApiSinFactura += v; });
+    if (Math.abs(saldoApiSinFactura) >= 0.5) avisos.push(`La consulta en vivo trae ${r2(saldoApiSinFactura)} en documentos que no están en "cartera - fact" de este cliente.`);
+    const hace12m = new Date(Date.now() - 365 * 24 * 3600 * 1000).toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+    const relevantes = todas
+      .filter((f) => Math.abs(f.porPagar) >= 0.5 || Math.abs(f.sinExplicar) >= 0.5 || Math.abs(f.devolucion) >= 0.5 || (f.fecha && f.fecha >= hace12m))
+      .sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")) || String(b.nfact).localeCompare(String(a.nfact), "es", { numeric: true }));
+    const filas = relevantes.slice(0, 80);
+    return {
+      codigo,
+      fechaConsulta: hoy,
+      totales: Object.fromEntries(Object.entries(totales).map(([k, v]) => [k, r2(v)])),
+      saldoApiTotal: r2(saldoApiTotal),
+      filas,
+      filasMostradas: filas.length,
+      filasRelevantes: relevantes.length,
+      facturasTotales: todas.length,
+      devoluciones: devoluciones.sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || ""))).slice(0, 40),
+      recibosCliente,
+      tablas: { facturas: "cartera - fact", devoluciones: tablaDev, pagos: "pagos detalles" },
+      columnas,
+      camposApi,
+      avisos,
+    };
+  }
+);
+
 // (2026-10-14, a pedido de Fredy) Diagnóstico: ¿dónde está un cliente en Busint?
 // A Fredy le faltaban clientes (Gilcar, Kamila Venezuela) en Contabilidad →
 // Saldos de clientes. Dado un texto (ej. "gilcar"), muestra: si el cliente existe

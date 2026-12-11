@@ -8406,6 +8406,105 @@ export function calcularFilasSaldosClientes({ busintN, tns, config, traslados, n
     return { ...f, donde, estado: estadoSaldoCliente(donde, f.busint, f.tnsPorEmpresa.yanko || 0, f.tnsPorEmpresa.yanko !== null, !!f.traslado), magnitud: Math.max(Math.abs(f.busint || 0), Math.abs(f.tnsPorEmpresa.yanko || 0), Math.abs(f.tnsPorEmpresa.indutex || 0)) };
   });
 }
+// (2026-12-11, a pedido de Fredy) Detalle por factura de un cliente, al estilo del reporte de Busint (Facturación / Devolución / Recaudos /
+// Por pagar). Solo consulta cuando se pulsa el botón (una llamada por cliente). Ver getDetalleCarteraClienteBusint en functions/index.js.
+function DetalleFacturasBusintPanel({ codigo }) {
+  const [estado, setEstado] = useState("quieto"); // quieto | cargando | listo | error
+  const [datos, setDatos] = useState(null);
+  const [error, setError] = useState("");
+  async function cargar() {
+    setEstado("cargando");
+    setError("");
+    try {
+      const resp = await httpsCallable(functionsClient, "getDetalleCarteraClienteBusint", { timeout: 330000 })({ codigo: String(codigo) });
+      setDatos(resp.data);
+      setEstado("listo");
+    } catch (e) {
+      setError(e?.message || "No se pudo consultar el detalle.");
+      setEstado("error");
+    }
+  }
+  const m = (v) => (Math.abs(Number(v) || 0) < 0.5 ? "—" : fmtSaldo(v));
+  const th = { padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" };
+  const td = { padding: "5px 8px", textAlign: "right", whiteSpace: "nowrap" };
+  if (estado === "quieto" || estado === "cargando" || estado === "error") {
+    return (
+      <div style={{ marginTop: 14 }}>
+        <Btn variant="secondary" onClick={cargar} disabled={estado === "cargando"}>
+          {estado === "cargando" ? "Consultando Busint..." : "🔎 Ver detalle por factura"}
+        </Btn>
+        <span style={{ fontSize: 11.5, color: C.slate, marginLeft: 10 }}>Facturación, devoluciones y recaudos de cada factura (puede tardar unos segundos).</span>
+        {estado === "error" && <div style={{ marginTop: 8, padding: "8px 10px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>⚠ {error}</div>}
+      </div>
+    );
+  }
+  const t = datos.totales;
+  const cuadra = Math.abs(t.sinExplicar) < 1;
+  return (
+    <div style={{ marginTop: 14 }}>
+      <div style={{ fontSize: 12, fontWeight: 800, color: C.ink, marginBottom: 6 }}>
+        Detalle por factura ({datos.filasMostradas}{datos.filasRelevantes > datos.filasMostradas ? ` de ${datos.filasRelevantes}` : ""}; el cliente tiene {datos.facturasTotales} en total)
+      </div>
+      <div style={{ overflow: "auto", border: `1px solid ${C.border}`, borderRadius: 8, maxHeight: 320 }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead>
+            <tr style={{ background: C.canvas }}>
+              <th style={{ ...th, textAlign: "left" }}>Factura</th>
+              <th style={{ ...th, textAlign: "left" }}>Fecha</th>
+              <th style={th}>Facturación</th>
+              <th style={th}>Devolución</th>
+              <th style={th}>Recaudos</th>
+              <th style={th}>Descuentos / retenciones</th>
+              <th style={th}>Por pagar</th>
+              <th style={th} title="Facturación − devolución − recaudos − descuentos − por pagar. Lo que no se pudo cruzar (notas de contabilidad, ajustes...).">Sin explicar</th>
+            </tr>
+          </thead>
+          <tbody>
+            {datos.filas.map((f, i) => {
+              const raro = Math.abs(f.sinExplicar) >= 1;
+              return (
+                <tr key={`${f.nfact}-${i}`} style={{ borderTop: `1px solid ${C.border}`, background: raro ? C.amberBg : "transparent" }}>
+                  <td style={{ ...td, textAlign: "left" }}>{f.serie ? `${f.serie} · ` : ""}{f.nfact || "—"}</td>
+                  <td style={{ ...td, textAlign: "left" }}>{fmtFechaISO(f.fecha)}</td>
+                  <td style={td}>{m(f.facturacion)}</td>
+                  <td style={td}>{m(f.devolucion)}</td>
+                  <td style={td}>{m(f.recaudos)}</td>
+                  <td style={td}>{m(f.ajustes)}</td>
+                  <td style={{ ...td, fontWeight: 700 }}>{Math.abs(f.porPagar) < 0.5 ? "$0" : fmtSaldo(f.porPagar)}</td>
+                  <td style={{ ...td, color: raro ? C.amber : C.slate, fontWeight: raro ? 800 : 400 }}>{m(f.sinExplicar)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr style={{ borderTop: `2px solid ${C.border}`, background: C.canvas, fontWeight: 800 }}>
+              <td style={{ ...td, textAlign: "left" }} colSpan={2}>Total del cliente</td>
+              <td style={td}>{m(t.facturacion)}</td>
+              <td style={td}>{m(t.devolucion)}</td>
+              <td style={td}>{m(t.recaudos)}</td>
+              <td style={td}>{m(t.ajustes)}</td>
+              <td style={td}>{Math.abs(t.porPagar) < 0.5 ? "$0" : fmtSaldo(t.porPagar)}</td>
+              <td style={td}>{m(t.sinExplicar)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, fontSize: 12, lineHeight: 1.5, fontWeight: 600, background: cuadra ? C.greenBg : C.amberBg, color: cuadra ? C.green : C.amber }}>
+        {cuadra
+          ? "✓ Facturación − devoluciones − recaudos cuadra con el saldo que trae Busint."
+          : `⚠ No cuadra: quedan ${fmtSaldo(t.sinExplicar)} sin explicar (puede ser una nota de contabilidad o un ajuste que este detalle no cruza). El saldo que vale es el de «Por pagar», el mismo que muestra ATLAS.`}
+      </div>
+      {datos.devoluciones.length > 0 && (
+        <div style={{ marginTop: 8, fontSize: 11.5, color: C.slate, lineHeight: 1.6 }}>
+          <b>Devoluciones</b>: {datos.devoluciones.slice(0, 8).map((d) => `doc ${d.numero || "?"} sobre factura ${d.nfact} (${fmtFechaISO(d.fecha)}) ${fmtSaldo(d.valor)}`).join(" · ")}
+        </div>
+      )}
+      {datos.avisos.length > 0 && (
+        <div style={{ marginTop: 8, fontSize: 11.5, color: C.amber, lineHeight: 1.5 }}>{datos.avisos.map((a, i) => <div key={i}>⚠ {a}</div>)}</div>
+      )}
+    </div>
+  );
+}
 function SaldosClientesView({ currentUser }) {
   const [busint, setBusint] = useState(null);
   const [cargando, setCargando] = useState(false);
@@ -8794,6 +8893,7 @@ function SaldosClientesView({ currentUser }) {
                 </div>
               </details>
             )}
+            <DetalleFacturasBusintPanel key={trasladoSel.codigo} codigo={trasladoSel.codigo} />
             <div style={{ fontSize: 12, fontWeight: 800, color: C.ink, marginBottom: 6 }}>Documentos con saldo ({t.documentosPendientes}{t.documentosPendientes > t.pendientes.length ? `, se muestran los últimos ${t.pendientes.length}` : ""})</div>
             <div style={{ maxHeight: 280, overflow: "auto", border: `1px solid ${C.border}`, borderRadius: 8 }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
