@@ -3098,7 +3098,8 @@ exports.depurarPedidoBusint = onCallAuth(
 exports.buscarAnticiposProveedorBusint = onCallAuth(
   { secrets: SYNC_PEDIDOS_SECRETS, timeoutSeconds: 540, memory: "2GiB" },
   async (request) => {
-    await verificarLlamadorEsAdmin(request);
+    // (2026-12-11, a pedido de Fredy) También lo usa la vista «Comparar con TNS»: admin o rol con el permiso de traer el corte de Cuentas por Pagar.
+    await verificarLlamadorConModulos(request, ["contabilidad_cxp_traer_busint"], "las cuentas por pagar");
     const codigo = normalizarCodigoCxp(request.data?.codigo || "2448");
     const valores = (Array.isArray(request.data?.valores) && request.data.valores.length ? request.data.valores : [135000000, 20000000, 10000000]).map((v) => Math.abs(Number(v))).filter((v) => v > 0);
     const numeros = (Array.isArray(request.data?.numeros) && request.data.numeros.length ? request.data.numeros : ["4054", "4061", "4089"]).map((v) => String(v).trim());

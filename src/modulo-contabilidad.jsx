@@ -7088,7 +7088,8 @@ function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, no
               ))}
             </select>
           )}
-          {isAdmin && vista === "tabla" && (
+          {/* (2026-12-11, a pedido de Fredy) Las tres vistas (Busint / Comparar con TNS / A pagar 30 días) las ve el administrador o quien tenga el permiso de traer el corte. */}
+          {puedeTraerBusint && vista === "tabla" && (
             <div style={{ display: "inline-flex", border: `1.5px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
               {[["busint", "Busint"], ["comparar", "Comparar con TNS"], ["pagar30", "A pagar (30 días)"]].map(([k, label]) => (
                 <button
@@ -7136,7 +7137,7 @@ function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, no
       )}
       {vista === "estadistica" ? (
         <EstadisticaCxpView totalAdeudado={totalAdeudado} calendario={calendario} />
-      ) : isAdmin && vistaDatos === "pagar30" ? (
+      ) : puedeTraerBusint && vistaDatos === "pagar30" ? (
         <PagarTreintaDiasView
           empresaCxp={empresaCxp}
           corteYanko={empresaCxp === "indutex" ? null : corteActivo}
@@ -7147,7 +7148,7 @@ function CuentasPorPagarView({ cortes, manuales, calendario, nombresConcepto, no
           facturasGuardadas={facturasGuardadas}
           plazos={plazos}
         />
-      ) : isAdmin && vistaDatos === "comparar" ? (
+      ) : puedeTraerBusint && vistaDatos === "comparar" ? (
         <CuadreCxpView
           empresa={empresaCorte}
           setEmpresa={setEmpresaCxp}
