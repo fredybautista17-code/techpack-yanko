@@ -261,6 +261,16 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
     if (e && !EMPRESAS[e]) return { ok: false, error: "La empresa no es válida." };
     empresaOk = e && e !== p.empresa ? e : "";
   }
+  // Vinculación: undefined = no se toca; ""/null = sin marcar (vuelve a la sugerencia por cargo); si no, debe ser una de VINCULACIONES.
+  let vinculoOk;
+  if (datos.vinculo !== undefined) {
+    vinculoOk = datos.vinculo === null ? "" : txt(datos.vinculo);
+    if (vinculoOk && !VINCULACIONES.includes(vinculoOk)) return { ok: false, error: "La vinculación no es válida." };
+  }
+  if (estado !== "No se pudo confirmar" && vinculoOk === VINCULO_APRENDIZ) {
+    const areaFinal = datos.area === undefined ? areaVigente(p) : (datos.area === null ? txt(p.area) : txt(datos.area));
+    if (!areaFinal) return { ok: false, error: "Escribe el área donde estaba el aprendiz." };
+  }
   if (estado === "No se pudo confirmar") {
     if (!nota) return { ok: false, error: "Escribe en la nota por qué no se pudo confirmar." };
   } else {
@@ -276,6 +286,7 @@ export function aplicarRevision(doc, clave, datos, usuario, cuando) {
       ...(datos.cargo !== undefined ? { cargoOk: datos.cargo === null ? null : txt(datos.cargo) } : {}),
       ...(datos.area !== undefined ? { areaOk: datos.area === null ? null : txt(datos.area) } : {}),
       ...(empresaOk !== undefined ? { empresaOk } : {}),
+      ...(vinculoOk !== undefined ? { vinculoOk: vinculoOk || null } : {}),
       revision: { estado, ingresoOk: estado === "No se pudo confirmar" ? (ingresoOk || "") : (ingresoOk || x.ingreso || ""), retiroOk, evidencia, nota, por: usuario || "", cuando: cuando || "" },
     };
     cambios = diferenciasVigentes(x, nx, usuario, cuando);
@@ -385,6 +396,27 @@ export function tipoVigente(p) {
 // Cargo y área vigentes: la corrección de quien depura (si existe) o lo que dice la base.
 export const cargoVigente = (p) => (p && p.cargoOk !== undefined && p.cargoOk !== null ? txt(p.cargoOk) : txt(p && p.cargo));
 export const areaVigente = (p) => (p && p.areaOk !== undefined && p.areaOk !== null ? txt(p.areaOk) : txt(p && p.area));
+// ---- Vinculación (2026-12-12, a pedido de Fredy): saber quiénes fueron aprendices SENA y de qué área ----
+// `vinculoOk` ("Empleado" | "Aprendiz SENA"; vacío = sin marcar) es una marca de quien depura, en campo APARTE: la base no se toca.
+// Sin marca, se SUGIERE «Aprendiz SENA» si el cargo que vale dice «aprendiz» o «SENA»; al guardar el período queda marcado.
+export const VINCULACIONES = ["Empleado", "Aprendiz SENA"];
+export const VINCULO_APRENDIZ = "Aprendiz SENA";
+const textoDeAprendiz = (v) => { const t = sinAcentos(v); return t.includes("aprendiz") || /(^|[^a-z])sena([^a-z]|$)/.test(t); };
+export const vinculoMarcado = (p) => (p && VINCULACIONES.includes(p.vinculoOk) ? p.vinculoOk : "");
+export const vinculoSugerido = (p) => !!p && !vinculoMarcado(p) && textoDeAprendiz(cargoVigente(p));
+export const vinculoVigente = (p) => vinculoMarcado(p) || (vinculoSugerido(p) ? VINCULO_APRENDIZ : "Empleado");
+export const esAprendiz = (p) => vinculoVigente(p) === VINCULO_APRENDIZ;
+export const tuvoAprendizaje = (d) => ((d && d.periodos) || []).some(esAprendiz);
+// Resumen para la lista: áreas donde fue aprendiz y si después siguió como empleado (algún período de empleado que empieza después del ingreso del aprendizaje).
+export function aprendizajeDe(d) {
+  const ps = ((d && d.periodos) || []);
+  const ap = ps.filter(esAprendiz);
+  if (!ap.length) return { tiene: false, areas: [], luegoEmpleado: false, sugerido: false };
+  const areas = [...new Set(ap.map((p) => areaVigente(p)).filter(Boolean))];
+  const primerIngreso = ap.map((p) => fechasVigentes(p).ingreso || "").filter(Boolean).sort()[0] || "";
+  const luegoEmpleado = ps.some((p) => !esAprendiz(p) && (fechasVigentes(p).ingreso || "") > primerIngreso && !!primerIngreso);
+  return { tiene: true, areas, luegoEmpleado, sugerido: ap.some(vinculoSugerido) };
+}
 export function origenPeriodo(p) {
   if (p && p.origen === "Manual") return "Agregado a mano";
   if (p && p.origen === "Separado") return "Separado a mano";
@@ -476,14 +508,14 @@ function vigentesDe(p) {
   const v = fechasVigentes(p);
   return {
     "Empresa": nombreEmpresa(empresaVigente(p)), "Ingreso": v.ingreso ? fmtFecha(v.ingreso) : "Sin fecha", "Retiro": v.retiro ? fmtFecha(v.retiro) : "—",
-    "Tipo de nómina": tipoVigente(p) || "Sin definir", "Área": areaVigente(p) || "—", "Cargo": cargoVigente(p) || "—",
+    "Tipo de nómina": tipoVigente(p) || "Sin definir", "Vinculación": vinculoVigente(p), "Área": areaVigente(p) || "—", "Cargo": cargoVigente(p) || "—",
   };
 }
 function diferenciasVigentes(antes, despues, usuario, cuando) {
   const a = vigentesDe(antes), d = vigentesDe(despues);
   const confAntes = antes.revision && (antes.revision.estado === "Confirmado" || antes.revision.estado === "Corregido");
   const sinCorreccionAntes = { "Empresa": !antes.empresaOk, "Tipo de nómina": !antes.tipoNominaOk, "Área": antes.areaOk == null, "Cargo": antes.cargoOk == null, "Ingreso": !confAntes, "Retiro": !confAntes };
-  const volvio = { "Empresa": !!antes.empresaOk && !despues.empresaOk, "Tipo de nómina": !!antes.tipoNominaOk && !despues.tipoNominaOk, "Área": antes.areaOk != null && despues.areaOk == null, "Cargo": antes.cargoOk != null && despues.cargoOk == null };
+  const volvio = { "Empresa": !!antes.empresaOk && !despues.empresaOk, "Tipo de nómina": !!antes.tipoNominaOk && !despues.tipoNominaOk, "Área": antes.areaOk != null && despues.areaOk == null, "Cargo": antes.cargoOk != null && despues.cargoOk == null, "Vinculación": !!vinculoMarcado(antes) && !vinculoMarcado(despues) };
   return Object.keys(a).filter((c) => a[c] !== d[c]).map((c) => ({
     cuando: cuando || "", por: usuario || "", campo: c, antes: a[c] + (sinCorreccionAntes[c] ? " (base)" : ""), despues: d[c], marca: volvio[c] ? "volvió a la base" : "",
   }));
@@ -558,19 +590,23 @@ export function separarPeriodo(doc, clave, datos, usuario, cuando) {
   if (!nota) return { ok: false, error: "Escribe en la nota por qué separas el período." };
   const evidencia = txt(datos.evidencia) || ((p.revision && p.revision.evidencia) || "");
   const tipo = tipoVigente(p);
+  // Vinculación de cada tramo: la que elija quien separa; si no, el 1.º conserva su vinculación y, si era aprendiz, el 2.º queda «Empleado» (lo usual: aprendiz que luego es contratado).
+  const vinc1 = datos.vinculoPrimero !== undefined ? txt(datos.vinculoPrimero) : (esAprendiz(p) ? VINCULO_APRENDIZ : vinculoMarcado(p));
+  const vinc2 = datos.vinculoSegundo !== undefined ? txt(datos.vinculoSegundo) : (esAprendiz(p) ? "Empleado" : vinculoMarcado(p));
+  if ((vinc1 && !VINCULACIONES.includes(vinc1)) || (vinc2 && !VINCULACIONES.includes(vinc2))) return { ok: false, error: "La vinculación no es válida." };
   const primerAnio2 = anioDe(ing2);
   const av = aniosSinExtension(p), emp = empresaVigente(p); // años guardados tal cual (sin la regla «sin retiro = sigue vinculado»)
   // El primer tramo conserva la clave, los adjuntos y el historial; lo que decía la base se guarda en `baseOriginal` antes de ajustar sus fechas.
   const primero = {
     ...p, ...(!p.origen && !p.baseOriginal ? { baseOriginal: pickBase(p) } : {}),
-    ingreso: ing1, retiro: ret1, primerAnio: ing1 !== v.ingreso ? anioDe(ing1) : av.primero, ultimoAnio: Math.max(ing1 !== v.ingreso ? anioDe(ing1) : av.primero, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo,
+    ingreso: ing1, retiro: ret1, primerAnio: ing1 !== v.ingreso ? anioDe(ing1) : av.primero, ultimoAnio: Math.max(ing1 !== v.ingreso ? anioDe(ing1) : av.primero, anioDe(ret1)), origen: p.origen || "Separado", tipoNominaOk: tipo, ...(vinc1 ? { vinculoOk: vinc1 } : {}),
     historialCambios: [...(p.historialCambios || []), ...(ing1 !== v.ingreso ? [{ cuando: cuando || "", por: usuario || "", campo: "Ingreso", antes: v.ingreso ? fmtFecha(v.ingreso) : "—", despues: fmtFecha(ing1), marca: "corregido al separar en dos períodos" }] : []), { cuando: cuando || "", por: usuario || "", campo: "Retiro", antes: v.retiro ? fmtFecha(v.retiro) : "—", despues: fmtFecha(ret1), marca: "separado en dos períodos" }],
     revision: { estado: "Corregido", ingresoOk: ing1, retiroOk: ret1, evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
   const segundo = {
     clave: claveNueva(doc, emp, primerAnio2), empresa: emp, codigoOriginal: p.codigoOriginal || "", primerAnio: primerAnio2,
     ultimoAnio: Math.max(primerAnio2, v.retiro ? anioDe(v.retiro) : av.ultimo), ingreso: ing2, retiro: v.retiro || "", estadoBase: "", formaPago: p.formaPago || "",
-    area: txt(datos.areaSegundo) || areaVigente(p), cargo: txt(datos.cargoSegundo) || cargoVigente(p), fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo,
+    area: txt(datos.areaSegundo) || areaVigente(p), cargo: txt(datos.cargoSegundo) || cargoVigente(p), fuentes: `Separado de ${etiquetaPeriodo(p)}`, observaciones: "", origen: "Separado", creado: true, tipoNominaOk: tipo, ...(vinc2 ? { vinculoOk: vinc2 } : {}),
     historialCambios: [{ cuando: cuando || "", por: usuario || "", campo: "Período", antes: "—", despues: `Separado de ${etiquetaPeriodo(p)}`, marca: "" }],
     revision: { estado: "Corregido", ingresoOk: ing2, retiroOk: v.retiro || "", evidencia, nota, por: usuario || "", cuando: cuando || "" },
   };
@@ -798,7 +834,7 @@ const ORDEN_ESTADO = { por_revisar: 0, pendiente: 1, no_confirmado: 2, confirmad
 
 export const TIPO_SIN_DEFINIR = "__sin";
 // fechas: "errores" (con errores sin corregir) | "avisos" (con errores o avisos por revisar) | "orden" (sin ninguno).
-export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "", tipo = "", fechas = "" } = {}) {
+export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", estado = "", tipo = "", fechas = "", vinculo = "" } = {}) {
   const t = sinAcentos(texto);
   const a = anio ? Number(anio) : null;
   const hoy = fechas ? hoyLocalISO() : "";
@@ -814,6 +850,7 @@ export function filtrarPersonas(docs, { texto = "", anio = "", empresa = "", est
       if (a && !(d.periodos || []).some((p) => { const v = aniosVigentes(p); return v.primero <= a && a <= v.ultimo; })) return false;
       if (empresa && !(d.periodos || []).some((p) => empresaVigente(p) === empresa)) return false;
       if (estado && estadoPersona(d) !== estado) return false;
+      if (vinculo === "aprendiz" && !tuvoAprendizaje(d)) return false; // «alguna vez» fue aprendiz
       if (tipo && !(d.periodos || []).some((p) => (tipo === TIPO_SIN_DEFINIR ? !tipoVigente(p) : tipoVigente(p) === tipo))) return false; // «alguna vez» fue de ese tipo
       return true;
     })
@@ -966,7 +1003,7 @@ export function filasHistorial(docs) {
     const av = aniosVigentes(p), bs = datoBase(p);
     salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(empresaVigente(p)), empresaBase: nombreEmpresa(bs.empresa), empresaCorregida: empresaCorregida(p) ? nombreEmpresa(p.empresaOk) : "",
       aniosBase: rangoDe(bs.primerAnio, bs.ultimoAnio), primerAnio: av.primero, ultimoAnio: av.ultimo, ingreso: v.ingreso, retiro: v.retiro, estado: r.estado || "Pendiente", evidencia: r.evidencia || "", nota: r.nota || "", por: r.por || "", cuando: r.cuando || "", fuentes: p.fuentes || "",
-      tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
+      tipoNomina: tipoVigente(p), vinculo: vinculoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), origen: origenPeriodo(p), aprobado: ap ? "Aprobado" : "", aprobadoPor: ap ? ap.por || "" : "", aprobadoEn: ap ? ap.cuando || "" : "" });
   }));
   return salida;
 }
@@ -979,6 +1016,19 @@ export function filasPorTipo(docs) {
     salida.push({ tipo: tipoVigente(p) || "Sin definir", cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(empresaVigente(p)), area: areaVigente(p), cargo: cargoVigente(p), ingreso: v.ingreso, retiro: v.retiro, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
   }));
   return salida.sort((a, b) => orden(a.tipo) - orden(b.tipo) || String(a.nombre).localeCompare(String(b.nombre)) || String(a.ingreso).localeCompare(String(b.ingreso)));
+}
+// Hoja «Aprendices SENA»: un período de aprendizaje por fila (áreas incluidas), con si la persona siguió después como empleado.
+export function filasAprendices(docs) {
+  const salida = [];
+  (docs || []).forEach((d) => {
+    const ps = d.periodos || [];
+    ps.filter(esAprendiz).forEach((p) => {
+      const v = fechasVigentes(p), r = p.revision || {};
+      const siguio = ps.some((o) => o !== p && !esAprendiz(o) && !!v.ingreso && (fechasVigentes(o).ingreso || "") >= v.ingreso);
+      salida.push({ cedula: d.cedula, nombre: d.nombre, empresa: nombreEmpresa(empresaVigente(p)), ingreso: v.ingreso, retiro: v.retiro, area: areaVigente(p), cargo: cargoVigente(p), sugerido: vinculoSugerido(p), siguio, estado: d.aprobacion ? "Aprobado" : (r.estado || "Pendiente") });
+    });
+  });
+  return salida.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)) || String(a.ingreso).localeCompare(String(b.ingreso)));
 }
 // Hoja «Cambios»: el registro de cambios de todos los períodos (quién corrigió qué y cuándo).
 export function filasCambios(docs) {

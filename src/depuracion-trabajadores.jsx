@@ -19,6 +19,7 @@ import {
   filasHistorial, filasPorAnio, validarSoporte, rutaSoporte, escalaImagen, soportesDePeriodo, fmtTamano,
   TIPOS_NOMINA, TIPO_SIN_DEFINIR, tipoVigente, cargoVigente, areaVigente, origenPeriodo, agregarPeriodo, separarPeriodo, quitarPeriodo, crucesPeriodo, etiquetaPeriodo,
   aprobarPersona, reabrirPersona, motivosSinAprobar, estaBloqueada, filasPorTipo,
+  VINCULACIONES, VINCULO_APRENDIZ, vinculoMarcado, vinculoSugerido, vinculoVigente, esAprendiz, aprendizajeDe, tuvoAprendizaje, filasAprendices,
   EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, aniosQueQuedanSinPeriodo, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo, siguientePeriodoPendiente,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
@@ -35,6 +36,7 @@ const C = {
   ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", seam: "#C8B8A2",
   red: "#B23A48", redBg: "#FBE5E7", amber: "#8A6100", amberBg: "#FFF3CD", green: "#1D7A50", greenBg: "#E3F4EA", gris: "#EEEEF3",
   indutex: "#4B3A8C", indutexBg: "#EFEAF7", indutexBorde: "#CFC4EA", yanko: "#9A5B10", yankoBg: "#FBEFE3", yankoBorde: "#F0D3AC",
+  sena: "#0F6E6E", senaBg: "#DDF1EF", senaBorde: "#A9D9D4",
 };
 const campo = { height: 34, padding: "0 10px", borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, background: C.white, color: C.ink, boxSizing: "border-box", fontFamily: "inherit", width: "100%" };
 const boton = (tipo) => ({ height: 34, padding: "0 14px", borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", border: tipo === "claro" ? `1px solid ${C.border}` : "none", background: tipo === "verde" ? C.green : tipo === "oscuro" ? C.ink : C.white, color: tipo === "claro" ? C.ink : C.white });
@@ -49,6 +51,16 @@ const COLOR_TIPO = {
   "Fiscal": { bg: "#E7EEFB", fg: "#2F5FB0" }, "Fiscal Destajo": { bg: "#DFF3F4", fg: "#0F7F86" }, "Destajo": { bg: "#F2E8F8", fg: "#8A4FA8" },
   "Prestación de Servicios": { bg: "#EEEEF3", fg: "#5A5A7A" }, "": { bg: C.redBg, fg: C.red },
 };
+// «Aprendiz SENA · ÁREA» (2026-12-12): marca de vinculación + el área donde estaba. `sugerido` = viene solo del cargo, falta confirmarlo.
+function AprendizTag({ areas = [], sugerido = false, luegoEmpleado = false, titulo = "" }) {
+  return (
+    <span title={titulo || (sugerido ? "Sugerido porque el cargo dice «aprendiz» o «SENA»: se confirma al guardar el período" : "Fue aprendiz SENA")} style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "1px 8px", borderRadius: 8, fontSize: 11, fontWeight: 800, background: C.senaBg, color: C.sena, border: `1px solid ${C.senaBorde}`, whiteSpace: "nowrap" }}>
+      Aprendiz SENA{sugerido ? " (sugerido)" : ""}
+      {areas.map((a) => <span key={a} style={{ background: C.sena, color: "#fff", borderRadius: 5, padding: "0 6px", fontSize: 10.5 }}>{a}</span>)}
+      {luegoEmpleado ? <span style={{ fontWeight: 600, color: C.slate }}>→ luego empleado</span> : null}
+    </span>
+  );
+}
 function TipoTag({ tipo }) {
   const c = COLOR_TIPO[tipo] || COLOR_TIPO[""];
   return <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 6, fontSize: 11, fontWeight: 800, background: c.bg, color: c.fg, whiteSpace: "nowrap" }}>{tipo || "Sin definir"}</span>;
@@ -100,6 +112,8 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const [tipo, setTipo] = useState(tipoVigente(p));
   const [area, setArea] = useState(areaVigente(p));
   const [cargo, setCargo] = useState(cargoVigente(p));
+  // Vinculación: lo marcado; si no hay marca y el cargo dice «aprendiz»/«SENA», parte sugerida como «Aprendiz SENA» (se confirma al guardar).
+  const [vinculo, setVinculo] = useState(vinculoMarcado(p) || (vinculoSugerido(p) ? VINCULO_APRENDIZ : ""));
   const v = fechasVigentes(p);
   const r = p.revision || {};
   const [ingreso, setIngreso] = useState(v.ingreso);
@@ -118,7 +132,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
   const corrArea = esBase && areaVigente(p) !== String(bs.area || "").trim();
   const corrCargo = esBase && cargoVigente(p) !== String(bs.cargo || "").trim();
   const log = p.historialCambios || [];
-  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, empresa, tipoNomina: tipo, area, cargo });
+  const datos = (estado) => ({ estado, ingresoOk: ingreso, retiroOk: retiro, evidencia, nota, empresa, tipoNomina: tipo, area, cargo, vinculo });
   // «↩ Volver al dato de la base»: guarda lo ya guardado tal cual, salvo ese campo, que vuelve a lo que dijo Contabilidad (y queda en el registro).
   const volverBase = (campoClave, valor) => onGuardar(p.clave, { estado: est, ingresoOk: v.ingreso, retiroOk: v.retiro, evidencia: r.evidencia || "", nota: r.nota || "", empresa: empresaVigente(p), tipoNomina: tipoVigente(p), area: areaVigente(p), cargo: cargoVigente(p), [campoClave]: valor });
   const botonVolver = (campoClave, valor) => {
@@ -148,6 +162,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
     { t: "Ingreso", v: ingresoV ? fmtFecha(ingresoV) : "Sin fecha", nota: esBase && ingresoV !== (bs.ingreso || "") ? (bs.ingreso ? `La base decía ${fmtFecha(bs.ingreso)}` : "La base no tenía fecha") : "" },
     { t: "Retiro", v: retiroV ? fmtFecha(retiroV) : "Sigue vinculado", nota: esBase && retiroV !== (bs.retiro || "") ? (bs.retiro ? `La base decía ${fmtFecha(bs.retiro)}` : "La base no tenía retiro") : "" },
     { t: "Tipo de nómina", v: tipoVigente(p) || "Sin definir", nota: corrTipo ? `La base decía ${bs.formaPago || "—"}` : "" },
+    { t: "Vinculación", v: vinculoVigente(p), nota: vinculoSugerido(p) ? "Sugerido por el cargo: confírmalo al guardar" : "" },
     { t: "Área", v: areaVigente(p) || "—", nota: corrArea ? `La base decía ${bs.area || "—"}` : "" },
     { t: "Cargo", v: cargoVigente(p) || "—", nota: corrCargo ? `La base decía ${bs.cargo || "—"}` : "" },
   ];
@@ -156,6 +171,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
     ["Ingreso", deAtlas ? "—" : fmtFecha(bs.ingreso), hayAtlas ? fmtFecha(aISO(atlas.fechaIngreso)) : "—", ingresoV ? fmtFecha(ingresoV) : "—"],
     ["Retiro", deAtlas ? "—" : fmtFecha(bs.retiro), hayAtlas ? fmtFecha(aISO(atlas.fechaRetiro)) : "—", retiroV ? fmtFecha(retiroV) : "Sigue vinculado"],
     ["Tipo de nómina", deAtlas ? "—" : (bs.formaPago || "—"), hayAtlas ? (atlas.tipoNomina || "—") : "—", tipoVigente(p) || "Sin definir"],
+    ["Vinculación", "—", "—", vinculoVigente(p)],
     ["Área", deAtlas ? "—" : (bs.area || "—"), hayAtlas ? (atlas.area || "—") : "—", areaVigente(p) || "—"],
     ["Cargo", deAtlas ? "—" : (bs.cargo || "—"), hayAtlas ? (atlas.zona || atlas.cargo || "—") : "—", cargoVigente(p) || "—"],
   ];
@@ -167,6 +183,7 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
           <span style={{ fontSize: 15, fontWeight: 700 }}>{fechasTitulo}</span>
           {duracion ? <span style={{ fontSize: 12.5, color: C.slate, fontWeight: 400 }}>· {duracion}</span> : null}
           {verFicha ? <TipoTag tipo={tipoVigente(p)} /> : null}
+          {esAprendiz(p) ? <AprendizTag areas={areaVigente(p) ? [areaVigente(p)] : []} sugerido={vinculoSugerido(p)} /> : null}
           {corrEmpresa ? <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 10px", borderRadius: 20, background: C.yankoBg, color: C.yanko }}>Empresa corregida</span> : null}
           {p.origen ? <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 20, background: C.indutexBg, color: C.indutex }}>{origen}</span> : null}
           {cedula ? <span title="Cédula a la que pertenece este período" style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 9px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.canvas, color: C.ink }}>cédula {cedula}</span> : null}
@@ -272,6 +289,19 @@ function EditorPeriodo({ p, atlas, ocupado, onGuardar, soportes = [], subiendo =
                     {TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}
                   </select>
                   {corrTipo ? botonVolver("tipoNomina", "") : null}
+                </td>
+              </tr>
+              <tr>
+                <td style={td}><b>Vinculación</b></td>
+                <td style={td}>—</td>
+                <td style={td}>—</td>
+                <td style={{ ...td, background: vinculo === VINCULO_APRENDIZ ? C.senaBg : undefined }}>
+                  <select value={vinculo} disabled={bloqueado} onChange={(e) => setVinculo(e.target.value)} style={{ ...campo, maxWidth: 220 }} aria-label="Vinculación correcta">
+                    <option value="">Sin marcar (empleado)</option>
+                    {VINCULACIONES.map((x) => <option key={x} value={x}>{x}</option>)}
+                  </select>
+                  {vinculoSugerido(p) && vinculo === VINCULO_APRENDIZ ? <div style={{ fontSize: 11.5, color: C.sena, marginTop: 4 }}>💡 Sugerido porque el cargo dice «aprendiz» o «SENA». Confírmalo o cámbialo.</div> : null}
+                  {vinculo === VINCULO_APRENDIZ && !String(area || "").trim() ? <div style={{ fontSize: 11.5, color: C.red, fontWeight: 700, marginTop: 4 }}>Escribe abajo el área donde estaba.</div> : null}
                 </td>
               </tr>
               <tr>
@@ -451,7 +481,7 @@ function AgregarPeriodoModal({ d, inicial = null, onGuardar, onSubir, onCerrar }
 
 function SepararModal({ d, p, onGuardar, onSubir, onCerrar }) {
   const v = fechasVigentes(p);
-  const [f, setF] = useState({ ingresoPrimero: v.ingreso || "", retiroPrimero: "", ingresoSegundo: "", cargoSegundo: cargoVigente(p), areaSegundo: areaVigente(p), evidencia: "", nota: "" });
+  const [f, setF] = useState({ ingresoPrimero: v.ingreso || "", retiroPrimero: "", ingresoSegundo: "", cargoSegundo: cargoVigente(p), areaSegundo: areaVigente(p), vinculoPrimero: esAprendiz(p) ? VINCULO_APRENDIZ : vinculoMarcado(p), vinculoSegundo: esAprendiz(p) ? "Empleado" : vinculoMarcado(p), evidencia: "", nota: "" });
   const [arch1, setArch1] = useState([]); // liquidación(es) del 1.er período
   const [arch2, setArch2] = useState([]); // liquidación(es) del 2.º período
   const [error, setError] = useState("");
@@ -496,6 +526,12 @@ function SepararModal({ d, p, onGuardar, onSubir, onCerrar }) {
         <label style={etiqueta}>Ingreso del 2.º período<input type="date" value={f.ingresoSegundo} onChange={set("ingresoSegundo")} style={campo} /></label>
         <label style={etiqueta}>Cargo del 2.º período<input value={f.cargoSegundo} onChange={set("cargoSegundo")} style={campo} /></label>
         <label style={etiqueta}>Área del 2.º período<input value={f.areaSegundo} onChange={set("areaSegundo")} style={campo} /></label>
+        <label style={etiqueta}>Vinculación del 1.er período
+          <select value={f.vinculoPrimero} onChange={set("vinculoPrimero")} style={campo}><option value="">Sin marcar (empleado)</option>{VINCULACIONES.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+        </label>
+        <label style={etiqueta}>Vinculación del 2.º período
+          <select value={f.vinculoSegundo} onChange={set("vinculoSegundo")} style={campo}><option value="">Sin marcar (empleado)</option>{VINCULACIONES.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+        </label>
         {pista ? <div role="alert" style={{ gridColumn: "1 / -1", background: C.amberBg, color: C.amber, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, fontWeight: 700 }}>{pista}</div> : null}
         {filaArchivos("Liquidación del 1.er período (foto o PDF, opcional)", arch1, setArch1)}
         {filaArchivos("Liquidación del 2.º período (foto o PDF, opcional)", arch2, setArch2)}
@@ -857,7 +893,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const { lista: trabajadores } = useColeccion("nomina_trabajadores");
   const { lista: soportes } = useColeccion(COL_SOPORTES);
   const [subiendoClave, setSubiendoClave] = useState("");
-  const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "", tipo: "", fechas: "" });
+  const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "", tipo: "", fechas: "", vinculo: "" });
   const [selId, setSelId] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
@@ -1077,9 +1113,9 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
     const h = filasHistorial(docs).sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)) || a.primerAnio - b.primerAnio);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, hoja(
-      ["Cédula", "Nombre", "Empresa (vigente)", "Empresa (base)", "Empresa (corregida)", "Tipo de nómina", "Cargo", "Área", "Años (base)", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
-      h.map((x) => [x.cedula, x.nombre, x.empresa, x.empresaBase, x.empresaCorregida, x.tipoNomina || "Sin definir", x.cargo, x.area, x.aniosBase, x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
-      [14, 38, 18, 18, 20, 20, 26, 20, 12, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
+      ["Cédula", "Nombre", "Empresa (vigente)", "Empresa (base)", "Empresa (corregida)", "Tipo de nómina", "Vinculación", "Cargo", "Área", "Años (base)", "Primer año", "Último año", "Ingreso", "Retiro", "Estado de revisión", "Fuente o evidencia", "Nota", "Revisado por", "Fecha de revisión", "Origen", "Aprobación", "Aprobado por", "Fecha de aprobación", "Fuentes de la base"],
+      h.map((x) => [x.cedula, x.nombre, x.empresa, x.empresaBase, x.empresaCorregida, x.tipoNomina || "Sin definir", x.vinculo, x.cargo, x.area, x.aniosBase, x.primerAnio, x.ultimoAnio, f(x.ingreso), f(x.retiro), x.estado, x.evidencia, x.nota, x.por, x.cuando ? fmtFecha(String(x.cuando).slice(0, 10)) : "", x.origen, x.aprobado, x.aprobadoPor, x.aprobadoEn ? fmtFecha(String(x.aprobadoEn).slice(0, 10)) : "", x.fuentes]),
+      [14, 38, 18, 18, 20, 20, 14, 26, 20, 12, 11, 11, 12, 12, 20, 30, 30, 18, 14, 16, 12, 18, 14, 40]), "Historial");
     XLSX.utils.book_append_sheet(wb, hoja(
       ["Año", "Empresa", "Cédula", "Nombre", "Ingreso", "Retiro", "Estado de revisión"],
       filasPorAnio(docs).map((x) => [x.anio, x.empresa, x.cedula, x.nombre, f(x.ingreso), f(x.retiro), x.estado]),
@@ -1088,6 +1124,10 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
       ["Tipo de nómina", "Cédula", "Nombre", "Empresa", "Cargo", "Área", "Ingreso", "Retiro", "Estado"],
       filasPorTipo(docs).map((x) => [x.tipo, x.cedula, x.nombre, x.empresa, x.cargo, x.area, f(x.ingreso), f(x.retiro), x.estado]),
       [22, 14, 38, 18, 26, 20, 12, 12, 20]), "Por tipo de nómina");
+    XLSX.utils.book_append_sheet(wb, hoja(
+      ["Cédula", "Nombre", "Empresa", "Ingreso", "Retiro", "Área donde estaba", "Cargo", "¿Siguió como empleado?", "Vinculación sugerida por el cargo", "Estado"],
+      filasAprendices(docs).map((x) => [x.cedula, x.nombre, x.empresa, f(x.ingreso), f(x.retiro), x.area, x.cargo, x.siguio ? "Sí" : "No", x.sugerido ? "Sí, falta confirmar" : "", x.estado]),
+      [14, 38, 18, 12, 12, 24, 26, 22, 30, 20]), "Aprendices SENA");
     XLSX.utils.book_append_sheet(wb, hoja(
       ["Cédula", "Nombre", "Período", "Cuándo", "Quién", "Campo", "Antes", "Después", "Marca"],
       filasCambios(docs).map((x) => [x.cedula, x.nombre, x.periodo, x.cuando ? `${fmtFecha(String(x.cuando).slice(0, 10))} ${String(x.cuando).slice(11, 16)}`.trim() : "", x.por, x.campo, x.antes, x.despues, x.marca]),
@@ -1143,6 +1183,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                   <select value={filtros.anio} onChange={(e) => setFiltros((f) => ({ ...f, anio: e.target.value }))} style={campo} aria-label="Año"><option value="">Año: todos</option>{anios.map((a) => <option key={a} value={a}>{a}</option>)}</select>
                   <select value={filtros.empresa} onChange={(e) => setFiltros((f) => ({ ...f, empresa: e.target.value }))} style={campo} aria-label="Empresa"><option value="">Empresa: todas</option><option value="INDUTEX">Indutex</option><option value="YANKO">Industrias Yanko</option></select>
                   <select value={filtros.tipo} onChange={(e) => setFiltros((f) => ({ ...f, tipo: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Tipo de nómina"><option value="">Tipo de nómina: todos</option>{TIPOS_NOMINA.map((t) => <option key={t} value={t}>{t}</option>)}<option value={TIPO_SIN_DEFINIR}>Sin definir</option></select>
+                  <select value={filtros.vinculo} onChange={(e) => setFiltros((f) => ({ ...f, vinculo: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Vinculación"><option value="">Vinculación: todas</option><option value="aprendiz">Aprendices SENA (alguna vez) · {docs.filter(tuvoAprendizaje).length}</option></select>
                   <select value={filtros.fechas} onChange={(e) => setFiltros((f) => ({ ...f, fechas: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Fechas"><option value="">Fechas: todas</option><option value="errores">Fechas: con errores</option><option value="avisos">Fechas: con avisos (errores o por revisar)</option><option value="orden">Fechas: en orden</option></select>
                 </div>
                 <div style={{ fontSize: 11.5, color: C.slate }}>{filas.length} de {todasFilas.length} personas · primero las que hay que revisar</div>
@@ -1166,6 +1207,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                         </div>
                         <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
                           {tiposDe(d).map((t) => <TipoTag key={t || "sin"} tipo={t} />)}
+                          {(() => { const ap = aprendizajeDe(d); return ap.tiene ? <AprendizTag areas={ap.areas} sugerido={ap.sugerido} luegoEmpleado={ap.luegoEmpleado} /> : null; })()}
                           {f.esGrupo && f.aprobadas < f.total ? <span title="Cédulas aprobadas de esta persona" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{f.aprobadas} de {f.total} aprobadas</span> : null}
                           {fch && fch.errores ? <span title="Hay fechas imposibles: se corrigen en el período" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>⚠ {fch.errores} {fch.errores === 1 ? "error" : "errores"} de fechas</span> : null}
                           {fch && fch.porCorregir ? <span title="Marcadas «No es correcto»: hay que corregir las fechas" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>{fch.porCorregir} por corregir</span> : null}
