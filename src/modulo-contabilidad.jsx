@@ -6105,9 +6105,9 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                     </thead>
                     <tbody>
                       {filasMov.map((f, i) => (
-                        <tr key={i} title={f.cuenta}>
+                        <tr key={i} title={f.cuenta} style={f.esSaldoInicial ? { background: C.greenBg } : undefined}>
                           <td style={{ ...td, textAlign: "left" }}>{f.fecha}</td>
-                          <td style={{ ...td, textAlign: "left" }}>{f.documento}</td>
+                          <td style={{ ...td, textAlign: "left", fontWeight: f.esSaldoInicial ? 700 : undefined }}>{f.documento}</td>
                           <td style={{ ...td, textAlign: "left", maxWidth: 260, whiteSpace: "normal", color: C.slate }}>{f.detalle}</td>
                           <td style={td}>{f.debito ? fmtCOP(f.debito) : ""}</td>
                           <td style={td}>{f.credito ? fmtCOP(f.credito) : ""}</td>
@@ -6121,6 +6121,51 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                   </div>
                 </div>
               )}
+              {m?.data && resumenMov && (() => {
+                // Cuadre del resumen de TNS contra Busint (2026-12-14): saldo al 1 de enero + créditos − débitos = lo que TNS dice que se debe hoy.
+                const filasRes = m.data.filas || [];
+                const ultimaPorCuenta = new Map();
+                filasRes.forEach((f) => { const k = `${f.sucursal}|${f.cuenta}`; if (!f.esSaldoInicial && !ultimaPorCuenta.has(k)) ultimaPorCuenta.set(k, f); });
+                const seDebeTns = -[...ultimaPorCuenta.values()].reduce((t, f) => t + (Number(f.saldo) || 0), 0);
+                const creditos = filasRes.filter((f) => !f.esSaldoInicial).reduce((t, f) => t + (Number(f.credito) || 0), 0);
+                const debitos = filasRes.filter((f) => !f.esSaldoInicial).reduce((t, f) => t + (Number(f.debito) || 0), 0);
+                const si = m.data.saldoInicial;
+                const busint = resumenF ? resumenF.saldo : null;
+                const hayBusint = busint !== null && busint !== undefined;
+                const dif = hayBusint ? busint - seDebeTns : 0;
+                const cuadra = hayBusint && Math.abs(dif) <= 1;
+                const filaCuadre = (txt, val, extra) => (
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "6px 12px", borderBottom: `1px solid ${C.border}`, ...extra }}>
+                    <span>{txt}</span><span style={{ fontWeight: 700 }}>{val}</span>
+                  </div>
+                );
+                if (si && si.disponible) {
+                  return (
+                    <div style={{ marginTop: 10, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontSize: 12, color: C.ink }}>
+                      {filaCuadre("Saldo al 1 de enero (lo que ya se debía)", fmtCOP(si.seDebe))}
+                      {filaCuadre("+ Créditos del año (facturas)", fmtCOP(creditos))}
+                      {filaCuadre("− Débitos del año (pagos)", `−${fmtCOP(debitos)}`)}
+                      {filaCuadre("Se debe hoy según TNS", fmtCOP(seDebeTns), { background: C.canvas, fontWeight: 800 })}
+                      {hayBusint && (cuadra
+                        ? filaCuadre(`✓ Cuadra con Busint (${fmtCOP(busint)})`, "Diferencia $0", { background: C.greenBg, color: C.green, borderBottom: "none", fontWeight: 800 })
+                        : filaCuadre(`Busint dice ${fmtCOP(busint)}`, `Diferencia ${fmtCOP(Math.abs(dif))}`, { background: C.amberBg, color: C.amber, borderBottom: "none", fontWeight: 800 }))}
+                    </div>
+                  );
+                }
+                if (!hayBusint) return null;
+                const debitoIgual = !cuadra ? filasRes.find((f) => !f.esSaldoInicial && f.debito > 0 && Math.abs(f.debito - Math.abs(dif)) <= 1) : null;
+                return (
+                  <div style={{ marginTop: 10, background: cuadra ? C.greenBg : C.canvas, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 12, color: C.ink, lineHeight: 1.55 }}>
+                    <b>TNS no entregó el saldo al 1 de enero.</b>{" "}
+                    {cuadra
+                      ? "El resumen cuadra con Busint."
+                      : <>Por eso el total de este resumen ({fmtCOP(seDebeTns)}) no se puede comparar directo con Busint ({fmtCOP(busint)}). Diferencia: <b>{fmtCOP(Math.abs(dif))}</b>.{" "}
+                        {debitoIgual
+                          ? <>Es igual al débito del {debitoIgual.fecha}: es muy probable que ese pago haya cubierto facturas del año anterior que ya se debían al empezar el año. Para confirmarlo, revisa en Busint «Movimientos del proveedor» → Abonos.</>
+                          : "No coincide con un solo débito: puede ser varios pagos o facturas que un sistema tiene y el otro no."}</>}
+                  </div>
+                );
+              })()}
               {m?.data && (m.data.filas || []).length === 0 && (
                 <div style={{ fontSize: 12, color: C.slate }}>
                   TNS respondió pero no se reconocieron movimientos. Esto es lo que contestó (mándame una captura):

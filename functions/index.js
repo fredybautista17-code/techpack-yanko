@@ -14769,6 +14769,55 @@ function normalizarFilaLibroTNS(f) {
     saldo: numeroTNS(val(/saldo/i)),
   };
 }
+// (2026-12-14, a pedido de Fredy) Saldo al 1 de enero en el resumen por mes de Movimientos del proveedor en TNS. El Balance de Comprobación de un mes
+// no siempre arrastra lo que ya se debía al cerrar el año anterior (caso Arte Impreso Cúcuta: el pago de febrero cubría facturas de 2025 y el resumen
+// terminaba en −2.153.247 mientras Busint decía 8.132.939). Con el saldo del cierre anterior (`cierre`: «sucursal|código de cuenta» → saldo) se corrige
+// el saldo de cada mes y se agrega una línea «Saldo al 1 de enero». Es idempotente: si TNS ya arrastraba el saldo, el ajuste da 0 y no cambia nada.
+// `consultados`: «sucursal|2205» y «sucursal|1330» cuyas consultas del cierre respondieron bien. Si alguna cuenta no se pudo consultar, no se toca
+// y `disponible` queda en false (la pantalla explica la diferencia contra Busint). Solo calcula, no escribe nada.
+function aplicarSaldoInicialResumenTNS({ filas, cierre, consultados, fechaInicial }) {
+  const etiquetaSaldo = (f) => (f.grupo === "a1330" ? "Anticipo a favor al cierre" : "Se debe al cierre");
+  const valorSaldo = (f) => (f.grupo === "a1330" ? f.saldo : -f.saldo);
+  const porClave = new Map();
+  filas.forEach((f) => {
+    const k = `${f.sucursal}|${f.codigoCuenta}`;
+    if (!porClave.has(k)) porClave.set(k, []);
+    porClave.get(k).push(f);
+  });
+  const nuevas = [];
+  let disponible = true;
+  let seDebe = 0;
+  porClave.forEach((lista, k) => {
+    lista.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+    const primera = lista[0];
+    const rango = primera.grupo === "a1330" ? "1330" : "2205";
+    if (!consultados.has(`${primera.sucursal}|${rango}`)) { disponible = false; return; }
+    const cie = Number(cierre.get(k)) || 0;
+    const saldoAnterior = primera.saldo - primera.debito + primera.credito;
+    const ajuste = cie - saldoAnterior;
+    lista.forEach((f) => {
+      if (Math.abs(ajuste) >= 1) f.saldo += ajuste;
+      f.detalle = `Débitos ${Math.round(f.debito).toLocaleString("es-CO")} · Créditos ${Math.round(f.credito).toLocaleString("es-CO")} · ${etiquetaSaldo(f)} ${Math.round(valorSaldo(f)).toLocaleString("es-CO")}`;
+    });
+    seDebe -= cie; // pasivo: saldo negativo = deuda; anticipo (1330): saldo positivo resta de la deuda
+    if (Math.abs(cie) >= 1) {
+      nuevas.push({
+        fecha: fechaInicial,
+        cuenta: primera.cuenta,
+        documento: "Saldo al 1 de enero",
+        detalle: "Lo que ya había en TNS al empezar el año (cierre del año anterior)",
+        debito: cie > 0 ? cie : 0,
+        credito: cie < 0 ? -cie : 0,
+        saldo: cie,
+        sucursal: primera.sucursal,
+        grupo: primera.grupo,
+        codigoCuenta: primera.codigoCuenta,
+        esSaldoInicial: true,
+      });
+    }
+  });
+  return { nuevas, info: { disponible, fecha: fechaInicial, seDebe: disponible ? Math.round(seDebe * 100) / 100 : null } };
+}
 exports.getMovimientosProveedorTNS = onCallAuth(
   {
     secrets: TNS_SECRETS_TODAS,
@@ -14839,6 +14888,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
       // con el Balance de Comprobación del tercero (débitos, créditos y saldo de cada cuenta 2205/2335/1330 en el mes). No son facturas sueltas, pero
       // permite ver en qué mes se movió el saldo.
       let resumenMensual = false;
+      let saldoInicialInfo = null;
       const erroresResumen = [];
       if (!filas.length) {
         const meses = [];
@@ -14872,6 +14922,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
                 fecha: t.mes.fin,
                 cuenta: `${codigo} ${String(c.nombre || "").trim()}`.trim(),
                 documento: "Resumen del mes",
+                codigoCuenta: codigo,
                 detalle: `Débitos ${Math.round(deb).toLocaleString("es-CO")} · Créditos ${Math.round(cre).toLocaleString("es-CO")} · Saldo al cierre ${Math.round(numeroTNS(tt.nuevoSaldo)).toLocaleString("es-CO")}`,
                 debito: deb,
                 credito: cre,
@@ -14883,6 +14934,37 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           }));
         }
         resumenMensual = filas.length > 0;
+        if (resumenMensual) {
+          // Saldo al cierre del año anterior (se consulta un rango largo para que no dependa de si TNS arrastra o no el saldo entre años).
+          const d0 = new Date(`${fechaInicial}T00:00:00Z`);
+          d0.setUTCDate(d0.getUTCDate() - 1);
+          const cierreFin = d0.toISOString().slice(0, 10);
+          const cierreIni = `${Number(cierreFin.slice(0, 4)) - 5}-01-01`;
+          const cierre = new Map();
+          const consultados = new Set();
+          const tareasCierre = [];
+          sucursales.forEach((sucursal) => [{ ini: "2205", fin: "233599" }, { ini: "1330", fin: "133099" }].forEach((rg) => tareasCierre.push({ sucursal, rg })));
+          const resCierre = await Promise.all(tareasCierre.map((t) =>
+            ingresosTnsCuentasBalance({ empresa, sucursal: t.sucursal, fechaInicial: cierreIni, fechaFinal: cierreFin, cuentaInicial: t.rg.ini, cuentaFinal: t.rg.fin })
+              .then((hojas) => ({ t, hojas }))
+              .catch((e) => { erroresResumen.push(`saldo al ${cierreFin} suc. ${t.sucursal}: ${String(e?.message || e).slice(0, 160)}`); return { t, hojas: null }; })
+          ));
+          resCierre.forEach(({ t, hojas }) => {
+            if (!hojas) return;
+            consultados.add(`${t.sucursal}|${t.rg.ini}`);
+            hojas.forEach((c) => {
+              const codigo = String(c.codigo || "").replace(/\D/g, "");
+              if (!/^(2205|2335|1330)/.test(codigo)) return;
+              (Array.isArray(c.terceros) ? c.terceros : []).forEach((tt) => {
+                if (!baseNitTNS(tt).startsWith(nit)) return;
+                cierre.set(`${t.sucursal}|${codigo}`, (cierre.get(`${t.sucursal}|${codigo}`) || 0) + numeroTNS(tt.nuevoSaldo));
+              });
+            });
+          });
+          const r = aplicarSaldoInicialResumenTNS({ filas, cierre, consultados, fechaInicial });
+          r.nuevas.forEach((x) => filas.push(x));
+          saldoInicialInfo = r.info;
+        }
       }
       filas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
       // Plan B de diagnóstico: si el Libro Auxiliar no dio filas, se prueba la consulta de movimientos por tercero
@@ -14904,7 +14986,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
         muestraCruda ? (typeof muestraCruda === "string" ? muestraCruda : JSON.stringify(muestraCruda)) : "",
         respaldoTercero,
       ].filter(Boolean).join("\n").slice(0, 4500);
-      return { ok: true, empresa, nit, corte: fechaFinal, desde: fechaInicial, sucursales, filas: filas.slice(0, 600), totalFilas: filas.length, esquema, enviado: ultimoBody, muestraCruda: diagnostico, resumenMensual, erroresResumen: erroresResumen.slice(0, 6) };
+      return { ok: true, empresa, nit, corte: fechaFinal, desde: fechaInicial, sucursales, filas: filas.slice(0, 600), totalFilas: filas.length, esquema, enviado: ultimoBody, muestraCruda: diagnostico, resumenMensual, erroresResumen: erroresResumen.slice(0, 6), saldoInicial: saldoInicialInfo };
     } catch (err) {
       logger.error("getMovimientosProveedorTNS falló", { mensaje: err?.message, stack: err?.stack, empresa, nit });
       throw new HttpsError("internal", err?.message || "Error desconocido al traer los movimientos del proveedor en TNS.");
