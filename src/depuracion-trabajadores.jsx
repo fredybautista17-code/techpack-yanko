@@ -423,7 +423,7 @@ function Ventana({ titulo, children, onCerrar }) {
 }
 const etiqueta = { display: "flex", flexDirection: "column", gap: 4, fontSize: 12, fontWeight: 700, color: C.slate };
 
-function AgregarPeriodoModal({ d, inicial = null, onGuardar, onSubir, onCerrar }) {
+function AgregarPeriodoModal({ d, inicial = null, anio = null, onGuardar, onSubir, onCerrar }) {
   const [f, setF] = useState({ empresa: (inicial && inicial.empresa) || "", tipoNomina: (inicial && inicial.tipoNomina) || "", ingreso: "", retiro: "", area: "", cargo: "", evidencia: "", nota: "" });
   const [arch, setArch] = useState([]); // liquidación(es) de este período
   const [error, setError] = useState("");
@@ -431,6 +431,7 @@ function AgregarPeriodoModal({ d, inicial = null, onGuardar, onSubir, onCerrar }
   const [aviso, setAviso] = useState(""); // se agregó, pero no se pudo subir algún archivo
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const cruces = crucesPeriodo(d, f.ingreso, f.retiro);
+  const fueraAnio = !!anio && ((f.ingreso && Number(f.ingreso.slice(0, 4)) > anio) || (f.retiro && Number(f.retiro.slice(0, 4)) < anio));
   async function guardar() {
     setError("");
     for (const a of arch) { const vv = validarSoporte(a); if (!vv.ok) { setError(vv.error); return; } } // se revisan antes de agregar
@@ -444,7 +445,9 @@ function AgregarPeriodoModal({ d, inicial = null, onGuardar, onSubir, onCerrar }
     onCerrar();
   }
   return (
-    <Ventana titulo={inicial ? `➕ Siguiente período de ${d.nombre || d.cedula}` : `➕ Agregar período a ${d.nombre || d.cedula}`} onCerrar={onCerrar}>
+    <Ventana titulo={inicial ? `➕ Siguiente período de ${d.nombre || d.cedula}` : anio ? `➕ Agregar período de ${anio} a ${d.nombre || d.cedula}` : `➕ Agregar período a ${d.nombre || d.cedula}`} onCerrar={onCerrar}>
+      {anio ? <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12, lineHeight: 1.55 }}>Es para completar el año <b>{anio}</b>: el ingreso debe ser en {anio} o antes, y el retiro en {anio} o después (déjalo vacío si sigue vinculado). Escribe las fechas reales.</div> : null}
+      {fueraAnio ? <div role="alert" style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "7px 10px", marginBottom: 12, fontSize: 12.5, fontWeight: 700 }}>Con estas fechas el período no cubre {anio}. Revísalas si quieres completar ese año.</div> : null}
       {inicial ? <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 12 }}>La empresa y el tipo de nómina vienen del período anterior; cámbialos si hace falta. Escribe cuándo volvió a entrar; deja el retiro vacío si sigue vinculado (contrato indefinido).</div> : null}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
         <label style={etiqueta}>Empresa
@@ -586,8 +589,33 @@ function AvisoFecha({ it, ocupado, bloqueado, onIr, onMarcar, onQuitar }) {
   );
 }
 
-// Aprobación de una cédula (con sus motivos pendientes). Aprobada = depuración terminada y bloqueada; solo un administrador reabre.
-function BloqueAprobacion({ d, motivos, ocupado, esAdmin, onAprobar, onReabrir, titulo = "Aprobación del trabajador" }) {
+// Abrir para editar un trabajador aprobado (2026-12-15, a pedido de Fredy): pide una nota obligatoria y hace lo mismo que «Reabrir»; queda en el registro con quien lo abrió.
+function AbrirParaEditar({ etiqueta = "🔓 Abrir para editar", ocupado, onAbrir }) {
+  const [abierto, setAbierto] = useState(false);
+  const [nota, setNota] = useState("");
+  const [err, setErr] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  async function abrir() {
+    setErr("");
+    if (!nota.trim()) { setErr("Escribe por qué se abre: la nota es obligatoria."); return; }
+    setTrabajando(true);
+    const r = await onAbrir(nota);
+    setTrabajando(false);
+    if (r && r.ok) { setAbierto(false); setNota(""); } else setErr((r && r.error) || "No se pudo abrir.");
+  }
+  if (!abierto) return <button type="button" disabled={ocupado} style={boton("oscuro")} onClick={() => setAbierto(true)}>{etiqueta}</button>;
+  return (
+    <div style={{ flexBasis: "100%", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", background: C.white, border: `2px solid ${C.ink}`, borderRadius: 10, padding: "8px 10px" }}>
+      <input value={nota} onChange={(e) => setNota(e.target.value)} aria-label="Por qué se abre" placeholder="Nota obligatoria: por qué se abre (ej. falta el período de 2022)" style={{ ...campo, flex: "1 1 260px", width: "auto" }} />
+      <button type="button" disabled={ocupado || trabajando} style={boton("oscuro")} onClick={abrir}>{trabajando ? "Abriendo…" : "Abrir"}</button>
+      <button type="button" disabled={trabajando} style={boton("claro")} onClick={() => { setAbierto(false); setErr(""); }}>Cancelar</button>
+      {err ? <div style={{ flexBasis: "100%", color: C.red, fontSize: 12.5, fontWeight: 700 }}>{err}</div> : null}
+    </div>
+  );
+}
+
+// Aprobación de una cédula (con sus motivos pendientes). Aprobada = depuración terminada y bloqueada; reabre un administrador o quien tenga el permiso «Abrir trabajadores aprobados».
+function BloqueAprobacion({ d, motivos, ocupado, puedeReabrir, onAprobar, onReabrir, titulo = "Aprobación del trabajador" }) {
   const bloqueado = estaBloqueada(d);
   const [reabriendo, setReabriendo] = useState(false);
   const [notaReabrir, setNotaReabrir] = useState("");
@@ -605,7 +633,7 @@ function BloqueAprobacion({ d, motivos, ocupado, esAdmin, onAprobar, onReabrir, 
           ) : <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", marginTop: 8, fontSize: 12.5 }}>Todos los períodos están confirmados y tienen tipo de nómina. Ya puedes aprobar al trabajador: queda completo y bloqueado.</div>}
           <div style={{ marginTop: 10 }}><button type="button" disabled={ocupado || motivos.length > 0} style={{ ...boton("verde"), opacity: motivos.length ? 0.5 : 1 }} onClick={onAprobar}>✅ Aprobar trabajador</button></div>
         </>
-      ) : esAdmin ? (
+      ) : puedeReabrir ? (
         reabriendo ? (
           <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <input value={notaReabrir} onChange={(e) => setNotaReabrir(e.target.value)} placeholder="Nota obligatoria: por qué se reabre" style={{ ...campo, flex: "1 1 260px", width: "auto" }} />
@@ -613,8 +641,8 @@ function BloqueAprobacion({ d, motivos, ocupado, esAdmin, onAprobar, onReabrir, 
             <button type="button" style={boton("claro")} onClick={() => { setReabriendo(false); setErrReabrir(""); }}>Cancelar</button>
             {errReabrir ? <div style={{ flexBasis: "100%", color: C.red, fontSize: 12.5, fontWeight: 700 }}>{errReabrir}</div> : null}
           </div>
-        ) : <div style={{ marginTop: 8 }}><button type="button" style={boton("claro")} onClick={() => setReabriendo(true)}>↩ Reabrir (solo administrador)</button> <span style={{ fontSize: 12, color: C.slate }}>pide una nota; el trabajador vuelve a «Confirmado»</span></div>
-      ) : <div style={{ marginTop: 8, fontSize: 12.5, color: C.slate }}>Solo un administrador puede reabrirlo.</div>}
+        ) : <div style={{ marginTop: 8 }}><button type="button" style={boton("claro")} onClick={() => setReabriendo(true)}>↩ Reabrir</button> <span style={{ fontSize: 12, color: C.slate }}>pide una nota; el trabajador vuelve a «Confirmado»</span></div>
+      ) : <div style={{ marginTop: 8, fontSize: 12.5, color: C.slate }}>Solo un administrador, o quien tenga el permiso de abrir, puede reabrirlo.</div>}
     </div>
   );
 }
@@ -668,7 +696,7 @@ function SugerenciaAgrupar({ d, miembros, sugerencias, ocupado, onAgrupar, onDes
 }
 
 // d = una cédula, o (si `miembros` trae varias cédulas agrupadas) el documento combinado de todas. Cada acción de un período o de una cédula recibe el id del documento al que pertenece.
-function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, esAdmin = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha, onAgrupar, onDescartarSugerencia, onDesagrupar }) {
+function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, puedeReabrir = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha, onAgrupar, onDescartarSugerencia, onDesagrupar }) {
   const grupo = !!miembros && miembros.length > 1;
   const cedulas = grupo ? miembros : [d];
   const memb = (docId) => (grupo ? miembros.find((m) => m.id === docId) : d) || d;
@@ -681,12 +709,13 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const empresas = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
   const bloqueado = estaBloqueada(d); // en un grupo: todas las cédulas aprobadas
   const [anioSel, setAnioSel] = useState(null); // tarjeta de año pulsada: muestra solo los períodos de ese año (de todas las cédulas)
+  const [anioVacio, setAnioVacio] = useState(null); // tarjeta de un año «Sin dato» pulsada: ofrece agregar el período de ese año
   const [verGenerales, setVerGenerales] = useState(false); // avisos que no son de ningún año (duplicado, formato de cédula…) cuando hay un año elegido
   const bloquePeriodos = useRef(null);
   const [cedulaAgregar, setCedulaAgregar] = useState(d.id);
   const [pendConf, setPendConf] = useState(null); // período que se acaba de confirmar: se espera a que llegue lo guardado para pasar al siguiente
   const [seguir, setSeguir] = useState(null); // { nombre, sig: { clave, nombre } | null }: franja «confirmado · sigue…» y período resaltado
-  useEffect(() => { setAnioSel(null); setVerGenerales(false); setCedulaAgregar(d.id); setPendConf(null); setSeguir(null); }, [d.id]);
+  useEffect(() => { setAnioSel(null); setAnioVacio(null); setVerGenerales(false); setCedulaAgregar(d.id); setPendConf(null); setSeguir(null); }, [d.id]);
   useEffect(() => {
     if (!pendConf) return;
     const per = (d.periodos || []).find((x) => x.clave === pendConf.clave);
@@ -704,9 +733,20 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const verAnio = anioSel && delAnio.length ? anioSel : null;
   const periodosVista = verAnio ? delAnio : (d.periodos || []);
   function pulsarAnio(y) {
+    setAnioVacio(null);
     setAnioSel((a) => (a === y ? null : y));
     if (typeof window !== "undefined" && window.innerWidth < 760 && bloquePeriodos.current && bloquePeriodos.current.scrollIntoView) bloquePeriodos.current.scrollIntoView({ behavior: "smooth", block: "start" });
   }
+  // Abre (reabre) todas las cédulas aprobadas de la persona; si alguna falla se detiene y devuelve el error.
+  async function abrirTodas(nota) {
+    for (const m of cedulas) {
+      if (!estaBloqueada(m)) continue;
+      const r = await onReabrir(nota, m.id);
+      if (!r || !r.ok) return r || { ok: false, error: "No se pudo abrir." };
+    }
+    return { ok: true, error: "" };
+  }
+  const ultReabierto = bloqueado ? null : cedulas.map((m) => { const h = m.historialAprobacion || []; const u = h[h.length - 1]; return !estaBloqueada(m) && u && u.accion === "Reabierto" ? u : null; }).find(Boolean) || null;
   const hoy = hoyBogotaISO();
   const fechas = inconsistenciasPersona(d, { atlas, hoy });
   const motivosDe = (m) => (estaBloqueada(m) ? [] : motivosSinAprobar(m, grupo ? { hoy, items: avisosDeMiembro(fechas, m.id) } : { hoy }));
@@ -747,13 +787,14 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
         {linea.map((x) => {
           const c = colorEmpresa(x.empresas[0]);
           const esAtlas = x.anio === ANIO_ATLAS && atlasLineas.length > 0;
-          const clic = x.periodos > 0;
-          const elegida = verAnio === x.anio;
+          const vacio = x.periodos === 0;
+          const clic = true;
+          const elegida = vacio ? anioVacio === x.anio : verAnio === x.anio;
           const pa = pendAnio[x.anio];
           return (
             <div key={x.anio} role={clic ? "button" : undefined} tabIndex={clic ? 0 : undefined} aria-pressed={clic ? elegida : undefined}
-              title={clic ? (elegida ? "Pulsa otra vez para ver todos los períodos" : `Ver solo los períodos de ${x.anio}`) : undefined}
-              onClick={clic ? () => pulsarAnio(x.anio) : undefined} onKeyDown={clic ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pulsarAnio(x.anio); } } : undefined}
+              title={vacio ? (elegida ? "Pulsa otra vez para cerrar" : `Este año no tiene período: pulsa para agregar el de ${x.anio}`) : (elegida ? "Pulsa otra vez para ver todos los períodos" : `Ver solo los períodos de ${x.anio}`)}
+              onClick={() => (vacio ? (setAnioSel(null), setAnioVacio((a) => (a === x.anio ? null : x.anio))) : pulsarAnio(x.anio))} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (vacio) { setAnioSel(null); setAnioVacio((a) => (a === x.anio ? null : x.anio)); } else pulsarAnio(x.anio); } }}
               style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, position: "relative", cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
               <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
@@ -771,8 +812,30 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
         </div>
       ))}
       {bloqueado ? (
-        <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>
-          ✓ {grupo ? "Todas las cédulas están aprobadas" : `Aprobado por ${(d.aprobacion && d.aprobacion.por) || "—"}${d.aprobacion && d.aprobacion.cuando ? ` · ${fmtFecha(String(d.aprobacion.cuando).slice(0, 10))}` : ""}`} · Bloqueado: no se pueden editar períodos ni agregar otros.
+        <div style={{ background: C.greenBg, color: C.green, borderRadius: 8, padding: "8px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+          <span>
+            ✓ {grupo ? "Todas las cédulas están aprobadas" : `Aprobado por ${(d.aprobacion && d.aprobacion.por) || "—"}${d.aprobacion && d.aprobacion.cuando ? ` · ${fmtFecha(String(d.aprobacion.cuando).slice(0, 10))}` : ""}`} · Bloqueado: no se pueden editar períodos ni agregar otros.
+          </span>
+          {puedeReabrir ? <AbrirParaEditar ocupado={ocupado} onAbrir={abrirTodas} /> : null}
+        </div>
+      ) : null}
+      {ultReabierto ? (
+        <div role="status" style={{ background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", margin: "8px 0", fontSize: 13, fontWeight: 700 }}>
+          🔓 Abierto por {ultReabierto.por || "—"}{ultReabierto.cuando ? ` · ${fmtFecha(String(ultReabierto.cuando).slice(0, 10))}` : ""} · «{ultReabierto.nota}». Edita lo que falte y vuelve a pulsar «Aprobar trabajador» (al final de la ficha).
+        </div>
+      ) : null}
+      {anioVacio ? (
+        <div style={{ border: `2px dashed ${C.border}`, borderRadius: 12, padding: "12px 14px", margin: "8px 0" }}>
+          <b style={{ fontSize: 14, color: C.ink }}>{anioVacio} · no hay ningún período en este año</b>
+          <div style={{ fontSize: 12.5, color: C.slate, margin: "4px 0 10px", lineHeight: 1.55 }}>La base no trae datos de {anioVacio} para esta persona. Si trabajó ese año, agrega el período con sus fechas y la empresa. Si no trabajó, no hagas nada: el año queda «Sin dato».</div>
+          {!bloqueado ? (
+            <button type="button" disabled={ocupado || estaBloqueada(memb(cedulaAgregar))} style={boton("oscuro")} onClick={() => setModal({ tipo: "agregar", docId: grupo ? cedulaAgregar : d.id, anio: anioVacio })}>➕ Agregar período de {anioVacio}</button>
+          ) : puedeReabrir ? (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <AbrirParaEditar etiqueta={`🔓 Abrir para editar y agregar ${anioVacio}`} ocupado={ocupado} onAbrir={async (nota) => { const r = await abrirTodas(nota); if (r && r.ok) setModal({ tipo: "agregar", docId: grupo ? cedulaAgregar : d.id, anio: anioVacio }); return r; }} />
+              <span style={{ fontSize: 12, color: C.slate }}>pide la nota, abre al trabajador y deja el período nuevo listo para {anioVacio}</span>
+            </div>
+          ) : <div style={{ fontSize: 12.5, color: C.slate }}>Este trabajador está aprobado y bloqueado. Pídele a un administrador, o a quien tenga el permiso de abrir, que lo abra.</div>}
         </div>
       ) : null}
       {bloqueado ? (
@@ -877,8 +940,8 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           ? miembros.map((m) => <button key={m.id} type="button" disabled={ocupado || estaBloqueada(m)} style={boton("verde")} onClick={() => onConfirmarPersona(m.id)}>Confirmar cédula {m.cedula} (todos sus períodos)</button>)
           : <button type="button" disabled={ocupado || bloqueado} style={boton("verde")} onClick={() => onConfirmarPersona(d.id)}>Confirmar persona (todos los períodos)</button>}
       </div>
-      {cedulas.map((m) => <BloqueAprobacion key={m.id} d={m} titulo={grupo ? `Aprobación · cédula ${m.cedula}` : "Aprobación del trabajador"} motivos={motivosDe(m)} ocupado={ocupado} esAdmin={esAdmin} onAprobar={() => onAprobar(m.id)} onReabrir={(nota) => onReabrir(nota, m.id)} />)}
-      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} inicial={modal.inicial} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
+      {cedulas.map((m) => <BloqueAprobacion key={m.id} d={m} titulo={grupo ? `Aprobación · cédula ${m.cedula}` : "Aprobación del trabajador"} motivos={motivosDe(m)} ocupado={ocupado} puedeReabrir={puedeReabrir} onAprobar={() => onAprobar(m.id)} onReabrir={(nota) => onReabrir(nota, m.id)} />)}
+      {modal && modal.tipo === "agregar" ? <AgregarPeriodoModal d={memb(modal.docId)} inicial={modal.inicial} anio={modal.anio} onGuardar={(f) => onAgregarPeriodo(f, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       {periodoModal ? <SepararModal d={memb(modal.docId)} p={periodoModal} onGuardar={(clave, datos) => onSepararPeriodo(clave, datos, modal.docId)} onSubir={(per, archivos) => onSubir(per, archivos, modal.docId)} onCerrar={() => setModal(null)} /> : null}
       <div style={{ marginTop: 18, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontSize: 12.5, color: C.slate }}>
         <b style={{ color: C.ink }}>Liquidaciones y soportes</b><br />
@@ -889,6 +952,8 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
 }
 
 export default function DepuracionTrabajadores({ currentUser, esAdmin = false, onVolver, onLogout }) {
+  // (2026-12-15) Abrir (reabrir) trabajadores aprobados: administrador o quien tenga el interruptor «depuracionReabrir» (Usuarios → Accesos especiales).
+  const puedeReabrir = !!esAdmin || !!(currentUser && currentUser.depuracionReabrir);
   const { lista: personasRaw, error: errP } = useColeccion(COL);
   const { lista: trabajadores } = useColeccion("nomina_trabajadores");
   const { lista: soportes } = useColeccion(COL_SOPORTES);
@@ -1224,7 +1289,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
               </div>
             </div>
             {sel ? (
-              <Detalle d={dSel} miembros={esGrupoSel ? miembrosSel : null} sugerencias={sugerenciasSel} atlasPorId={atlasPorId} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} esAdmin={esAdmin} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} onAgrupar={agruparFn} onDescartarSugerencia={descartarSugerenciaFn} onDesagrupar={desagruparFn} />
+              <Detalle d={dSel} miembros={esGrupoSel ? miembrosSel : null} sugerencias={sugerenciasSel} atlasPorId={atlasPorId} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} puedeReabrir={puedeReabrir} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} onAgrupar={agruparFn} onDescartarSugerencia={descartarSugerenciaFn} onDesagrupar={desagruparFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}
