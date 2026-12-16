@@ -12265,9 +12265,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     }), { dias: 0, pagoDias: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, descuentoCobros: 0, descuentoDeducciones: 0, neto: 0 });
     // «Por días» ya no descuenta seguros; la columna solo sale si alguna liquidación ya guardada la trae.
     const conSeg = t.descuentoDeducciones > 0;
-    const encabezado = ["Nombre", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", ...(conSeg ? ["Descuento seguros"] : []), "Neto a pagar"];
-    const filasHoja = filas.map((f) => [f.trabajador.nombre, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, ...(conSeg ? [f.calculo.descuentoDeducciones] : []), f.calculo.netoAPagar]);
-    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, ...(conSeg ? [t.descuentoDeducciones] : []), t.neto]]);
+    const encabezado = ["Nombre", "Sueldo", "Subsidio transporte", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", ...(conSeg ? ["Descuento seguros"] : []), "Neto a pagar"];
+    const filasHoja = filas.map((f) => [f.trabajador.nombre, Number(f.trabajador.sueldo) || 0, Number(f.trabajador.auxilioTransporte) || 0, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, ...(conSeg ? [f.calculo.descuentoDeducciones] : []), f.calculo.netoAPagar]);
+    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, ...(conSeg ? [t.descuentoDeducciones] : []), t.neto]]);
   }
 
   return (
@@ -12437,6 +12437,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
                   {f.calculo.agregadaManual && <span style={{ display: "block", fontSize: 11, color: C.slate, fontWeight: 400 }}>{f.calculo.tipoNominaFicha || f.trabajador.tipoNomina || "sin tipo"} · {estadoDeTrabajador(f.trabajador)}</span>}
                 </span>
               ) },
+              { key: "sueldoFicha", label: "Sueldo", align: "right", render: (f) => (Number(f.trabajador.sueldo) > 0 ? fmtMoney(f.trabajador.sueldo) : <span style={{ color: C.slate }}>—</span>) },
+              { key: "auxilioFicha", label: "Subsidio transporte", align: "right", render: (f) => (Number(f.trabajador.auxilioTransporte) > 0 ? fmtMoney(f.trabajador.auxilioTransporte) : <span style={{ color: C.slate }}>—</span>) },
               { key: "valorDia", label: "Valor día", align: "right", render: (f) => (
                 bloqueada ? (f.calculo.sinValorDia ? <span style={{ color: C.red, fontWeight: 700 }}>Sin valor</span> : fmtMoney(f.calculo.valorDia)) : (
                   <input type="number" min="0" step="1" value={f.calculo.valorDia || ""} placeholder="Valor día" aria-label={`Valor del día de ${f.trabajador.nombre}`} onChange={(e) => cambiarValorDia(f.trabajador.id, e.target.value)} style={{ width: 96, padding: "4px 6px", textAlign: "right", border: `1.5px solid ${f.calculo.sinValorDia ? C.red : C.border}`, background: f.calculo.sinValorDia ? C.redBg : C.white, borderRadius: 6, fontSize: 13, fontFamily: "inherit" }} />
