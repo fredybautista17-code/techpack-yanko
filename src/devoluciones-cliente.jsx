@@ -59,6 +59,11 @@ const limpio = (o) => JSON.parse(JSON.stringify(o));
 const nowISO = () => new Date().toISOString();
 // (2026-12-16, a pedido de Fredy) Número del traslado a la bodega de segundas: lo escribe Anny / Bodega a mano (opcional; un aviso muestra las segundas que no lo tienen).
 const trasladoDeDev = (d) => String(d?.trasladoSegundas?.numero || "").trim();
+// (2026-12-16, a pedido de Fredy) Faltantes: unidades que la cliente declaró y no llegaron (o se quitaron al editar). Cada una queda con su estado, quién y cuándo.
+const MOTIVOS_FALTANTE = { no_llego: "No llegaron (faltante)", otra_devolucion: "Van en otra devolución", segundas: "Están en bodega de segundas", error: "Error de digitación" };
+const ESTADOS_FALTANTE = { por_resolver: ["Por resolver", "coral"], registrada: ["Va en otra devolución", "denim"], llego_despues: ["Llegó después", "jade"], cerrada: ["Cerrada / perdida", "slate"] };
+const faltantesPend = (d) => (d?.faltantes || []).filter((f) => f.estado === "por_resolver");
+const undFaltantes = (arr) => (arr || []).reduce((n, f) => n + (Number(f.cantidad) || 0), 0);
 const armarTraslado = (numero, usuario) => (String(numero || "").trim() ? { numero: String(numero).trim(), por: usuario || "", fecha: new Date().toISOString() } : null);
 const fmtFecha = (iso) => {
   if (!iso) return "—";
@@ -148,6 +153,7 @@ function EstadoPill({ T, d, cliente }) {
     <span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
       <Pill T={T} bg={e.bg} fg={e.fg}>{ico ? `${ico} ` : ""}{e.txt}</Pill>
       {d.registroManual && <Pill T={T} bg={T.denimBg} fg={T.denim}>Registro manual</Pill>}
+      {!cliente && faltantesPend(d).length > 0 && <Pill T={T} bg={T.coralBg} fg={T.coral}>{undFaltantes(faltantesPend(d))} und. faltante{undFaltantes(faltantesPend(d)) === 1 ? "" : "s"}</Pill>}
       {!cliente && d.estado === "segundas" && (trasladoDeDev(d) ? <Pill T={T} bg={T.canvas} fg={T.slate}>Traslado {trasladoDeDev(d)}</Pill> : <Pill T={T} bg={T.amberBg} fg={T.amber}>Sin n.º de traslado</Pill>)}
       {d.solicitaDespacho && !estaCerrada(d) && <Pill T={T} bg={T.violetBg} fg={T.violet}>{cliente ? "Despacho solicitado" : "Pide despacho"}</Pill>}
       {resultadoVisible && d.resultado === "diferencias" && <Pill T={T} bg={T.coralBg} fg={T.coral}>Con diferencias</Pill>}
@@ -418,6 +424,11 @@ function Detalle({ T, d, mostrarConteo }) {
           Despacho de nuevo solicitado{d.solicitaDespacho.por ? ` por ${d.solicitaDespacho.por}` : ""} el {fmtFecha(d.solicitaDespacho.fecha)}{d.solicitaDespacho.nota ? ` · ${d.solicitaDespacho.nota}` : ""}
         </div>
       ) : null}
+      {d.lineasIniciales && mostrarConteo ? (
+        <div style={{ fontSize: 12, color: T.slate, background: T.canvas, borderRadius: 8, padding: "8px 12px", marginTop: 10 }}>
+          📝 Lo que declaró la cliente al principio: {totalLineas(d.lineasIniciales)} und. ({(d.lineasIniciales || []).map((l) => `${l.color}${l.colorNombre ? ` ${l.colorNombre}` : ""}: ${Object.entries(l.cantidades || {}).map(([t, n]) => `${t} ${n}`).join(", ")}`).join(" · ")}). Después se editó a {d.total} und.
+        </div>
+      ) : null}
       {d.division ? (
         <div style={{ fontSize: 12, color: "#B5446E", background: "#FBE8EF", borderRadius: 8, padding: "8px 12px", marginTop: 10, fontWeight: 600 }}>
           ✂️ Se dividió: de {d.division.totalOriginal || (d.division.segundasUnidades + d.division.despachoUnidades)} und., {d.division.segundasUnidades} no se reenvía{d.division.segundasUnidades === 1 ? "" : "n"} (revisión terminada){mostrarConteo && d.division.devolucionSegundas?.numero ? ` y quedó en bodega de segundas como ${d.division.devolucionSegundas.numero}${d.division.trasladoSegundas ? ` (traslado N.º ${d.division.trasladoSegundas})` : ""}` : ""}; {d.division.despachoUnidades} va{d.division.despachoUnidades === 1 ? "" : "n"} a nuevo despacho (sigue con este número).
@@ -567,6 +578,10 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
   const [notaDesp, setNotaDesp] = useState(d.solicitaDespacho?.nota || "");
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
+  const [panelQuitadas, setPanelQuitadas] = useState(false); // (2026-12-16) «¿qué pasó con las unidades que quitas?»
+  const [queHizo, setQueHizo] = useState({}); // «color|talla» -> no_llego | otra_devolucion | segundas | error
+  const [notaQuitadas, setNotaQuitadas] = useState({});
+  const [avisoOk, setAvisoOk] = useState(false); // ya vio el aviso de «bajar unidades» y siguió
   const [avisoQuitar, setAvisoQuitar] = useState(false); // (2026-12-16) aviso al bajar unidades de una devolución ya contada
   useEffect(() => {
     let vivo = true;
@@ -583,6 +598,15 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
   const usado = useMemo(() => yaDevueltoDelLote(lista, d.lote, d.id), [lista, d.lote, d.id]);
   const tallas = tallasDeLineas(d.lineas, [...(d.tallas || []), ...(info?.tallas || [])]);
   const total = Object.values(cant).reduce((a, v) => a + (Number(v) || 0), 0);
+  // Unidades que se quitan respecto de lo que estaba declarado (por color y talla): cada una debe quedar explicada.
+  const quitadas = (() => {
+    const orig = valoresDeLineas(d.lineas);
+    const nombres = Object.fromEntries((d.lineas || []).map((l) => [l.color, l.colorNombre || ""]));
+    return Object.keys(orig).map((k) => ({ k, antes: Number(orig[k]) || 0, ahora: Number(cant[k]) || 0 })).filter((x) => x.ahora < x.antes).map((x) => {
+      const [color, talla] = x.k.split("|");
+      return { ...x, color, talla, colorNombre: nombres[color] || "", cantidad: x.antes - x.ahora };
+    });
+  })();
   function cambiar(k, v, cap) {
     let n = v === "" ? "" : entero(v);
     if (n !== "" && cap && n > cap) n = cap;
@@ -593,7 +617,17 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (!(total > 0)) { setError("Escribe al menos una unidad."); return; }
     // (2026-12-16, a pedido de Fredy) Si ya la contó Calidad y se bajan unidades, esas unidades se pierden de la devolución (caso lote 7260: de 404 a 6
     // se borraron las 404 que sí se despachaban). Antes de guardar se avisa que para separarlas se usa «Dividir».
-    if (forzar !== true && !esCliente && d.conteo?.length && total < (Number(d.total) || 0)) { setAvisoQuitar(true); return; }
+    if (forzar === true && !avisoOk) setAvisoOk(true);
+    if (forzar !== true && !avisoOk && !esCliente && d.conteo?.length && total < (Number(d.total) || 0)) { setAvisoQuitar(true); return; }
+    if (!esCliente && quitadas.length) {
+      const sinElegir = quitadas.some((x) => !queHizo[x.k]);
+      const conSegundas = quitadas.some((x) => queHizo[x.k] === "segundas");
+      const sinNota = quitadas.some((x) => queHizo[x.k] === "otra_devolucion" && !String(notaQuitadas[x.k] || "").trim());
+      if (!panelQuitadas) { setPanelQuitadas(true); return; }
+      if (sinElegir) { setError("Elige qué pasó con cada unidad que quitas."); return; }
+      if (conSegundas) { setError("Las unidades que van a bodega de segundas se separan con «Dividir» (pide el N.º del traslado). Cierra esta ventana y úsalo."); return; }
+      if (sinNota) { setError("Escribe en la nota a cuál devolución van las unidades."); return; }
+    }
     if (esCliente && !docValido(docOrig)) { setError(`Escribe el ${etiquetaDocOriginal(origenActual).toLowerCase()} con el que te despachamos este lote.`); return; }
     const pasadas = info ? casillasPasadas(colores, tallas, cant, usado, infantil, valoresDeLineas(d.lineas)) : [];
     if (pasadas.length) { setError(`Hay cantidades por encima de lo que queda por devolver (tope menos lo ya reportado en otras devoluciones del lote): ${pasadas.join(", ")}.`); return; }
@@ -607,6 +641,7 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (guia.trim() !== (d.guia || "")) cambios.push(`guía: ${guia.trim() || "—"}`);
     if (transp !== (d.transportadora || "")) cambios.push(`transportadora: ${transp || "—"}`);
     // Si estaba «Reportada» y ahora tiene guía de salida, pasa sola a «En camino».
+    if (!esCliente && quitadas.length) cambios.push(`quitó ${quitadas.map((x) => `${x.color}${x.colorNombre ? ` ${x.colorNombre}` : ""} ${x.talla} ×${x.cantidad} (${MOTIVOS_FALTANTE[queHizo[x.k]] || "—"}${notaQuitadas[x.k] ? `: ${String(notaQuitadas[x.k]).trim()}` : ""})`).join(", ")}`);
     const pasaEnCamino = d.estado === "reportada" && !!guia.trim() && !String(d.guia || "").trim();
     if (pasaEnCamino) cambios.push("pasa a En camino");
     if (obs.trim() !== (d.observaciones || "")) cambios.push("nota");
@@ -615,6 +650,16 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (pide !== !!d.solicitaDespacho) cambios.push(pide ? "pide el despacho de nuevo" : "quitó la solicitud de despacho");
     else if (pide && notaDesp.trim() !== (d.solicitaDespacho?.nota || "")) cambios.push("nota del despacho");
     const extra = { lineas, tallas, total: totalLineas(lineas), motivo, guia: guia.trim(), transportadora: transp, observaciones: obs.trim(), documentoOriginal: docOrig.trim(), tallasInfantil: infantil, editadoPor: usuario, editadoEn: nowISO() };
+    if (!esCliente && quitadas.length) {
+      const ahoraF = nowISO();
+      const nuevosF = quitadas.filter((x) => ["no_llego", "otra_devolucion"].includes(queHizo[x.k])).map((x, i) => ({
+        id: `f${Date.now().toString(36)}${i}`, color: x.color, colorNombre: x.colorNombre, talla: x.talla, cantidad: x.cantidad,
+        motivo: queHizo[x.k], estado: queHizo[x.k] === "no_llego" ? "por_resolver" : "registrada", nota: String(notaQuitadas[x.k] || "").trim(),
+        origen: "editar", por: usuario || "", fecha: ahoraF,
+      }));
+      if (nuevosF.length) extra.faltantes = [...(d.faltantes || []), ...nuevosF];
+      if (!d.lineasIniciales) extra.lineasIniciales = d.lineas || [];
+    }
     if (pide) extra.solicitaDespacho = { nota: notaDesp.trim(), por: d.solicitaDespacho?.por || usuario, fecha: d.solicitaDespacho?.fecha || nowISO() };
     else if (d.solicitaDespacho) extra.solicitaDespacho = null;
     // Origen en Busint (factura / traslado externo): el personal lo puede corregir; si no, queda el que detectó Busint.
@@ -694,8 +739,34 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
           </div>
         )}
         {d.conteo?.length ? <div style={{ fontSize: 12, color: T.amber, marginBottom: 10 }}>Esta devolución ya fue contada por Calidad: al guardar, las diferencias se recalculan contra lo nuevo declarado.</div> : null}
+        {panelQuitadas && !esCliente && quitadas.length > 0 && (
+          <div style={{ border: `2px solid ${T.amber}`, background: T.amberBg, borderRadius: 12, padding: "12px 14px", marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: T.ink, marginBottom: 4 }}>¿Qué pasó con las {undFaltantes(quitadas)} unidad{undFaltantes(quitadas) === 1 ? "" : "es"} que quitas?</div>
+            <div style={{ fontSize: 12, color: T.slate, marginBottom: 8 }}>Elige una opción por cada color y talla. Así no se pierde el rastro de dónde quedaron.</div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={{ textAlign: "left", fontSize: 11, color: T.slate, padding: "4px 6px" }}>Unidad quitada</th><th style={{ textAlign: "left", fontSize: 11, color: T.slate, padding: "4px 6px" }}>¿Qué pasó?</th><th style={{ textAlign: "left", fontSize: 11, color: T.slate, padding: "4px 6px" }}>Nota</th></tr></thead>
+                <tbody>
+                  {quitadas.map((x) => (
+                    <tr key={x.k}>
+                      <td style={{ padding: "4px 6px", fontSize: 13, whiteSpace: "nowrap" }}>{x.color}{x.colorNombre ? ` · ${x.colorNombre}` : ""} · {etiquetaTalla(x.talla, infantil)} · <b>{x.cantidad} und.</b></td>
+                      <td style={{ padding: "4px 6px" }}>
+                        <select value={queHizo[x.k] || ""} onChange={(e) => setQueHizo((c) => ({ ...c, [x.k]: e.target.value }))} aria-label={`Qué pasó con ${x.color} ${x.talla}`} style={{ ...campo(T), minWidth: 200 }}>
+                          <option value="">Elige…</option>
+                          {Object.entries(MOTIVOS_FALTANTE).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+                        </select>
+                      </td>
+                      <td style={{ padding: "4px 6px" }}><input value={notaQuitadas[x.k] || ""} onChange={(e) => setNotaQuitadas((c) => ({ ...c, [x.k]: e.target.value }))} placeholder={queHizo[x.k] === "otra_devolucion" ? "¿A cuál devolución? (obligatorio)" : "Nota (opcional)"} style={{ ...campo(T), width: "100%", minWidth: 160 }} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ fontSize: 11.5, color: T.slate, marginTop: 6 }}>«Están en bodega de segundas»: se separan con «Dividir» o «Registrar la otra parte» para anotar el N.º del traslado. «No llegaron» queda en la lista de Faltantes por resolver.</div>
+          </div>
+        )}
         {error && <div style={{ background: T.coralBg, color: T.coral, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 10 }}>{error}</div>}
-        {avisoQuitar && (
+        {avisoQuitar && !avisoOk && (
           <div style={{ background: T.amberBg, color: T.ink, border: `1.5px solid ${T.amber}`, borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 10 }}>
             <div style={{ fontWeight: 800, color: T.amber, marginBottom: 4 }}>⚠ Vas a bajar esta devolución de {d.total} a {total} unidades</div>
             <div style={{ lineHeight: 1.45 }}>Las {(Number(d.total) || 0) - total} unidades que quitas <b>se pierden de esta devolución</b>. Si van a otro destino (por ejemplo unas a bodega de segundas y el resto a despacho), no las borres: cierra esta ventana y usa <b>«✂️ Dividir»</b> en la devolución (sale en Revisada, En facturación y Lista para despachar). Si ya está cerrada, usa <b>«➕ Registrar la otra parte»</b>.</div>
@@ -1674,6 +1745,119 @@ function DividirDevolucion({ db, T, d, usuario, ocupado = false, onTrabajando, o
     </div>
   );
 }
+// (2026-12-16, a pedido de Fredy) Faltantes de una devolución: lo que la cliente declaró y no llegó (o se quitó al editar). Se ven con su estado, quién y cuándo;
+// se pueden marcar «llegó después» o «cerrada / perdida», y se pueden registrar a mano (sin cambiar el total ni el estado de la devolución).
+function FaltantesDev({ db, T, d, usuario }) {
+  const [abierto, setAbierto] = useState(false);
+  const [vals, setVals] = useState({});
+  const [motivo, setMotivo] = useState("no_llego");
+  const [nota, setNota] = useState("");
+  const [error, setError] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const lista = d.faltantes || [];
+  const baseLineas = (() => {
+    const porColor = new Map();
+    [...(d.lineasIniciales || []), ...(d.lineas || []), ...(d.conteo || [])].forEach((l) => {
+      const act = porColor.get(l.color) || { color: l.color, colorNombre: l.colorNombre || "", cantidades: {} };
+      Object.entries(l.cantidades || {}).forEach(([t, n]) => { act.cantidades[t] = Math.max(Number(act.cantidades[t]) || 0, Number(n) || 0); });
+      porColor.set(l.color, act);
+    });
+    return [...porColor.values()];
+  })();
+  const colores = coloresDeLineas(baseLineas);
+  const tallas = tallasDeLineas(baseLineas, d.tallas);
+  const unidades = Object.values(vals).reduce((a, v) => a + (Number(v) || 0), 0);
+  async function escribir(nuevaLista, notaHist) {
+    const ahora = nowISO();
+    await updateDoc(doc(db, COL, d.id), limpio({ faltantes: nuevaLista, historial: [...(d.historial || []), { estado: d.estado, fecha: ahora, usuario: usuario || "", nota: notaHist }], actualizadoEn: ahora }));
+  }
+  async function resolver(f, estado) {
+    setOcupado(true); setError("");
+    try {
+      const ahora = nowISO();
+      const nueva = lista.map((x) => (x.id === f.id ? { ...x, estado, resuelto: { por: usuario || "", fecha: ahora } } : x));
+      await escribir(nueva, `Faltante ${f.color} ${f.talla} ×${f.cantidad}: ${ESTADOS_FALTANTE[estado][0].toLowerCase()}`);
+    } catch (e) { setError(e?.message || "No se pudo guardar."); }
+    finally { setOcupado(false); }
+  }
+  async function registrar() {
+    setError("");
+    if (unidades < 1) { setError("Escribe cuántas unidades por color y talla."); return; }
+    if (motivo === "otra_devolucion" && !nota.trim()) { setError("Escribe a cuál devolución van."); return; }
+    setOcupado(true);
+    try {
+      const ahora = nowISO();
+      const nombres = Object.fromEntries(baseLineas.map((l) => [l.color, l.colorNombre || ""]));
+      const nuevos = Object.entries(vals).filter(([, n]) => Number(n) > 0).map(([k, n], i) => {
+        const [color, talla] = k.split("|");
+        return { id: `f${Date.now().toString(36)}${i}`, color, colorNombre: nombres[color] || "", talla, cantidad: Number(n), motivo, estado: motivo === "no_llego" ? "por_resolver" : "registrada", nota: nota.trim(), origen: "manual", por: usuario || "", fecha: ahora };
+      });
+      await escribir([...lista, ...nuevos], `Se registraron a mano ${unidades} und. faltantes (${MOTIVOS_FALTANTE[motivo].toLowerCase()})${nota.trim() ? ` — ${nota.trim()}` : ""}`);
+      setAbierto(false); setVals({}); setNota("");
+    } catch (e) { setError(e?.message || "No se pudieron registrar los faltantes."); }
+    finally { setOcupado(false); }
+  }
+  const color = (k) => (k === "coral" ? [T.coralBg, T.coral] : k === "jade" ? [T.jadeBg, T.jade] : k === "denim" ? [T.denimBg, T.denim] : [T.canvas, T.slate]);
+  return (
+    <div style={{ marginTop: 12, borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, marginBottom: 6 }}>FALTANTES DE ESTA DEVOLUCIÓN</div>
+      {lista.length > 0 && (
+        <div style={{ overflowX: "auto", marginBottom: 8 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>{["Color · talla", "Cant.", "Estado", "Quién y cuándo", ""].map((h) => <th key={h} style={{ textAlign: "left", fontSize: 11, color: T.slate, padding: "4px 6px", borderBottom: `1px solid ${T.border}` }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {lista.map((f) => {
+                const [txt, k] = ESTADOS_FALTANTE[f.estado] || [f.estado, "slate"];
+                const [bg, fg] = color(k);
+                return (
+                  <tr key={f.id}>
+                    <td style={{ padding: "5px 6px", fontSize: 13 }}>{f.color}{f.colorNombre ? ` · ${f.colorNombre}` : ""} · {etiquetaTalla(f.talla, esInfantilDev(d))}</td>
+                    <td style={{ padding: "5px 6px", fontSize: 13, fontWeight: 700 }}>{f.cantidad}</td>
+                    <td style={{ padding: "5px 6px" }}><Pill T={T} bg={bg} fg={fg}>{txt}</Pill></td>
+                    <td style={{ padding: "5px 6px", fontSize: 12, color: T.slate }}>{f.por || "—"} · {fmtFecha(f.fecha)}{f.nota ? ` · ${f.nota}` : ""}{f.resuelto ? ` · ${f.resuelto.por}, ${fmtFecha(f.resuelto.fecha)}` : ""}</td>
+                    <td style={{ padding: "5px 6px", whiteSpace: "nowrap" }}>
+                      {f.estado === "por_resolver" && (
+                        <>
+                          <button disabled={ocupado} onClick={() => resolver(f, "llego_despues")} style={{ ...btn(T), padding: "4px 10px", fontSize: 12 }}>Llegó después</button>{" "}
+                          <button disabled={ocupado} onClick={() => resolver(f, "cerrada")} style={{ ...btn(T), padding: "4px 10px", fontSize: 12 }}>Cerrar (perdida)</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!lista.length && !abierto && <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 6 }}>No hay faltantes registrados en esta devolución.</div>}
+      {error && !abierto && <div style={{ fontSize: 12.5, color: T.coral, marginBottom: 6 }}>{error}</div>}
+      {!abierto ? (
+        <button disabled={ocupado} onClick={() => { setAbierto(true); setError(""); }} style={btn(T)}>＋ Registrar faltantes</button>
+      ) : (
+        <div style={{ border: `1px solid ${T.border}`, borderRadius: 12, padding: "12px 14px", background: T.canvas }}>
+          <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 8 }}>Anota las unidades que faltan por color y talla, sin cambiar el total ni el estado de la devolución.</div>
+          <GrillaColorTalla T={T} colores={colores} tallas={tallas} valores={vals} infantil={esInfantilDev(d)} onCambiar={(k, v) => setVals((c) => ({ ...c, [k]: v === "" ? "" : entero(v) }))} />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginTop: 10 }}>
+            <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>¿Qué pasó?</div>
+              <select value={motivo} onChange={(e) => setMotivo(e.target.value)} style={{ ...campo(T), minWidth: 200 }}>
+                <option value="no_llego">No llegaron (faltante)</option>
+                <option value="otra_devolucion">Van en otra devolución</option>
+              </select></div>
+            <div style={{ flex: 1, minWidth: 200 }}><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Nota{motivo === "otra_devolucion" ? " (¿a cuál devolución?)" : " (opcional)"}</div>
+              <input value={nota} onChange={(e) => setNota(e.target.value)} style={{ ...campo(T), width: "100%" }} /></div>
+          </div>
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>{unidades} und. faltantes</div>
+          {error && <div style={{ marginTop: 6, fontSize: 12.5, color: T.coral }}>{error}</div>}
+          <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
+            <button disabled={ocupado || unidades < 1} onClick={registrar} style={btn(T, "primario")}>{ocupado ? "Guardando…" : "Registrar faltantes"}</button>
+            <button onClick={() => { setAbierto(false); setVals({}); setError(""); }} style={btn(T)}>Cancelar</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
   const [abierto, setAbierto] = useState(false);
   const [vals, setVals] = useState({});
@@ -1981,6 +2165,7 @@ function FilaDevolucion({ T, d, modo, abierto, onAbrir, ocupado, puedeMarcar, ma
         <Pill bg={e.bg} fg={e.fg}>{ICONO_ESTADO[d.estado] ? `${ICONO_ESTADO[d.estado]} ` : ""}{e.txt}</Pill>
         {d.resultado === "diferencias" && <Pill bg={T.coralBg} fg={T.coral}>Con diferencias</Pill>}
         {d.resultado === "completa" && <Pill bg={T.jadeBg} fg={T.jade}>Completa</Pill>}
+        {faltantesPend(d).length > 0 && <Pill bg={T.coralBg} fg={T.coral}>{undFaltantes(faltantesPend(d))} und. faltante{undFaltantes(faltantesPend(d)) === 1 ? "" : "s"}</Pill>}
       </div>
       <div style={{ flex: "0 0 124px", fontSize: 12, fontWeight: 700, color: col }}>
         {textoTiempo(t)}
@@ -2023,8 +2208,10 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const atrasadas = base.filter((d) => !esHistorial(d) && tiempoDevolucion(d).atrasada).length;
   const cuantosPendientes = base.filter((d) => !esHistorial(d) && pendiente(d)).length;
   const cuantosHistorial = base.filter(esHistorial).length;
+  const conFaltantes = base.filter((d) => faltantesPend(d).length > 0);
+  const unidadesFaltantes = conFaltantes.reduce((n, d) => n + undFaltantes(faltantesPend(d)), 0);
   const visiblesBase = base.filter((d) => {
-    if (filtro === "historial" ? !esHistorial(d) : esHistorial(d)) return false;
+    if (filtro === "faltantes") { if (!faltantesPend(d).length) return false; } else if (filtro === "historial" ? !esHistorial(d) : esHistorial(d)) return false;
     if (filtro === "pendientes" && !pendiente(d)) return false;
     if (filtro === "atrasadas" && !tiempoDevolucion(d).atrasada) return false;
     if (filtro === "piden" && !pideDespacho(d)) return false;
@@ -2193,11 +2380,12 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           ["piden", "Piden despacho", cuantosPiden, T.violet, T.violetBg, "🚚", "el cliente lo solicitó"],
           ...(modo === "bodega" ? [["listas", "Listas para despachar", cuantasListas, T.jade, T.jadeBg, "📦", "con documento definido"]] : []),
           ["todas", "En proceso", base.filter((d) => !esHistorial(d)).length, T.ink, T.canvas, "⚙️", "todas las abiertas"],
+          ["faltantes", "Faltantes", conFaltantes.length, T.coral, T.coralBg, "🔎", `${unidadesFaltantes} und por resolver`],
           ["historial", "Historial", cuantosHistorial, T.slate, T.canvas, "🗂", "ya resueltas"],
         ].map(([k, t, n, fg, bg, ic, sub]) => (
           <button key={k} onClick={() => setFiltro(k)} style={{ textAlign: "left", fontFamily: "inherit", cursor: "pointer", background: T.white, border: `1.5px solid ${filtro === k ? T.ink : T.border}`, borderRadius: 14, padding: "10px 14px", color: T.ink }}>
             <span style={{ float: "right", width: 28, height: 28, borderRadius: 8, background: bg, display: "grid", placeItems: "center", fontSize: 14 }}>{ic}</span>
-            <span style={{ display: "block", fontSize: 26, fontWeight: 800, lineHeight: 1.1, color: n && (k === "atrasadas" || k === "piden" || k === "pendientes" || k === "listas") ? fg : T.ink }}>{n}</span>
+            <span style={{ display: "block", fontSize: 26, fontWeight: 800, lineHeight: 1.1, color: n && (k === "atrasadas" || k === "piden" || k === "pendientes" || k === "listas" || k === "faltantes") ? fg : T.ink }}>{n}</span>
             <span style={{ display: "block", fontSize: 12, fontWeight: 800, color: T.ink }}>{t}</span>
             <span style={{ display: "block", fontSize: 11, color: T.slate }}>{sub}</span>
           </button>
@@ -2259,7 +2447,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
         );
       })()}
       {lista === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div>
-        : !visibles.length ? <div style={{ ...tarjeta, fontSize: 13, color: T.slate }}>{filtro === "pendientes" ? "No hay devoluciones pendientes." : filtro === "piden" ? "Ningún cliente tiene un despacho de nuevo por atender." : filtro === "historial" ? "Todavía no hay devoluciones en el historial." : "No hay devoluciones en proceso."}</div>
+        : !visibles.length ? <div style={{ ...tarjeta, fontSize: 13, color: T.slate }}>{filtro === "pendientes" ? "No hay devoluciones pendientes." : filtro === "piden" ? "Ningún cliente tiene un despacho de nuevo por atender." : filtro === "faltantes" ? "No hay faltantes por resolver. ✅" : filtro === "historial" ? "Todavía no hay devoluciones en el historial." : "No hay devoluciones en proceso."}</div>
         : visiblesOrden.map((d, idx) => (
           <React.Fragment key={d.id}>
           {vista === "cli" && (idx === 0 || visiblesOrden[idx - 1].cliente !== d.cliente) && (() => {
@@ -2320,6 +2508,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
                 )}
                 <div style={{ marginTop: 12 }}>{botones(d)}</div>
                 {["facturacion", "lista"].includes(d.estado) && !d.redespacho && !d.facturacion?.grupoId && totalLineas(d.conteo) >= 2 && (modo === "calidad" || puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && bloqueDividir(d, trabajando === d.id)}
+                <FaltantesDev key={`fal-${d.id}-${(d.faltantes || []).map((f) => f.estado).join("")}`} db={db} T={T} d={d} usuario={usuario} />
                 {d.estado === "segundas" && (
                   <TrasladoSegundasDev key={`tr-${d.id}-${trasladoDeDev(d)}`} db={db} T={T} d={d} usuario={usuario} />
                 )}
