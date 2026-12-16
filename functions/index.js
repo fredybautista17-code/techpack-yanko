@@ -14463,15 +14463,30 @@ exports.getCuentasPorPagarTNS = onCallAuth(
     }
     const { fechaFinal, fechaInicial } = fechasCorteTNS(request);
     try {
-      const consultas = [];
-      sucursales.forEach((sucursal) =>
-        CUENTAS_CXP_TNS.forEach((cta) =>
-          consultas.push(
-            tercerosBalanceTNS({ empresa, sucursal, fechaInicial, fechaFinal, cuentaInicial: cta.ini, cuentaFinal: cta.fin }).then((terceros) => ({ clave: cta.clave, terceros }))
+      // (2026-12-16) Con «acumulado» (lo pide Cuentas por Pagar) el saldo se pide desde 5 años atrás: así incluye lo que ya se debía al empezar
+      // el año, que TNS no arrastra en el Balance cuando el rango empieza el 1 de enero (caso Arte Impreso Cúcuta). Si esa consulta falla se
+      // vuelve a la de siempre (desde el 1 de enero) y se avisa con acumulado:false.
+      const acumuladoPedido = request.data?.acumulado === true;
+      const pedirTodo = (fIni) => Promise.all(
+        sucursales.flatMap((sucursal) =>
+          CUENTAS_CXP_TNS.map((cta) =>
+            tercerosBalanceTNS({ empresa, sucursal, fechaInicial: fIni, fechaFinal, cuentaInicial: cta.ini, cuentaFinal: cta.fin }).then((terceros) => ({ clave: cta.clave, terceros }))
           )
         )
       );
-      const resultados = await Promise.all(consultas);
+      let resultados = null;
+      let acumulado = false;
+      let motivoAcumulado = "";
+      if (acumuladoPedido) {
+        try {
+          resultados = await pedirTodo(`${Number(fechaFinal.slice(0, 4)) - 5}-01-01`);
+          acumulado = true;
+        } catch (errAcum) {
+          motivoAcumulado = String(errAcum?.message || errAcum).slice(0, 200);
+          logger.warn("getCuentasPorPagarTNS: la consulta acumulada falló, se usa desde el 1 de enero", { mensaje: motivoAcumulado, empresa });
+        }
+      }
+      if (!resultados) resultados = await pedirTodo(fechaInicial);
       const porNit = new Map();
       resultados.forEach(({ clave, terceros }) => {
         terceros.forEach((t) => {
@@ -14497,7 +14512,7 @@ exports.getCuentasPorPagarTNS = onCallAuth(
       );
       Object.keys(totales).forEach((k) => (totales[k] = r2TNS(totales[k])));
       logger.info("getCuentasPorPagarTNS OK", { empresa, fechaFinal, sucursales, proveedores: proveedores.length, totales });
-      return { ok: true, empresa, corte: fechaFinal, sucursales, proveedores, totales };
+      return { ok: true, empresa, corte: fechaFinal, sucursales, proveedores, totales, acumuladoPedido, acumulado, motivoAcumulado };
     } catch (err) {
       logger.error("getCuentasPorPagarTNS falló", { mensaje: err?.message, stack: err?.stack, empresa });
       throw new HttpsError("internal", err?.message || "Error desconocido al traer las cuentas por pagar de TNS.");

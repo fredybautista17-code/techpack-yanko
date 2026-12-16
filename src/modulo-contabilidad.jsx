@@ -5647,7 +5647,7 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
     setError("");
     setMensaje("");
     try {
-      const resp = await httpsCallable(functionsClient, "getCuentasPorPagarTNS", { timeout: 300000 })({ empresa: emp });
+      const resp = await httpsCallable(functionsClient, "getCuentasPorPagarTNS", { timeout: 300000 })({ empresa: emp, acumulado: true });
       setDatos((d) => ({ ...d, [emp]: resp.data }));
       setEmpresa(emp);
     } catch (err) {
@@ -6222,6 +6222,12 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
       </div>
       {soloTns && verDiag && <DiagnosticoCuentasCxp empresa={empresa} onCerrar={() => setVerDiag(false)} />}
       {error && <div style={{ padding: "10px 14px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>⚠ {error}</div>}
+      {d && d.acumuladoPedido && !d.acumulado && (
+        <div style={{ padding: "8px 12px", background: C.amberBg, border: `1px solid ${C.amber}55`, color: C.ink, borderRadius: 8, fontSize: 12, marginBottom: 12 }}>
+          <b>Saldos solo de este año.</b> TNS no entregó el acumulado de años anteriores, así que estos saldos empiezan el 1 de enero y pueden no incluir lo que ya se debía al empezar el año.
+          {d.motivoAcumulado ? <span style={{ color: C.slate }}> Respuesta de TNS: {d.motivoAcumulado}</span> : null}
+        </div>
+      )}
       {mensaje && <div style={{ color: C.green, fontSize: 13, fontWeight: 600, marginBottom: 10 }}>✓ {mensaje}</div>}
       {!d ? (
         <div style={{ textAlign: "center", padding: 40, color: C.slate, fontSize: 14 }}>
