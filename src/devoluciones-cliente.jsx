@@ -426,7 +426,7 @@ function Detalle({ T, d, mostrarConteo }) {
       ) : null}
       {(d.partesManuales || []).length && mostrarConteo ? (
         <div style={{ fontSize: 12, color: T.slate, background: T.canvas, borderRadius: 8, padding: "8px 12px", marginTop: 10 }}>
-          ➕ Otra parte registrada a mano: {(d.partesManuales || []).map((x) => `${x.numero} (${x.unidades} und., ${x.estado === "segundas" ? "bodega de segundas" : "despachada de nuevo"})`).join(" · ")}.
+          ➕ Otra parte registrada a mano: {(d.partesManuales || []).map((x) => `${x.numero} (${x.unidades} und., ${x.estado === "segundas" ? "bodega de segundas" : x.estado === "lista" ? "lista para despachar" : "despachada de nuevo"})`).join(" · ")}.
         </div>
       ) : null}
       {mostrarConteo && d.estado === "segundas" ? (
@@ -516,14 +516,16 @@ async function dividirDevolucion(db, d, seg, usuario) {
   const numeroS = `${d.numero}-S`;
   const idS = `${d.id}_s`;
   const ahora = nowISO();
+  // Si ya estaba «Lista para despachar» sigue ahí (con su facturación); desde «Revisada» o «En facturación» queda «En facturación».
+  const estadoDespacho = d.estado === "lista" ? "lista" : "facturacion";
   const difs = recalcularDiferencias(r.declaradoDespacho, r.conteoDespacho);
-  const evP = { estado: "facturacion", fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${numeroS}) y ${nDes} und. a nuevo despacho` };
+  const evP = { estado: estadoDespacho, fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${numeroS}) y ${nDes} und. a nuevo despacho` };
   const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero}: ${nSeg} und. a bodega de segundas` };
   const hija = { ...d };
   ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto"].forEach((k) => { delete hija[k]; });
   const batch = writeBatch(db);
   batch.update(doc(db, COL, d.id), limpio({
-    estado: "facturacion", destino: "despacho",
+    estado: estadoDespacho, destino: "despacho",
     lineas: r.declaradoDespacho, total: totalLineas(r.declaradoDespacho),
     conteo: r.conteoDespacho, totalContado: nDes, diferencias: difs, resultado: difs.length ? "diferencias" : "completa",
     division: { segundasUnidades: nSeg, despachoUnidades: nDes, devolucionSegundas: { id: idS, numero: numeroS }, totalOriginal: d.total || 0, lineasOriginales: d.lineas || [], conteoOriginal: d.conteo || [], por: usuario || "", fecha: ahora },
@@ -556,6 +558,7 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
   const [notaDesp, setNotaDesp] = useState(d.solicitaDespacho?.nota || "");
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
+  const [avisoQuitar, setAvisoQuitar] = useState(false); // (2026-12-16) aviso al bajar unidades de una devolución ya contada
   useEffect(() => {
     let vivo = true;
     let fx = functionsClient;
@@ -576,9 +579,12 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (n !== "" && cap && n > cap) n = cap;
     setCant((c) => ({ ...c, [k]: n }));
   }
-  async function guardar() {
+  async function guardar(forzar = false) {
     setError("");
     if (!(total > 0)) { setError("Escribe al menos una unidad."); return; }
+    // (2026-12-16, a pedido de Fredy) Si ya la contó Calidad y se bajan unidades, esas unidades se pierden de la devolución (caso lote 7260: de 404 a 6
+    // se borraron las 404 que sí se despachaban). Antes de guardar se avisa que para separarlas se usa «Dividir».
+    if (forzar !== true && !esCliente && d.conteo?.length && total < (Number(d.total) || 0)) { setAvisoQuitar(true); return; }
     if (esCliente && !docValido(docOrig)) { setError(`Escribe el ${etiquetaDocOriginal(origenActual).toLowerCase()} con el que te despachamos este lote.`); return; }
     const pasadas = info ? casillasPasadas(colores, tallas, cant, usado, infantil, valoresDeLineas(d.lineas)) : [];
     if (pasadas.length) { setError(`Hay cantidades por encima de lo que queda por devolver (tope menos lo ya reportado en otras devoluciones del lote): ${pasadas.join(", ")}.`); return; }
@@ -680,11 +686,22 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
         )}
         {d.conteo?.length ? <div style={{ fontSize: 12, color: T.amber, marginBottom: 10 }}>Esta devolución ya fue contada por Calidad: al guardar, las diferencias se recalculan contra lo nuevo declarado.</div> : null}
         {error && <div style={{ background: T.coralBg, color: T.coral, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 10 }}>{error}</div>}
+        {avisoQuitar && (
+          <div style={{ background: T.amberBg, color: T.ink, border: `1.5px solid ${T.amber}`, borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, color: T.amber, marginBottom: 4 }}>⚠ Vas a bajar esta devolución de {d.total} a {total} unidades</div>
+            <div style={{ lineHeight: 1.45 }}>Las {(Number(d.total) || 0) - total} unidades que quitas <b>se pierden de esta devolución</b>. Si van a otro destino (por ejemplo unas a bodega de segundas y el resto a despacho), no las borres: cierra esta ventana y usa <b>«✂️ Dividir»</b> en la devolución (sale en Revisada, En facturación y Lista para despachar). Si ya está cerrada, usa <b>«➕ Registrar la otra parte»</b>.</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              <button onClick={onClose} disabled={guardando} style={btn(T, "primario")}>Cerrar y usar Dividir</button>
+              <button onClick={() => { setAvisoQuitar(false); guardar(true); }} disabled={guardando} style={btn(T)}>Guardar de todos modos</button>
+              <button onClick={() => setAvisoQuitar(false)} disabled={guardando} style={btn(T)}>Seguir editando</button>
+            </div>
+          </div>
+        )}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 13, color: T.slate }}>Total: <b style={{ color: T.ink }}>{total} unidades</b></span>
           <span style={{ display: "flex", gap: 8 }}>
             <button onClick={onClose} disabled={guardando} style={btn(T)}>Cancelar</button>
-            <button onClick={guardar} disabled={guardando} style={btn(T, "primario")}>{guardando ? "Guardando…" : "Guardar cambios"}</button>
+            <button onClick={() => guardar()} disabled={guardando} style={btn(T, "primario")}>{guardando ? "Guardando…" : "Guardar cambios"}</button>
           </span>
         </div>
       </div>
@@ -1574,8 +1591,29 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
   const [nota, setNota] = useState("");
   const [error, setError] = useState("");
   const [ocupado, setOcupado] = useState(false);
-  const colores = coloresDeLineas(d.lineas?.length ? d.lineas : d.conteo);
-  const tallas = tallasDeLineas(d.lineas?.length ? d.lineas : d.conteo, d.tallas);
+  // (2026-12-16, a pedido de Fredy) La cuadrícula sale con los colores y tallas de lo que Calidad contó MÁS lo que quedó declarado, no solo con lo que
+  // quedó (si se editó la devolución y se perdieron unidades, igual se ven todas las casillas).
+  const baseLineas = (() => {
+    const porColor = new Map();
+    [...(d.conteo || []), ...(d.lineas || [])].forEach((l) => {
+      const act = porColor.get(l.color) || { color: l.color, colorNombre: l.colorNombre || "", cantidades: {} };
+      Object.entries(l.cantidades || {}).forEach(([t, n]) => { act.cantidades[t] = Math.max(Number(act.cantidades[t]) || 0, Number(n) || 0); });
+      if (!act.colorNombre && l.colorNombre) act.colorNombre = l.colorNombre;
+      porColor.set(l.color, act);
+    });
+    return [...porColor.values()];
+  })();
+  const colores = coloresDeLineas(baseLineas);
+  const tallas = tallasDeLineas(baseLineas, d.tallas);
+  // «Lo que falta» = lo contado por Calidad menos lo que quedó en esta devolución (por color y talla).
+  const faltante = (() => {
+    const cont = valoresDeLineas(d.conteo);
+    const quedo = valoresDeLineas(d.lineas);
+    const r = {};
+    Object.keys(cont).forEach((k) => { const n = (Number(cont[k]) || 0) - (Number(quedo[k]) || 0); if (n > 0) r[k] = n; });
+    return r;
+  })();
+  const totalFaltante = Object.values(faltante).reduce((a, n) => a + n, 0);
   const lineasNuevas = colores.map((c) => ({ color: c.color, colorNombre: c.nombre || "", cantidades: Object.fromEntries(tallas.map((t) => [t, Number(vals[`${c.color}|${t}`]) || 0]).filter(([, n]) => n > 0)) })).filter((l) => Object.keys(l.cantidades).length);
   const unidades = totalLineas(lineasNuevas);
   async function guardar() {
@@ -1593,8 +1631,9 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
       const ahora = nowISO();
       const fechaEv = destino === "redespachada" ? `${fecha}T12:00:00.000Z` : ahora;
       const hermana = { ...d };
-      ["facturacion", "redespacho", "solicitaDespacho", "division", "partesManuales", "envioId", "envioJunto", "entrega"].forEach((k) => { delete hermana[k]; });
-      const nombreDestino = destino === "segundas" ? "bodega de segundas" : "despachada de nuevo";
+      // «Lista para despachar» conserva la facturación original (la misma remisión con la que sale); los demás destinos la quitan.
+      ["redespacho", "solicitaDespacho", "division", "partesManuales", "envioId", "envioJunto", "entrega", ...(destino === "lista" ? [] : ["facturacion"])].forEach((k) => { delete hermana[k]; });
+      const nombreDestino = destino === "segundas" ? "bodega de segundas" : destino === "lista" ? "lista para despachar" : "despachada de nuevo";
       const notaH = `Registrada a mano como otra parte de ${d.numero}: ${unidades} und. ${nombreDestino}${nota.trim() ? ` — ${nota.trim()}` : ""}`;
       const batch = writeBatch(db);
       batch.set(doc(db, COL, id), limpio({
@@ -1621,12 +1660,19 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
       ) : (
         <div style={{ border: `1.5px solid ${T.border}`, borderRadius: 12, padding: "12px 14px", background: T.white }}>
           <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 8 }}>Úsalo cuando una parte de esta devolución tuvo otro destino y no quedó registrada. No cambia esta devolución: crea una hermana con las unidades que escribas.</div>
+          {totalFaltante > 0 && (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8, fontSize: 12.5, color: T.slate }}>
+              <span>Calidad contó {totalLineas(d.conteo)} und. y aquí quedaron {totalLineas(d.lineas)}: faltan <b style={{ color: T.ink }}>{totalFaltante} und.</b></span>
+              <button onClick={() => setVals(faltante)} style={btn(T)}>Rellenar con lo que falta ({totalFaltante})</button>
+            </div>
+          )}
           <GrillaColorTalla T={T} colores={colores} tallas={tallas} valores={vals} infantil={esInfantilDev(d)} onCambiar={(k, v) => setVals((c) => ({ ...c, [k]: v === "" ? "" : entero(v) }))} />
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginTop: 10 }}>
             <div>
               <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>¿A dónde fueron?</div>
               <select value={destino} onChange={(e) => setDestino(e.target.value)} style={{ ...campo(T), minWidth: 200 }}>
                 <option value="redespachada">Despachada de nuevo</option>
+                <option value="lista">Lista para despachar (con la misma remisión)</option>
                 <option value="segundas">Bodega de segundas</option>
               </select>
             </div>
@@ -1642,7 +1688,7 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
               <input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej. se despachó antes de poder dividir" style={{ ...campo(T), width: "100%" }} />
             </div>
           </div>
-          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>{unidades} und. → {destino === "segundas" ? "bodega de segundas" : "despachada de nuevo"}</div>
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>{unidades} und. → {destino === "segundas" ? "bodega de segundas" : destino === "lista" ? "lista para despachar" : "despachada de nuevo"}</div>
           {error && <div style={{ marginTop: 6, fontSize: 12.5, color: T.coral }}>{error}</div>}
           <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
             <button disabled={ocupado || unidades < 1} onClick={guardar} style={btn(T, "primario")}>Registrar</button>
@@ -1962,6 +2008,41 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
       resultado === "completa" ? "Conteo completo" : "Conteo con diferencias");
   }
 
+  // (2026-12-16, a pedido de Fredy) «Dividir» (parte a bodega de segundas, el resto sigue su camino) ya no es solo del paso «Revisada»: también sale
+  // en «En facturación» y «Lista para despachar» (antes de despacharla), para no tener que «Editar» las unidades y perder las que sí se despachan.
+  const bloqueDividir = (d, ocupado) => (
+    <div style={{ marginTop: 12 }}>
+              {dividiendo !== d.id ? (
+                <button disabled={ocupado} onClick={() => { setConfirmaSegundas(""); setSegVals({}); setDividiendo(d.id); }} style={{ ...btn(T), fontWeight: 700 }}>✂️ Dividir: una parte a despacho y otra a segundas</button>
+              ) : (() => {
+                const cont = valoresDeLineas(d.conteo);
+                const tallasC = tallasDeLineas(d.conteo, []);
+                const coloresC = coloresDeLineas(d.conteo);
+                const nSeg = Object.keys(cont).reduce((n, k) => n + Math.min(Number(segVals[k]) || 0, Number(cont[k]) || 0), 0);
+                const nTot = totalLineas(d.conteo);
+                const valida = nSeg >= 1 && nSeg < nTot;
+                return (
+                  <div style={{ border: "2px solid #B5446E", background: "#FFF8FA", borderRadius: 14, padding: "14px 16px" }}>
+                    <div style={{ fontSize: 14, fontWeight: 800, color: T.ink }}>✂️ Dividir esta devolución</div>
+                    <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 10px" }}>Escribe cuántas unidades de cada color y talla van a <b style={{ color: "#B5446E" }}>bodega de segundas</b>. Lo que no marques sigue a <b style={{ color: "#1D8A8A" }}>nuevo despacho</b> ({d.estado === "lista" ? "sigue en Lista para despachar" : d.estado === "facturacion" ? "sigue En facturación" : "pasa a En facturación"}).</div>
+                    <GrillaColorTalla
+                      T={T} colores={coloresC} tallas={tallasC} valores={segVals} tope usado={{}} infantil={esInfantilDev(d)}
+                      onCambiar={(k, v, cap) => setSegVals((c) => ({ ...c, [k]: v === "" ? "" : Math.min(entero(v), cap ?? entero(v)) }))}
+                    />
+                    <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>
+                      <span style={{ color: "#B5446E" }}>{nSeg} und. a segundas</span> · <span style={{ color: "#1D8A8A" }}>{nTot - nSeg} und. a nuevo despacho</span>
+                    </div>
+                    {!valida && nSeg > 0 && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Deja al menos una unidad en cada destino. Si todas van al mismo lugar, no hace falta dividir.</div>}
+                    <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button disabled={ocupado || !valida} onClick={async () => { setTrabajando(d.id); setMsg(""); try { await dividirDevolucion(db, d, segVals, usuario); setDividiendo(""); setSegVals({}); } catch (e) { setMsg(e?.message || "No se pudo dividir la devolución."); } finally { setTrabajando(""); } }} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>Confirmar división</button>
+                      <button onClick={() => { setDividiendo(""); setSegVals({}); }} style={btn(T)}>Cancelar</button>
+                    </div>
+                  </div>
+                );
+              })()}
+    </div>
+  );
+
   const botones = (d) => {
     const ocupado = trabajando === d.id;
     if (modo === "bodega") {
@@ -2008,38 +2089,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
               <span style={{ fontSize: 12.5, lineHeight: 1.4, color: T.ink }}>No se reenvía a la cliente. Queda en <b>Bodega de segundas</b> y ahí termina.</span>
             </button>
           </div>
-          {totalLineas(d.conteo) >= 2 && (
-            <div style={{ marginTop: 12 }}>
-              {dividiendo !== d.id ? (
-                <button disabled={ocupado} onClick={() => { setConfirmaSegundas(""); setSegVals({}); setDividiendo(d.id); }} style={{ ...btn(T), fontWeight: 700 }}>✂️ Dividir: una parte a despacho y otra a segundas</button>
-              ) : (() => {
-                const cont = valoresDeLineas(d.conteo);
-                const tallasC = tallasDeLineas(d.conteo, []);
-                const coloresC = coloresDeLineas(d.conteo);
-                const nSeg = Object.keys(cont).reduce((n, k) => n + Math.min(Number(segVals[k]) || 0, Number(cont[k]) || 0), 0);
-                const nTot = totalLineas(d.conteo);
-                const valida = nSeg >= 1 && nSeg < nTot;
-                return (
-                  <div style={{ border: "2px solid #B5446E", background: "#FFF8FA", borderRadius: 14, padding: "14px 16px" }}>
-                    <div style={{ fontSize: 14, fontWeight: 800, color: T.ink }}>✂️ Dividir esta devolución</div>
-                    <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 10px" }}>Escribe cuántas unidades de cada color y talla van a <b style={{ color: "#B5446E" }}>bodega de segundas</b>. Lo que no marques sigue a <b style={{ color: "#1D8A8A" }}>nuevo despacho</b> (pasa a En facturación).</div>
-                    <GrillaColorTalla
-                      T={T} colores={coloresC} tallas={tallasC} valores={segVals} tope usado={{}} infantil={esInfantilDev(d)}
-                      onCambiar={(k, v, cap) => setSegVals((c) => ({ ...c, [k]: v === "" ? "" : Math.min(entero(v), cap ?? entero(v)) }))}
-                    />
-                    <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>
-                      <span style={{ color: "#B5446E" }}>{nSeg} und. a segundas</span> · <span style={{ color: "#1D8A8A" }}>{nTot - nSeg} und. a nuevo despacho</span>
-                    </div>
-                    {!valida && nSeg > 0 && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Deja al menos una unidad en cada destino. Si todas van al mismo lugar, usa uno de los dos botones de arriba.</div>}
-                    <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button disabled={ocupado || !valida} onClick={async () => { setTrabajando(d.id); setMsg(""); try { await dividirDevolucion(db, d, segVals, usuario); setDividiendo(""); setSegVals({}); } catch (e) { setMsg(e?.message || "No se pudo dividir la devolución."); } finally { setTrabajando(""); } }} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>Confirmar división</button>
-                      <button onClick={() => { setDividiendo(""); setSegVals({}); }} style={btn(T)}>Cancelar</button>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          )}
+          {totalLineas(d.conteo) >= 2 && bloqueDividir(d, ocupado)}
           {confirmaSegundas === d.id && (
             <div style={{ marginTop: 10, background: "#FBE8EF", color: "#7D2347", borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span>¿Seguro? Esta devolución ya no se reenviará a la cliente.</span>
@@ -2185,6 +2235,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
                   </div>
                 )}
                 <div style={{ marginTop: 12 }}>{botones(d)}</div>
+                {["facturacion", "lista"].includes(d.estado) && !d.redespacho && !d.facturacion?.grupoId && totalLineas(d.conteo) >= 2 && (modo === "calidad" || puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && bloqueDividir(d, trabajando === d.id)}
                 {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && (
                   <CambiarEstadoDev key={`${d.id}-${d.estado}`} T={T} d={d} ocupado={trabajando === d.id}
                     onCambiar={(estado, extra, nota) => accion(d, estado, estado === "redespachada" ? { redespacho: { ...extra.redespacho, por: usuario } } : extra, nota)} />
