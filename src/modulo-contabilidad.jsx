@@ -6152,7 +6152,15 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                     </div>
                   );
                 }
-                if (!hayBusint) return null;
+                // El saldo del año anterior no se pudo traer: se dice por qué (lo que respondió TNS) para no quedarse adivinando.
+                const motivos = (si && Array.isArray(si.motivos)) ? si.motivos : [];
+                const avisoMotivo = si ? (
+                  <div style={{ marginTop: 6, fontSize: 11, color: C.slate, lineHeight: 1.5 }}>
+                    <b>Por qué no se pudo:</b> {motivos.length ? "TNS no devolvió el saldo del año anterior." : "TNS no devolvió el saldo del año anterior (sin mensaje de error)."}
+                    {motivos.map((x, i) => <div key={i} style={{ fontFamily: "monospace", wordBreak: "break-word" }}>{x}</div>)}
+                  </div>
+                ) : null;
+                if (!hayBusint) return si ? <div style={{ marginTop: 10, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 12, color: C.ink }}><b>Sin el saldo al 1 de enero.</b> Los saldos de arriba empiezan en cero porque TNS no entregó lo que ya se debía al empezar el año.{avisoMotivo}</div> : null;
                 const debitoIgual = !cuadra ? filasRes.find((f) => !f.esSaldoInicial && f.debito > 0 && Math.abs(f.debito - Math.abs(dif)) <= 1) : null;
                 return (
                   <div style={{ marginTop: 10, background: cuadra ? C.greenBg : C.canvas, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 12, color: C.ink, lineHeight: 1.55 }}>
@@ -6163,6 +6171,7 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                         {debitoIgual
                           ? <>Es igual al débito del {debitoIgual.fecha}: es muy probable que ese pago haya cubierto facturas del año anterior que ya se debían al empezar el año. Para confirmarlo, revisa en Busint «Movimientos del proveedor» → Abonos.</>
                           : "No coincide con un solo débito: puede ser varios pagos o facturas que un sistema tiene y el otro no."}</>}
+                    {avisoMotivo}
                   </div>
                 );
               })()}

@@ -14944,11 +14944,23 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           const consultados = new Set();
           const tareasCierre = [];
           sucursales.forEach((sucursal) => [{ ini: "2205", fin: "233599" }, { ini: "1330", fin: "133099" }].forEach((rg) => tareasCierre.push({ sucursal, rg })));
-          const resCierre = await Promise.all(tareasCierre.map((t) =>
-            ingresosTnsCuentasBalance({ empresa, sucursal: t.sucursal, fechaInicial: cierreIni, fechaFinal: cierreFin, cuentaInicial: t.rg.ini, cuentaFinal: t.rg.fin })
-              .then((hojas) => ({ t, hojas }))
-              .catch((e) => { erroresResumen.push(`saldo al ${cierreFin} suc. ${t.sucursal}: ${String(e?.message || e).slice(0, 160)}`); return { t, hojas: null }; })
-          ));
+          // Si el rango largo falla (tiempo o rechazo de TNS) se repite solo con el año anterior: también trae el saldo con el que se empezó el año.
+          const cierreIniCorto = `${cierreFin.slice(0, 4)}-01-01`;
+          const erroresCierre = [];
+          const pedirCierre = (t, ini) => ingresosTnsCuentasBalance({ empresa, sucursal: t.sucursal, fechaInicial: ini, fechaFinal: cierreFin, cuentaInicial: t.rg.ini, cuentaFinal: t.rg.fin });
+          const resCierre = await Promise.all(tareasCierre.map(async (t) => {
+            try {
+              return { t, hojas: await pedirCierre(t, cierreIni) };
+            } catch (e1) {
+              erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIni} a ${cierreFin}: ${String(e1?.message || e1).slice(0, 160)}`);
+              try {
+                return { t, hojas: await pedirCierre(t, cierreIniCorto) };
+              } catch (e2) {
+                erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIniCorto} a ${cierreFin}: ${String(e2?.message || e2).slice(0, 160)}`);
+                return { t, hojas: null };
+              }
+            }
+          }));
           resCierre.forEach(({ t, hojas }) => {
             if (!hojas) return;
             consultados.add(`${t.sucursal}|${t.rg.ini}`);
@@ -14963,7 +14975,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           });
           const r = aplicarSaldoInicialResumenTNS({ filas, cierre, consultados, fechaInicial });
           r.nuevas.forEach((x) => filas.push(x));
-          saldoInicialInfo = r.info;
+          saldoInicialInfo = { ...r.info, motivos: r.info.disponible ? [] : erroresCierre.slice(0, 4) };
         }
       }
       filas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
