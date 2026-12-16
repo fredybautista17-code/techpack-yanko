@@ -16840,7 +16840,7 @@ ${paginaVacDesp}
   a.click();
   URL.revokeObjectURL(url);
 }
-function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas, isAdmin, areasNomina, puedeCerrarQuincena, cierres, onCerrar, onReabrir, lotesConCobros, ajustesDestajo, causacionManual, diasTrabajados, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones }) {
+function ResumenSemanalView({ sinCorreo = false, liquidacionesPD, trabajadores, produccion, horas, isAdmin, areasNomina, puedeCerrarQuincena, cierres, onCerrar, onReabrir, lotesConCobros, ajustesDestajo, causacionManual, diasTrabajados, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones }) {
   const [qOffset, setQOffset] = useState(0);
   const [trabajadorAbierto, setTrabajadorAbierto] = useState(null);
   const [correoAbierto, setCorreoAbierto] = useState(false);
@@ -16863,6 +16863,8 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
   // independientes: valor fijo por quincena (ver
   // calcularLiquidacionPrestacionServicio), sin producción/horas/faltas.
   const esPrestacionTipo = tipoSel === "Prestación de Servicios";
+  // (2026-12-16, a pedido de Fredy) «Por días»: personas esporádicas, sin carga prestacional (ver nomina-por-dias.js y NominaPorDiasView).
+  const esPorDiasTipo = tipoSel === TIPO_POR_DIAS;
   // (2026-09-21, a pedido de Fredy) "Por Área" -- en vez de elegir un Tipo
   // de Nómina, se elige un Área y se ven TODOS sus trabajadores sin
   // importar de qué tipo de nómina sean (cada uno con la fórmula de SU
@@ -16891,6 +16893,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
   function calcularPorTipo(tipo) {
     const tipoEsFiscal = tipo === "Fiscal" || tipo === "Fiscal Destajo";
     const tipoEsPrestacion = tipo === "Prestación de Servicios";
+    const tipoEsPorDias = tipo === TIPO_POR_DIAS;
     // (2026-10-02, a pedido de Fredy) Esta pantalla nunca filtraba por
     // activo/inactivo -- un trabajador ya retirado, sin ninguna ausencia
     // registrada hacia adelante, podia seguir saliendo con sueldo/pago
@@ -16950,12 +16953,13 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
         // a Fiscal / Fiscal Destajo y a Prestación de Servicios, nunca a
         // Destajo (igual que en Nómina Fiscal / Fiscal Destajo).
         const soloPagosPendientes = tipoEsFiscal && esRetiradoAntesDe(g.trabajador, desde);
-        const deduccionesDetalle = (!soloPagosPendientes && (tipoEsFiscal || tipoEsPrestacion)) ? deduccionesActivasDeTrabajador(deduccionesTrabajador, g.trabajadorId) : [];
+        const deduccionesDetalle = (!soloPagosPendientes && (tipoEsFiscal || tipoEsPrestacion || tipoEsPorDias)) ? deduccionesActivasDeTrabajador(deduccionesTrabajador, g.trabajadorId) : [];
         const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
         let ajusteValor = 0, ajusteObservacion = "", ayudaSalarioMinimo = 0, excedenteSobreMinimo = 0;
         let sueldoFijoQuincena = 0, auxilioFijoQuincena = 0, pagoDiasQuincena = 0;
         let sueldoQuincena = 0, auxilioQuincena = 0;
         let incapInfo = null; // (2026-10-30) Incapacidad de la quincena
+        let infoPD = null; // «Por días»
         let netoAntesDeAjuste = totalBruto - descuentoCobros;
         const salarioMinimoGarantizado = tipo === "Destajo" && !!g.salarioMinimoGarantizado;
         // (2026-09-18, a pedido de Fredy) "Pagar por día" -- mismo modelo
@@ -16999,6 +17003,16 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
           sueldoQuincena = base.sueldoQuincena;
           auxilioQuincena = base.auxilioQuincena;
           netoAntesDeAjuste = base.netoAPagar + g.totalHoras - descuentoCobros - descuentoDeducciones;
+        } else if (tipoEsPorDias) {
+          // (2026-12-16, a pedido de Fredy) «Por días»: días × valor del día + horas sueltas − cobros − seguros (horas extra y bonificación se suman abajo, como en los demás tipos).
+          // Si la quincena ya está confirmada en Nómina Por Días se usan SUS días y su valor (aunque estén corregidos a mano) para que ambas pantallas den lo mismo;
+          // si no, los días del huellero y el valor del día de la ficha.
+          const liqConfirmada = (liquidacionesPD || []).find((l) => l.id === `${g.trabajadorId}__${periodoIdActual}`);
+          const diasPD = liqConfirmada ? Math.max(0, Number(liqConfirmada.diasPagados) || 0) : (g.diasTrabajadosCount || 0);
+          const valorDiaPD = liqConfirmada ? (Number(liqConfirmada.valorDia) || 0) : (Number(g.trabajador?.valorDia) || 0);
+          pagoDiasQuincena = Math.round(valorDiaPD * diasPD);
+          infoPD = { dias: diasPD, diasHuellero: g.diasTrabajadosCount || 0, valorDia: valorDiaPD, confirmada: !!liqConfirmada, sinValorDia: valorDiaPD <= 0 };
+          netoAntesDeAjuste = pagoDiasQuincena + g.totalHoras - descuentoCobros - descuentoDeducciones;
         } else if (tipoEsPrestacion) {
           // (2026-09-19, a pedido de Fredy) Valor fijo por quincena, sin
           // descuento por inasistencia ni horas sueltas -- solo se le
@@ -17042,9 +17056,9 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
           if (incapInfo.dias > 0) netoAntesDeAjuste += incapInfo.devengado - (salarioMinimoGarantizado ? (SMMLV_2026 / 30) * incapInfo.dias : 0);
         }
         const totalGeneral = netoAntesDeAjuste + ajusteValor + totalHorasExtra + bonificacionPuntual;
-        return { ...g, permisoHoras: tipo === "Destajo" ? horasPermisoEnPeriodo(ausencias, g.trabajador, desde, hasta) : 0, incapInfo, tipoNomina: tipo, totalBruto, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, salarioMinimoGarantizado, pagoPorDia, pagoDiasQuincena, ayudaSalarioMinimo, excedenteSobreMinimo, sueldoFijoQuincena, auxilioFijoQuincena, sueldoQuincena, auxilioQuincena, ajusteValor, ajusteObservacion, totalHorasExtra, bonificacionPuntual, totalGeneral };
+        return { ...g, permisoHoras: tipo === "Destajo" ? horasPermisoEnPeriodo(ausencias, g.trabajador, desde, hasta) : 0, incapInfo, tipoNomina: tipo, infoPD, totalBruto, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, salarioMinimoGarantizado, pagoPorDia, pagoDiasQuincena, ayudaSalarioMinimo, excedenteSobreMinimo, sueldoFijoQuincena, auxilioFijoQuincena, sueldoQuincena, auxilioQuincena, ajusteValor, ajusteObservacion, totalHorasExtra, bonificacionPuntual, totalGeneral };
       })
-      .filter((g) => g.totalBruto > 0 || g.unidades > 0 || g.horasCant > 0 || g.salarioMinimoGarantizado || g.pagoPorDia || g.sueldoQuincena > 0 || g.auxilioQuincena > 0 || (g.incapInfo && g.incapInfo.dias > 0))
+      .filter((g) => g.totalBruto > 0 || g.unidades > 0 || g.horasCant > 0 || g.salarioMinimoGarantizado || g.pagoPorDia || (g.infoPD && g.infoPD.dias > 0) || g.sueldoQuincena > 0 || g.auxilioQuincena > 0 || (g.incapInfo && g.incapInfo.dias > 0))
       // (2026-09-21, corregido a pedido de Fredy) Este sort iba por
       // totalGeneral descendente y le ganaba al orden alfabetico que ya
       // se le habia puesto a trabajadoresTipo mas arriba -- por eso el
@@ -17052,7 +17066,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
       // reflejado en esta pantalla.
       .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   }
-  const porTrabajadorTipo = useMemo(() => calcularPorTipo(tipoSel), [trabajadores, tipoSel, prodQuincena, horasQuincena, lotesConCobros, ajustesDestajo, causacionManual, periodoIdActual, diasTrabajados, desde, hasta, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones]);
+  const porTrabajadorTipo = useMemo(() => calcularPorTipo(tipoSel), [trabajadores, liquidacionesPD, tipoSel, prodQuincena, horasQuincena, lotesConCobros, ajustesDestajo, causacionManual, periodoIdActual, diasTrabajados, desde, hasta, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones]);
   // (2026-09-21, a pedido de Fredy) Modo "Por Área" -- corre el mismo
   // cálculo para los 4 tipos de nómina y junta solo los trabajadores del
   // Área elegida, sin importar de qué tipo de nómina sean, para ver el
@@ -17060,11 +17074,11 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
   // Cerrar (el cierre sigue siendo por tipo de nómina, como siempre).
   const porTrabajadorArea = useMemo(() => {
     if (modo !== "area" || !areaSel) return [];
-    return ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"]
+    return ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios", TIPO_POR_DIAS]
       .flatMap((tipo) => calcularPorTipo(tipo))
       .filter((g) => (g.trabajador?.area || "Sin asignar") === areaSel)
       .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-  }, [modo, areaSel, trabajadores, prodQuincena, horasQuincena, lotesConCobros, ajustesDestajo, causacionManual, periodoIdActual, diasTrabajados, desde, hasta, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones]);
+  }, [modo, areaSel, trabajadores, liquidacionesPD, prodQuincena, horasQuincena, lotesConCobros, ajustesDestajo, causacionManual, periodoIdActual, diasTrabajados, desde, hasta, faltas, ausencias, turnos, deduccionesTrabajador, horasExtras, bonificaciones]);
   const porTrabajador = modo === "area" ? porTrabajadorArea : porTrabajadorTipo;
   const totalQuincena = porTrabajador.reduce((s, g) => s + g.totalGeneral, 0);
   const totalDescuentos = porTrabajador.reduce((s, g) => s + g.descuentoCobros, 0);
@@ -17104,10 +17118,17 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
     const filas = [
       [`RESUMEN ${modo === "area" ? `ÁREA ${(areaSel || "").toUpperCase()}` : `NÓMINA ${tipoSel.toUpperCase()}`} — QUINCENA`, `${fmtFechaISO(desde)} — ${fmtFechaISO(hasta)}`],
       [],
-      ["Trabajador", "Unidades", "Total Producción", "Horas", "Total Horas", "Descuentos", "Total a Pagar"],
-      ...porTrabajador.map((g) => [g.nombre, g.unidades, g.totalProduccion, g.horasCant, g.totalHoras, g.descuentoCobros, g.totalGeneral]),
-      [],
-      ["TOTAL QUINCENA", "", "", "", "", totalQuincena],
+      ...(esPorDiasTipo && modo === "tipo" ? [
+        ["Trabajador", "Valor día", "Días", "Pago por días", "Horas", "Total Horas", "Descuentos", "Descuento seguros", "Horas Extra", "Bonificación", "Total a Pagar"],
+        ...porTrabajador.map((g) => [g.nombre, g.infoPD?.valorDia || 0, g.infoPD?.dias || 0, g.pagoDiasQuincena || 0, g.horasCant, g.totalHoras, g.descuentoCobros, g.descuentoDeducciones || 0, g.totalHorasExtra || 0, g.bonificacionPuntual || 0, g.totalGeneral]),
+        [],
+        ["TOTAL QUINCENA", "", "", "", "", "", "", "", "", "", totalQuincena],
+      ] : [
+        ["Trabajador", "Unidades", "Total Producción", "Horas", "Total Horas", "Descuentos", "Total a Pagar"],
+        ...porTrabajador.map((g) => [g.nombre, g.unidades, g.totalProduccion, g.horasCant, g.totalHoras, g.descuentoCobros, g.totalGeneral]),
+        [],
+        ["TOTAL QUINCENA", "", "", "", "", totalQuincena],
+      ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(filas);
     XLSX.utils.book_append_sheet(wb, ws, "Resumen Nómina");
@@ -17133,9 +17154,9 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
       salarioMinimoGarantizado: g.salarioMinimoGarantizado,
       sueldoFijoQuincena: g.sueldoFijoQuincena,
       auxilioFijoQuincena: g.auxilioFijoQuincena,
-      pagoPorDia: g.pagoPorDia,
-      valorDia: g.valorDia,
-      diasPagados: g.diasTrabajadosCount,
+      pagoPorDia: g.pagoPorDia || !!g.infoPD,
+      valorDia: g.infoPD ? g.infoPD.valorDia : g.valorDia,
+      diasPagados: g.infoPD ? g.infoPD.dias : g.diasTrabajadosCount,
       pagoDiasQuincena: g.pagoDiasQuincena,
       ajusteValor: g.ajusteValor,
       ajusteObservacion: g.ajusteObservacion,
@@ -17245,6 +17266,11 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
             <Btn small onClick={() => descargarDesprendible(trabajadorAbierto)}>🖨 Descargar Desprendible</Btn>
           </div>
+          {trabajadorAbierto.infoPD && (
+            <div style={{ fontSize: 12, color: C.slate, background: C.canvas, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>
+              «Por días»: {trabajadorAbierto.infoPD.dias} día(s) × {fmtMoney(trabajadorAbierto.infoPD.valorDia)} = <strong>{fmtMoney(trabajadorAbierto.pagoDiasQuincena)}</strong>. {trabajadorAbierto.infoPD.confirmada ? `Tomado de la liquidación confirmada en Nómina Por Días (huellero: ${trabajadorAbierto.infoPD.diasHuellero}).` : "Días del huellero: aún no está confirmada en Nómina Por Días."}
+            </div>
+          )}
           <div style={{ fontWeight: 800, fontSize: 12, color: C.ink, marginBottom: 8 }}>PRODUCCIÓN</div>
           <Tabla
             vacio="Sin producción esta quincena."
@@ -17296,7 +17322,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
         ) : (
           <div style={{ maxWidth: 260 }}>
             <Field label="Nómina">
-              <FSel value={tipoSel} onChange={setTipoSel} options={[{ value: "Fiscal", label: "Fiscal" }, { value: "Fiscal Destajo", label: "Fiscal Destajo" }, { value: "Destajo", label: "Destajo" }, { value: "Prestación de Servicios", label: "Prestación de Servicios" }]} />
+              <FSel value={tipoSel} onChange={setTipoSel} options={[{ value: "Fiscal", label: "Fiscal" }, { value: "Fiscal Destajo", label: "Fiscal Destajo" }, { value: "Destajo", label: "Destajo" }, { value: "Prestación de Servicios", label: "Prestación de Servicios" }, { value: TIPO_POR_DIAS, label: "Por días" }]} />
             </Field>
           </div>
         )}
@@ -17382,6 +17408,14 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
             { key: "auxilioQuincena", label: "Auxilio quincena", align: "right", render: (f) => fmtMoney(f.auxilioQuincena) },
           ] : esPrestacionTipo ? [
             { key: "sueldoQuincena", label: "Valor quincena", align: "right", render: (f) => fmtMoney(f.sueldoQuincena) },
+          ] : esPorDiasTipo ? [
+            { key: "valorDiaPD", label: "Valor día", align: "right", render: (f) => f.infoPD?.sinValorDia ? <span style={{ color: C.red, fontWeight: 700 }}>Sin valor</span> : fmtMoney(f.infoPD?.valorDia) },
+            { key: "diasPD", label: "Días", align: "right", render: (f) => (
+              <span title={f.infoPD?.confirmada ? "Días de la liquidación confirmada en Nómina Por Días" : "Días del huellero (aún sin confirmar en Nómina Por Días)"}>
+                {f.infoPD?.dias || 0}{f.infoPD?.confirmada && f.infoPD.dias !== f.infoPD.diasHuellero && <span style={{ marginLeft: 4, fontSize: 10, color: C.amber, fontWeight: 700 }}>editado</span>}{!f.infoPD?.confirmada && <span style={{ marginLeft: 4, fontSize: 10, color: C.slate }}>huellero</span>}
+              </span>
+            ) },
+            { key: "pagoDiasQuincena", label: "Pago por días", align: "right", render: (f) => fmtMoney(f.pagoDiasQuincena) },
           ] : [
             { key: "unidades", label: "Unidades", align: "right", render: (f) => fmtNum(f.unidades) },
             { key: "totalProduccion", label: "Total Producción", align: "right", render: (f) => f.pagoPorDia ? (
@@ -17391,7 +17425,7 @@ function ResumenSemanalView({ sinCorreo = false, trabajadores, produccion, horas
           { key: "horasCant", label: "Horas", align: "right", render: (f) => fmtNum(f.horasCant) },
           { key: "totalHoras", label: "Total Horas", align: "right", render: (f) => fmtMoney(f.totalHoras) },
           { key: "descuentoCobros", label: "Descuentos", align: "right", render: (f) => f.descuentoCobros > 0 ? <span style={{ color: C.amber, fontWeight: 700 }}>-{fmtMoney(f.descuentoCobros)}</span> : <span style={{ color: C.slate }}>—</span> },
-          ...(esFiscalTipo || esPrestacionTipo ? [
+          ...(esFiscalTipo || esPrestacionTipo || esPorDiasTipo ? [
             { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.descuentoDeducciones > 0 ? (
               <span style={{ color: C.red, fontWeight: 700 }} title={(f.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.descuentoDeducciones)}</span>
             ) : <span style={{ color: C.slate }}>—</span> },
@@ -20281,7 +20315,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "horas" && !soloNovedades && <RegistrarHorasView trabajadores={trabajadoresVisibles} horas={horasVisibles} currentUser={currentUser} onGuardar={guardarHoras} onBorrar={borrarHoras} isAdmin={isAdmin} puedeEditarHoras={isAdmin || !!puedeEditarHorasExtra} />}
           {subView === "horas_extras" && !soloNovedades && <RegistrarHorasExtrasView trabajadores={trabajadoresVisibles} horasExtras={horasExtras} currentUser={currentUser} onGuardar={guardarHorasExtras} onBorrar={borrarHorasExtras} isAdmin={isAdmin} puedeEditarHorasExtra={isAdmin || !!puedeEditarHorasExtra} />}
           {subView === "bonificaciones" && !soloNovedades && <RegistrarBonificacionView trabajadores={trabajadoresVisibles} bonificaciones={bonificaciones} currentUser={currentUser} onGuardar={guardarBonificacion} onBorrar={borrarBonificacion} isAdmin={isAdmin} puedeEditarBonificacion={isAdmin || !!puedeEditarBonificacion} />}
-          {subView === "resumen" && !soloNovedades && <ResumenSemanalView sinCorreo={!!areaLider} trabajadores={trabajadoresVisibles} produccion={produccionVisible} horas={horasVisibles} isAdmin={isAdmin} areasNomina={areasNomina} puedeCerrarQuincena={isAdmin || !!puedeCerrarQuincena} cierres={cierres} onCerrar={guardarCierre} onReabrir={reabrirCierre} lotesConCobros={lotesConCobrosTotal} ajustesDestajo={ajustesDestajo} causacionManual={causacionManual} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} />}
+          {subView === "resumen" && !soloNovedades && <ResumenSemanalView sinCorreo={!!areaLider} liquidacionesPD={liquidacionesPD} trabajadores={trabajadoresVisibles} produccion={produccionVisible} horas={horasVisibles} isAdmin={isAdmin} areasNomina={areasNomina} puedeCerrarQuincena={isAdmin || !!puedeCerrarQuincena} cierres={cierres} onCerrar={guardarCierre} onReabrir={reabrirCierre} lotesConCobros={lotesConCobrosTotal} ajustesDestajo={ajustesDestajo} causacionManual={causacionManual} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} />}
           {subView === "historico_cierres" && !soloNovedades && <HistoricoCierresView cierres={cierres} isAdmin={isAdmin} onEliminar={reabrirCierre} />}
           {subView === "historial_quincenas" && !areaLider && !soloNovedades && <HistorialQuincenasView liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} liquidacionesPD={liquidacionesPD} trabajadores={trabajadores} />}
           {subView === "reporte_area" && !areaLider && !soloNovedades && <ReporteNominaPorAreaView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} liquidacionesPD={liquidacionesPD} causacionManual={causacionManual} />}

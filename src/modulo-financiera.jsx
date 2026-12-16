@@ -181,7 +181,7 @@ function costoTotalLiquidacion(l) {
 // Planta, Bodega...), NO una pantalla dentro de Nómina. Primera versión:
 // solo los 2 números que pidió --
 //   1) "Total a pagar" = suma del Neto a Pagar de las liquidaciones YA
-//      CONFIRMADAS de los 4 tipos de nómina en el período elegido (misma
+//      CONFIRMADAS de los 5 tipos de nómina (el quinto, «Por días», se confirma en Nómina → Nómina Por Días) en el período elegido (misma
 //      fuente que Nómina → Reporte por Área).
 //   2) "Provisión" = lo que hay que tener aparte en seguridad social
 //      (aportes patronales: pensión, ARL, Caja) + prestaciones sociales
@@ -1031,7 +1031,7 @@ function PagoNominaView({ currentUser }) {
       <div style={{ marginBottom: 22 }}>
         <h2 style={{ margin: 0, fontSize: 22, fontWeight: 900, color: C.ink }}>Pago de Nómina</h2>
         <p style={{ margin: "6px 0 0", fontSize: 14, color: C.slate, maxWidth: 780 }}>
-          Cuánto hay que pagar y cuánto hay que tener aparte en seguridad social y prestaciones sociales, juntando las liquidaciones YA CONFIRMADAS de las 4 nóminas (Fiscal, Fiscal Destajo, Destajo y Prestación de Servicios) del período elegido.
+          Cuánto hay que pagar y cuánto hay que tener aparte en seguridad social y prestaciones sociales, juntando las liquidaciones YA CONFIRMADAS de las 5 nóminas (Fiscal, Fiscal Destajo, Destajo, Prestación de Servicios y Por días) del período elegido.
         </p>
       </div>
 
@@ -1067,7 +1067,7 @@ function PagoNominaView({ currentUser }) {
                 </span>
               </label>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 14, marginBottom: 24 }}>
-                <KPI icon="💵" label="Total a pagar" value={fmtMoney(totalAPagarKPI)} color={C.green} bg={C.greenBg} sub="Neto a pagar de las 4 nóminas" />
+                <KPI icon="💵" label="Total a pagar" value={fmtMoney(totalAPagarKPI)} color={C.green} bg={C.greenBg} sub="Neto a pagar de las 5 nóminas" />
                 <KPI icon="🏛️" label="Seguridad social" value={fmtMoney(totalSeguridadSocial)} color={C.violet} bg={C.violetBg} sub="EPS + Pensión + ARL + Caja" />
                 <KPI icon="🎁" label="Prestaciones sociales" value={fmtMoney(totalPrestacionesSociales)} color={C.violet} bg={C.violetBg} sub="Cesantías + intereses + prima + vacaciones" />
                 <KPI icon="📊" label="Costo total de nómina" value={fmtMoney(totalCostoEmpresaKPI)} color={C.ink} bg={C.canvas} sub="Total a pagar + las dos de arriba" />
@@ -1075,7 +1075,7 @@ function PagoNominaView({ currentUser }) {
 
               <div style={{ fontWeight: 800, fontSize: 13, color: C.ink, marginBottom: 10 }}>¿Cómo pagar?</div>
               <div style={{ fontSize: 12, color: C.slate, marginBottom: 10, maxWidth: 780 }}>
-                Destajo, Fiscal Destajo y Prestación de Servicios se pagan en Efectivo; Fiscal se paga por Banco — separado por Empleador (Yanko / Indutex). Las Horas Extras y la Bonificación puntual de cualquier tipo de nómina siempre van por Efectivo, aparte del resto.
+                Destajo, Fiscal Destajo, Prestación de Servicios y Por días se pagan en Efectivo; Fiscal se paga por Banco — separado por Empleador (Yanko / Indutex). Las Horas Extras y la Bonificación puntual de cualquier tipo de nómina siempre van por Efectivo, aparte del resto.
               </div>
               <div style={{ background: C.white, borderRadius: 14, border: `1px solid ${C.border}`, overflow: "auto", marginBottom: 24 }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
@@ -1213,7 +1213,7 @@ function PagoNominaView({ currentUser }) {
                 </table>
               </div>
               <div style={{ fontSize: 11, color: C.slate, maxWidth: 780 }}>
-                "Prestación de Servicios" no tiene provisión (son contratistas independientes, sin seguridad social ni prestaciones sociales a cargo de la empresa) — por eso aporta $0 a esa columna.
+                "Prestación de Servicios" no tiene provisión (son contratistas independientes, sin seguridad social ni prestaciones sociales a cargo de la empresa) — por eso aporta $0 a esa columna. Lo mismo pasa con «Por días» (personal esporádico, sin carga prestacional).
               </div>
             </>
           )}
