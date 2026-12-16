@@ -471,6 +471,8 @@ function Detalle({ T, d, mostrarConteo }) {
 }
 
 async function cambiarEstado(db, d, estado, extra, usuario, nota) {
+  // (2026-12-16, a pedido de Fredy) Nada pasa a «bodega de segundas» sin el N.º del traslado: así se cierra la devolución.
+  if (estado === "segundas" && !String(extra?.trasladoSegundas?.numero || "").trim()) throw new Error("Escribe el N.º del traslado a la bodega de segundas para poder cerrar esta devolución.");
   const ev = { estado, fecha: nowISO(), usuario: usuario || "", ...(nota ? { nota } : {}) };
   await updateDoc(doc(db, COL, d.id), limpio({ ...(extra || {}), estado, historial: [...(d.historial || []), ev], actualizadoEn: nowISO() }));
 }
@@ -522,6 +524,7 @@ async function dividirDevolucion(db, d, seg, usuario, traslado = "") {
   const idS = `${d.id}_s`;
   const ahora = nowISO();
   const tr = armarTraslado(traslado, usuario);
+  if (!tr) throw new Error("Escribe el N.º del traslado a la bodega de segundas para poder cerrar esa parte.");
   // Si ya estaba «Lista para despachar» sigue ahí (con su facturación); desde «Revisada» o «En facturación» queda «En facturación».
   const estadoDespacho = d.estado === "lista" ? "lista" : "facturacion";
   const difs = recalcularDiferencias(r.declaradoDespacho, r.conteoDespacho);
@@ -1608,9 +1611,66 @@ function TrasladoSegundasDev({ db, T, d, usuario }) {
       <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, marginBottom: 6 }}>TRASLADO A BODEGA DE SEGUNDAS</div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
         <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado</div><input value={valor} onChange={(e) => setValor(e.target.value)} placeholder="Ej. TCO-1234" style={{ ...campo(T), width: 220 }} /></div>
-        <button disabled={ocupado || igual} onClick={guardar} style={btn(T, "primario")}>{ocupado ? "Guardando…" : "Guardar n.º de traslado"}</button>
+        <button disabled={ocupado || igual || !valor.trim()} onClick={guardar} style={btn(T, "primario")}>{ocupado ? "Guardando…" : "Guardar n.º de traslado"}</button>
       </div>
       {error && <div style={{ marginTop: 6, fontSize: 12.5, color: T.coral }}>{error}</div>}
+    </div>
+  );
+}
+// (2026-12-16, a pedido de Fredy) «Dividir»: una parte a bodega de segundas y el resto sigue para despacharse de nuevo. Lo usan Calidad (Anny, paso «Revisada»),
+// Facturación (Diego, en su lista «Por facturar») y Bodega. El N.º del traslado a segundas es OBLIGATORIO: sin él no se puede cerrar la parte de segundas.
+function DividirDevolucion({ db, T, d, usuario, ocupado = false, onTrabajando, onMsg }) {
+  const [abierto, setAbierto] = useState(false);
+  const [segVals, setSegVals] = useState({});
+  const [traslado, setTraslado] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  const busy = ocupado || guardando;
+  if (!abierto) {
+    return (
+      <div style={{ marginTop: 12 }}>
+        <button disabled={busy} onClick={() => { setSegVals({}); setTraslado(""); setError(""); setAbierto(true); }} style={{ ...btn(T), fontWeight: 700 }}>✂️ Dividir: una parte a despacho y otra a segundas</button>
+      </div>
+    );
+  }
+  const cont = valoresDeLineas(d.conteo);
+  const tallasC = tallasDeLineas(d.conteo, []);
+  const coloresC = coloresDeLineas(d.conteo);
+  const nSeg = Object.keys(cont).reduce((n, k) => n + Math.min(Number(segVals[k]) || 0, Number(cont[k]) || 0), 0);
+  const nTot = totalLineas(d.conteo);
+  const unidadesOk = nSeg >= 1 && nSeg < nTot;
+  const trasladoOk = traslado.trim().length > 0;
+  const valida = unidadesOk && trasladoOk;
+  async function confirmar() {
+    setGuardando(true); setError(""); onTrabajando && onTrabajando(true); onMsg && onMsg("");
+    try { await dividirDevolucion(db, d, segVals, usuario, traslado); setAbierto(false); setSegVals({}); setTraslado(""); }
+    catch (e) { const m = e?.message || "No se pudo dividir la devolución."; setError(m); onMsg && onMsg(m); }
+    finally { setGuardando(false); onTrabajando && onTrabajando(false); }
+  }
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ border: "2px solid #B5446E", background: "#FFF8FA", borderRadius: 14, padding: "14px 16px" }}>
+        <div style={{ fontSize: 14, fontWeight: 800, color: T.ink }}>✂️ Dividir esta devolución</div>
+        <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 10px" }}>Escribe cuántas unidades de cada color y talla van a <b style={{ color: "#B5446E" }}>bodega de segundas</b>. Lo que no marques sigue a <b style={{ color: "#1D8A8A" }}>nuevo despacho</b> ({d.estado === "lista" ? "sigue en Lista para despachar" : d.estado === "facturacion" ? "sigue En facturación" : "pasa a En facturación"}).</div>
+        <GrillaColorTalla
+          T={T} colores={coloresC} tallas={tallasC} valores={segVals} tope usado={{}} infantil={esInfantilDev(d)}
+          onCambiar={(k, v, cap) => setSegVals((c) => ({ ...c, [k]: v === "" ? "" : Math.min(entero(v), cap ?? entero(v)) }))}
+        />
+        <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>
+          <span style={{ color: "#B5446E" }}>{nSeg} und. a segundas</span> · <span style={{ color: "#1D8A8A" }}>{nTot - nSeg} und. siguen para despachar</span>
+        </div>
+        {!unidadesOk && nSeg > 0 && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Deja al menos una unidad en cada destino. Si todas van al mismo lugar, no hace falta dividir.</div>}
+        <div style={{ marginTop: 10 }}>
+          <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a la bodega de segundas <span style={{ color: T.coral, fontWeight: 700 }}>(obligatorio)</span></div>
+          <input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Ej. TCO-1234" aria-label="Número de traslado a segundas" style={{ ...campo(T), width: 220 }} />
+          {unidadesOk && !trasladoOk && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Escribe el número del traslado para poder cerrar la parte de segundas.</div>}
+        </div>
+        {error && <div style={{ marginTop: 8, fontSize: 12.5, color: T.coral }}>{error}</div>}
+        <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button disabled={busy || !valida} onClick={confirmar} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>{guardando ? "Guardando…" : "Confirmar y enviar a segundas"}</button>
+          <button disabled={guardando} onClick={() => { setAbierto(false); setSegVals({}); setTraslado(""); setError(""); }} style={btn(T)}>Cancelar</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1654,6 +1714,7 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
     setError("");
     if (unidades < 1) { setError("Escribe cuántas unidades por color y talla."); return; }
     if (destino === "redespachada" && !fecha) { setError("Pon la fecha en que se despachó."); return; }
+    if (destino === "segundas" && !traslado.trim()) { setError("Escribe el N.º del traslado a la bodega de segundas."); return; }
     setOcupado(true);
     try {
       const sufijo = destino === "segundas" ? "S" : "D";
@@ -1719,7 +1780,7 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
               </>
             )}
             {destino === "segundas" && (
-              <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas</div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Opcional" style={campo(T)} /></div>
+              <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas <span style={{ color: T.coral, fontWeight: 700 }}>(obligatorio)</span></div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Ej. TCO-1234" style={campo(T)} /></div>
             )}
             <div style={{ flex: 1, minWidth: 180 }}>
               <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Nota (opcional)</div>
@@ -1778,13 +1839,13 @@ function CambiarEstadoDev({ T, d, ocupado, onCambiar }) {
           </>
         )}
         {nuevo === "segundas" && (
-          <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas</div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Opcional" style={campo(T)} /></div>
+          <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas <span style={{ color: T.coral, fontWeight: 700 }}>(obligatorio)</span></div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Ej. TCO-1234" style={campo(T)} /></div>
         )}
         <div style={{ flex: 1, minWidth: 180 }}>
           <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Motivo (opcional)</div>
           <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Por qué cambias el estado" style={{ ...campo(T), width: "100%" }} />
         </div>
-        <button disabled={ocupado || !nuevo || (nuevo === "redespachada" && !fecha)} onClick={aplicar} style={btn(T, "primario")}>Cambiar estado</button>
+        <button disabled={ocupado || !nuevo || (nuevo === "redespachada" && !fecha) || (nuevo === "segundas" && !traslado.trim())} onClick={aplicar} style={btn(T, "primario")}>Cambiar estado</button>
       </div>
     </div>
   );
@@ -1950,10 +2011,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const [juntas, setJuntas] = useState({ fecha: new Date().toISOString().slice(0, 10), guia: "", nuevo: "" });
   const [msgJunto, setMsgJunto] = useState("");
   const [confirmaSegundas, setConfirmaSegundas] = useState(""); // id de la devolución que Calidad está por mandar a segundas (pide confirmar)
-  const [dividiendo, setDividiendo] = useState(""); // (2026-11-24) id de la devolución que Calidad está dividiendo (parte a segundas, parte a despacho)
-  const [trasladoDiv, setTrasladoDiv] = useState(""); // N.º del traslado a bodega de segundas al dividir (opcional)
   const [trasladoDirecto, setTrasladoDirecto] = useState(""); // idem al mandar toda la devolución a segundas
-  const [segVals, setSegVals] = useState({}); // «color|talla» -> unidades que van a segundas
   const usuario = usuarioActual(currentUser);
 
   const pendiente = (d) => (modo === "bodega" ? ["reportada", "en_camino", "lista"].includes(d.estado) : ["recibida", "revisada"].includes(d.estado));
@@ -2056,40 +2114,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   // (2026-12-16, a pedido de Fredy) «Dividir» (parte a bodega de segundas, el resto sigue su camino) ya no es solo del paso «Revisada»: también sale
   // en «En facturación» y «Lista para despachar» (antes de despacharla), para no tener que «Editar» las unidades y perder las que sí se despachan.
   const bloqueDividir = (d, ocupado) => (
-    <div style={{ marginTop: 12 }}>
-              {dividiendo !== d.id ? (
-                <button disabled={ocupado} onClick={() => { setConfirmaSegundas(""); setSegVals({}); setDividiendo(d.id); }} style={{ ...btn(T), fontWeight: 700 }}>✂️ Dividir: una parte a despacho y otra a segundas</button>
-              ) : (() => {
-                const cont = valoresDeLineas(d.conteo);
-                const tallasC = tallasDeLineas(d.conteo, []);
-                const coloresC = coloresDeLineas(d.conteo);
-                const nSeg = Object.keys(cont).reduce((n, k) => n + Math.min(Number(segVals[k]) || 0, Number(cont[k]) || 0), 0);
-                const nTot = totalLineas(d.conteo);
-                const valida = nSeg >= 1 && nSeg < nTot;
-                return (
-                  <div style={{ border: "2px solid #B5446E", background: "#FFF8FA", borderRadius: 14, padding: "14px 16px" }}>
-                    <div style={{ fontSize: 14, fontWeight: 800, color: T.ink }}>✂️ Dividir esta devolución</div>
-                    <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 10px" }}>Escribe cuántas unidades de cada color y talla van a <b style={{ color: "#B5446E" }}>bodega de segundas</b>. Lo que no marques sigue a <b style={{ color: "#1D8A8A" }}>nuevo despacho</b> ({d.estado === "lista" ? "sigue en Lista para despachar" : d.estado === "facturacion" ? "sigue En facturación" : "pasa a En facturación"}).</div>
-                    <GrillaColorTalla
-                      T={T} colores={coloresC} tallas={tallasC} valores={segVals} tope usado={{}} infantil={esInfantilDev(d)}
-                      onCambiar={(k, v, cap) => setSegVals((c) => ({ ...c, [k]: v === "" ? "" : Math.min(entero(v), cap ?? entero(v)) }))}
-                    />
-                    <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: T.ink }}>
-                      <span style={{ color: "#B5446E" }}>{nSeg} und. a segundas</span> · <span style={{ color: "#1D8A8A" }}>{nTot - nSeg} und. a nuevo despacho</span>
-                    </div>
-                    {!valida && nSeg > 0 && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Deja al menos una unidad en cada destino. Si todas van al mismo lugar, no hace falta dividir.</div>}
-                    <div style={{ marginTop: 10 }}>
-                      <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a la bodega de segundas (opcional, se puede poner después)</div>
-                      <input value={trasladoDiv} onChange={(e) => setTrasladoDiv(e.target.value)} placeholder="Ej. TCO-1234" style={{ ...campo(T), width: 220 }} />
-                    </div>
-                    <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button disabled={ocupado || !valida} onClick={async () => { setTrabajando(d.id); setMsg(""); try { await dividirDevolucion(db, d, segVals, usuario, trasladoDiv); setDividiendo(""); setSegVals({}); setTrasladoDiv(""); } catch (e) { setMsg(e?.message || "No se pudo dividir la devolución."); } finally { setTrabajando(""); } }} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>Confirmar división</button>
-                      <button onClick={() => { setDividiendo(""); setSegVals({}); setTrasladoDiv(""); }} style={btn(T)}>Cancelar</button>
-                    </div>
-                  </div>
-                );
-              })()}
-    </div>
+    <DividirDevolucion key={`div-${d.id}-${d.estado}`} db={db} T={T} d={d} usuario={usuario} ocupado={ocupado} onTrabajando={(v) => setTrabajando(v ? d.id : "")} onMsg={setMsg} />
   );
 
   const botones = (d) => {
@@ -2142,8 +2167,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           {confirmaSegundas === d.id && (
             <div style={{ marginTop: 10, background: "#FBE8EF", color: "#7D2347", borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span>¿Seguro? Esta devolución ya no se reenviará a la cliente.</span>
-              <input value={trasladoDirecto} onChange={(e) => setTrasladoDirecto(e.target.value)} placeholder="N.º de traslado (opcional)" style={{ ...campo(T), width: 190 }} />
-              <button disabled={ocupado} onClick={() => { const tr = armarTraslado(trasladoDirecto, usuario); setConfirmaSegundas(""); setTrasladoDirecto(""); accion(d, "segundas", { destino: "segundas", ...(tr ? { trasladoSegundas: tr } : {}) }, `Va a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}`); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
+              <input value={trasladoDirecto} onChange={(e) => setTrasladoDirecto(e.target.value)} placeholder="N.º de traslado (obligatorio)" aria-label="Número de traslado a segundas" style={{ ...campo(T), width: 210 }} />
+              <button disabled={ocupado || !trasladoDirecto.trim()} onClick={() => { const tr = armarTraslado(trasladoDirecto, usuario); setConfirmaSegundas(""); setTrasladoDirecto(""); accion(d, "segundas", { destino: "segundas", ...(tr ? { trasladoSegundas: tr } : {}) }, `Va a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}`); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
               <button onClick={() => setConfirmaSegundas("")} style={btn(T)}>No</button>
             </div>
           )}
@@ -2499,6 +2524,12 @@ function FilaFacturacion({ db, T, d, usuario, otras, corregir = false, definir =
         {corregir && !definir && <button onClick={() => setMostrar(false)} style={btn(T)}>Cancelar</button>}
         {!embebida && !corregir && <button onClick={() => setAbierto((v) => !v)} style={btn(T)}>{abierto ? "Ocultar detalle" : "Ver detalle"}</button>}
       </div>
+      {!embebida && !corregir && !definir && d.estado === "facturacion" && !d.redespacho && !d.facturacion?.grupoId && contadas >= 2 && (
+        <div style={{ marginTop: 4 }}>
+          <div style={{ fontSize: 12, color: T.slate, marginTop: 10 }}>¿Una parte no se reenvía (son segundas)? Sepárala aquí antes de definir el documento; el resto sigue en tu lista para despacharse de nuevo.</div>
+          <DividirDevolucion key={`div-${d.id}-${contadas}`} db={db} T={T} d={d} usuario={usuario} />
+        </div>
+      )}
       {abierto && !embebida && <Detalle T={T} d={d} mostrarConteo />}
     </div>
   );
