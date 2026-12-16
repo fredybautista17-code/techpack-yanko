@@ -12099,7 +12099,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
 }
 // (2026-12-16, a pedido de Fredy) Nómina «Por días» -- quinto tipo, para personas ESPORÁDICAS sin carga prestacional: se les paga
 // (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
-// y bonificación puntual, menos los cobros de Bodega y las deducciones de seguros. Sin auxilio de transporte, sin seguridad social,
+// y bonificación puntual, menos los cobros de Bodega (sin descuento de seguros). Valor del día propuesto = (sueldo + subsidio) ÷ 30. Sin seguridad social,
 // sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
 function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones }) {
   const hoy = new Date();
@@ -12151,7 +12151,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
 
   // Valor del día propuesto: el de la ficha o, si no tiene, el sueldo ÷ 30. Si tampoco hay, queda en 0 y se escribe en la fila.
   function valorDiaDeFicha(t) {
-    return Number(t.valorDia) > 0 ? Number(t.valorDia) : valorDiaSugerido(t.sueldo);
+    // (2026-12-16, a pedido de Fredy) Sin valor del día en la ficha: (sueldo + subsidio de transporte) ÷ 30. Sin sueldo, queda en 0 y se escribe en la fila.
+    if (Number(t.valorDia) > 0) return Number(t.valorDia);
+    return Number(t.sueldo) > 0 ? valorDiaSugerido(Number(t.sueldo) + (Number(t.auxilioTransporte) || 0)) : 0;
   }
   function estadoDeTrabajador(t) {
     return t.activo === false ? `Retirado${t.fechaRetiro ? ` (${fmtFechaISO(t.fechaRetiro)})` : ""}` : "Activo";
@@ -12165,8 +12167,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const horasCant = horasDetalle.reduce((s, h) => s + (Number(h.horas) || 0), 0);
     const cobrosDetalle = cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin);
     const descuentoCobros = sumaCobrosPendientes(cobrosDetalle);
-    const deduccionesDetalle = deduccionesActivasDeTrabajador(deduccionesTrabajador, t.id);
-    const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
+    // (2026-12-16, a pedido de Fredy) «Por días» no descuenta las deducciones de seguros de la ficha (quedan sin aplicar).
+    const deduccionesDetalle = [];
+    const descuentoDeducciones = 0;
     const totalHorasExtra = sumaHorasExtraTrabajador(horasExtras, t.id, inicio, fin);
     const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
@@ -12260,15 +12263,17 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       totalHorasExtra: s.totalHorasExtra + (f.calculo.totalHorasExtra || 0), bonificacionPuntual: s.bonificacionPuntual + (f.calculo.bonificacionPuntual || 0),
       descuentoCobros: s.descuentoCobros + (f.calculo.descuentoCobros || 0), descuentoDeducciones: s.descuentoDeducciones + (f.calculo.descuentoDeducciones || 0), neto: s.neto + f.calculo.netoAPagar,
     }), { dias: 0, pagoDias: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, descuentoCobros: 0, descuentoDeducciones: 0, neto: 0 });
-    const encabezado = ["Nombre", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", "Descuento seguros", "Neto a pagar"];
-    const filasHoja = filas.map((f) => [f.trabajador.nombre, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, f.calculo.descuentoDeducciones, f.calculo.netoAPagar]);
-    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, t.descuentoDeducciones, t.neto]]);
+    // «Por días» ya no descuenta seguros; la columna solo sale si alguna liquidación ya guardada la trae.
+    const conSeg = t.descuentoDeducciones > 0;
+    const encabezado = ["Nombre", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", ...(conSeg ? ["Descuento seguros"] : []), "Neto a pagar"];
+    const filasHoja = filas.map((f) => [f.trabajador.nombre, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, ...(conSeg ? [f.calculo.descuentoDeducciones] : []), f.calculo.netoAPagar]);
+    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, ...(conSeg ? [t.descuentoDeducciones] : []), t.neto]]);
   }
 
   return (
     <div>
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 780 }}>
-        Liquidación quincenal «Por días» (personas esporádicas, sin carga prestacional) — días trabajados × valor del día, más horas sueltas, horas extras y bonificación. Sin auxilio de transporte, sin seguridad social, sin cesantías, prima ni vacaciones. Se descuentan los cobros de Bodega y las deducciones de seguros que tenga pendientes. Los días salen del huellero; si no los marca, corrígelos en la tabla.
+        Liquidación quincenal «Por días» (personas esporádicas, sin carga prestacional) — días trabajados × valor del día, más horas sueltas, horas extras y bonificación. Sin seguridad social, sin descuento de seguros, sin cesantías, prima ni vacaciones. El valor del día propuesto es (sueldo + subsidio de transporte) ÷ 30 de la ficha y se puede escribir a mano en la fila. Se descuentan los cobros de Bodega que tenga pendientes. Los días salen del huellero; si no los marca, corrígelos en la tabla.
       </div>
       {personas.length === 0 && !bloqueada && (
         <div style={{ padding: "12px 16px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
@@ -12397,7 +12402,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
             {totales.totalHorasExtra > 0 && <KPI icon="🕐" label="Horas Extras pagadas" value={fmtMoney(totales.totalHorasExtra)} color={C.amber} bg={C.amberBg} />}
             {totales.bonificacionPuntual > 0 && <KPI icon="🎯" label="Bonificación puntual" value={fmtMoney(totales.bonificacionPuntual)} color={C.green} bg={C.greenBg} />}
             <KPI icon="🔻" label="Descuento cobros de Bodega" value={fmtMoney(totales.descuentoCobros)} color={C.red} bg={C.redBg} />
-            <KPI icon="🛡️" label="Descuento seguros/deducciones" value={fmtMoney(totales.descuentoDeducciones)} color={C.red} bg={C.redBg} />
+            {totales.descuentoDeducciones > 0 && <KPI icon="🛡️" label="Descuento seguros/deducciones (liquidación ya guardada)" value={fmtMoney(totales.descuentoDeducciones)} color={C.red} bg={C.redBg} />}
           </div>
           {resultados.filter((r) => r.calculo.agregadaManual && otraLiquidacionDe(r.trabajador.id)).length > 0 && (
             <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
@@ -12452,9 +12457,11 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               { key: "descuentoCobros", label: "Descuento cobros Bodega", align: "right", render: (f) => f.calculo.descuentoCobros > 0 ? (
                 <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.cobrosDetalle || []).map((c) => `Lote ${c.numLote}: ${c.tipo || "cobro"} ${fmtMoney(c.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoCobros)}</span>
               ) : <span style={{ color: C.slate }}>—</span> },
+              ...(totales.descuentoDeducciones > 0 ? [
               { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.calculo.descuentoDeducciones > 0 ? (
                 <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoDeducciones)}</span>
               ) : <span style={{ color: C.slate }}>—</span> },
+              ] : []),
               { key: "netoAPagar", label: "Neto a pagar", align: "right", render: (f) => <strong>{fmtMoney(f.calculo.netoAPagar)}</strong> },
               { key: "recibo", label: "Recibo", align: "right", render: (f) => (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -17057,7 +17064,7 @@ function ResumenSemanalView({ sinCorreo = false, liquidacionesPD, trabajadores, 
         // a Fiscal / Fiscal Destajo y a Prestación de Servicios, nunca a
         // Destajo (igual que en Nómina Fiscal / Fiscal Destajo).
         const soloPagosPendientes = tipoEsFiscal && esRetiradoAntesDe(g.trabajador, desde);
-        const deduccionesDetalle = (!soloPagosPendientes && (tipoEsFiscal || tipoEsPrestacion || tipoEsPorDias)) ? deduccionesActivasDeTrabajador(deduccionesTrabajador, g.trabajadorId) : [];
+        const deduccionesDetalle = (!soloPagosPendientes && (tipoEsFiscal || tipoEsPrestacion)) ? deduccionesActivasDeTrabajador(deduccionesTrabajador, g.trabajadorId) : [];
         const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
         let ajusteValor = 0, ajusteObservacion = "", ayudaSalarioMinimo = 0, excedenteSobreMinimo = 0;
         let sueldoFijoQuincena = 0, auxilioFijoQuincena = 0, pagoDiasQuincena = 0;
@@ -17223,10 +17230,10 @@ function ResumenSemanalView({ sinCorreo = false, liquidacionesPD, trabajadores, 
       [`RESUMEN ${modo === "area" ? `ÁREA ${(areaSel || "").toUpperCase()}` : `NÓMINA ${tipoSel.toUpperCase()}`} — QUINCENA`, `${fmtFechaISO(desde)} — ${fmtFechaISO(hasta)}`],
       [],
       ...(esPorDiasTipo && modo === "tipo" ? [
-        ["Trabajador", "Valor día", "Días", "Pago por días", "Horas", "Total Horas", "Descuentos", "Descuento seguros", "Horas Extra", "Bonificación", "Total a Pagar"],
-        ...porTrabajador.map((g) => [g.nombre, g.infoPD?.valorDia || 0, g.infoPD?.dias || 0, g.pagoDiasQuincena || 0, g.horasCant, g.totalHoras, g.descuentoCobros, g.descuentoDeducciones || 0, g.totalHorasExtra || 0, g.bonificacionPuntual || 0, g.totalGeneral]),
+        ["Trabajador", "Valor día", "Días", "Pago por días", "Horas", "Total Horas", "Descuentos", "Horas Extra", "Bonificación", "Total a Pagar"],
+        ...porTrabajador.map((g) => [g.nombre, g.infoPD?.valorDia || 0, g.infoPD?.dias || 0, g.pagoDiasQuincena || 0, g.horasCant, g.totalHoras, g.descuentoCobros, g.totalHorasExtra || 0, g.bonificacionPuntual || 0, g.totalGeneral]),
         [],
-        ["TOTAL QUINCENA", "", "", "", "", "", "", "", "", "", totalQuincena],
+        ["TOTAL QUINCENA", "", "", "", "", "", "", "", "", totalQuincena],
       ] : [
         ["Trabajador", "Unidades", "Total Producción", "Horas", "Total Horas", "Descuentos", "Total a Pagar"],
         ...porTrabajador.map((g) => [g.nombre, g.unidades, g.totalProduccion, g.horasCant, g.totalHoras, g.descuentoCobros, g.totalGeneral]),
@@ -17529,7 +17536,7 @@ function ResumenSemanalView({ sinCorreo = false, liquidacionesPD, trabajadores, 
           { key: "horasCant", label: "Horas", align: "right", render: (f) => fmtNum(f.horasCant) },
           { key: "totalHoras", label: "Total Horas", align: "right", render: (f) => fmtMoney(f.totalHoras) },
           { key: "descuentoCobros", label: "Descuentos", align: "right", render: (f) => f.descuentoCobros > 0 ? <span style={{ color: C.amber, fontWeight: 700 }}>-{fmtMoney(f.descuentoCobros)}</span> : <span style={{ color: C.slate }}>—</span> },
-          ...(esFiscalTipo || esPrestacionTipo || esPorDiasTipo ? [
+          ...(esPorDiasTipo ? [] : esFiscalTipo || esPrestacionTipo ? [
             { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.descuentoDeducciones > 0 ? (
               <span style={{ color: C.red, fontWeight: 700 }} title={(f.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.descuentoDeducciones)}</span>
             ) : <span style={{ color: C.slate }}>—</span> },
