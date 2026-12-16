@@ -57,6 +57,9 @@ const TEMA_DEFECTO = {
 
 const limpio = (o) => JSON.parse(JSON.stringify(o));
 const nowISO = () => new Date().toISOString();
+// (2026-12-16, a pedido de Fredy) Número del traslado a la bodega de segundas: lo escribe Anny / Bodega a mano (opcional; un aviso muestra las segundas que no lo tienen).
+const trasladoDeDev = (d) => String(d?.trasladoSegundas?.numero || "").trim();
+const armarTraslado = (numero, usuario) => (String(numero || "").trim() ? { numero: String(numero).trim(), por: usuario || "", fecha: new Date().toISOString() } : null);
 const fmtFecha = (iso) => {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -145,6 +148,7 @@ function EstadoPill({ T, d, cliente }) {
     <span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
       <Pill T={T} bg={e.bg} fg={e.fg}>{ico ? `${ico} ` : ""}{e.txt}</Pill>
       {d.registroManual && <Pill T={T} bg={T.denimBg} fg={T.denim}>Registro manual</Pill>}
+      {!cliente && d.estado === "segundas" && (trasladoDeDev(d) ? <Pill T={T} bg={T.canvas} fg={T.slate}>Traslado {trasladoDeDev(d)}</Pill> : <Pill T={T} bg={T.amberBg} fg={T.amber}>Sin n.º de traslado</Pill>)}
       {d.solicitaDespacho && !estaCerrada(d) && <Pill T={T} bg={T.violetBg} fg={T.violet}>{cliente ? "Despacho solicitado" : "Pide despacho"}</Pill>}
       {resultadoVisible && d.resultado === "diferencias" && <Pill T={T} bg={T.coralBg} fg={T.coral}>Con diferencias</Pill>}
       {resultadoVisible && d.resultado === "completa" && <Pill T={T} bg={T.jadeBg} fg={T.jade}>Completa</Pill>}
@@ -416,22 +420,23 @@ function Detalle({ T, d, mostrarConteo }) {
       ) : null}
       {d.division ? (
         <div style={{ fontSize: 12, color: "#B5446E", background: "#FBE8EF", borderRadius: 8, padding: "8px 12px", marginTop: 10, fontWeight: 600 }}>
-          ✂️ Se dividió: de {d.division.totalOriginal || (d.division.segundasUnidades + d.division.despachoUnidades)} und., {d.division.segundasUnidades} no se reenvía{d.division.segundasUnidades === 1 ? "" : "n"} (revisión terminada){mostrarConteo && d.division.devolucionSegundas?.numero ? ` y quedó en bodega de segundas como ${d.division.devolucionSegundas.numero}` : ""}; {d.division.despachoUnidades} va{d.division.despachoUnidades === 1 ? "" : "n"} a nuevo despacho.
+          ✂️ Se dividió: de {d.division.totalOriginal || (d.division.segundasUnidades + d.division.despachoUnidades)} und., {d.division.segundasUnidades} no se reenvía{d.division.segundasUnidades === 1 ? "" : "n"} (revisión terminada){mostrarConteo && d.division.devolucionSegundas?.numero ? ` y quedó en bodega de segundas como ${d.division.devolucionSegundas.numero}${d.division.trasladoSegundas ? ` (traslado N.º ${d.division.trasladoSegundas})` : ""}` : ""}; {d.division.despachoUnidades} va{d.division.despachoUnidades === 1 ? "" : "n"} a nuevo despacho (sigue con este número).
         </div>
       ) : null}
       {d.divididaDe && mostrarConteo ? (
         <div style={{ fontSize: 12, color: T.slate, background: T.canvas, borderRadius: 8, padding: "8px 12px", marginTop: 10 }}>
-          ✂️ {d.registroManual ? `Registrada a mano como otra parte de la devolución ` : d.estado === "segundas" ? "Esta es la parte de segundas de la devolución " : "Esta es otra parte de la devolución "}<b>{d.divididaDeNumero}</b>{d.registroManual?.nota ? ` · ${d.registroManual.nota}` : ""}.
+          ✂️ {d.registroManual ? `Registrada a mano como otra parte de la devolución ` : d.estado === "segundas" ? "Esta es la parte de segundas de la devolución " : "Esta es otra parte de la devolución "}<b>{d.divididaDeNumero}</b>{d.registroManual?.nota ? ` · ${d.registroManual.nota}` : ""}{d.estado === "segundas" && trasladoDeDev(d) ? ` · traslado N.º ${trasladoDeDev(d)}` : ""}.
         </div>
       ) : null}
       {(d.partesManuales || []).length && mostrarConteo ? (
         <div style={{ fontSize: 12, color: T.slate, background: T.canvas, borderRadius: 8, padding: "8px 12px", marginTop: 10 }}>
-          ➕ Otra parte registrada a mano: {(d.partesManuales || []).map((x) => `${x.numero} (${x.unidades} und., ${x.estado === "segundas" ? "bodega de segundas" : x.estado === "lista" ? "lista para despachar" : "despachada de nuevo"})`).join(" · ")}.
+          ➕ Otra parte registrada a mano: {(d.partesManuales || []).map((x) => `${x.numero} (${x.unidades} und., ${x.estado === "segundas" ? `bodega de segundas${x.traslado ? `, traslado N.º ${x.traslado}` : ""}` : x.estado === "lista" ? "lista para despachar" : "despachada de nuevo"})`).join(" · ")}.
         </div>
       ) : null}
       {mostrarConteo && d.estado === "segundas" ? (
         <div style={{ fontSize: 12, color: "#B5446E", background: "#FBE8EF", borderRadius: 8, padding: "8px 12px", marginTop: 10, fontWeight: 600 }}>
           🏷️ Calidad la mandó a bodega de segundas{d.revisadoPor ? ` (${d.revisadoPor})` : ""}. No se reenvía a la cliente.
+          {trasladoDeDev(d) ? <> Traslado a la bodega N.º <b style={MONO}>{trasladoDeDev(d)}</b>{d.trasladoSegundas?.por ? ` (${d.trasladoSegundas.por})` : ""}.</> : <span style={{ color: T.amber }}> ⚠ Falta el n.º del traslado a la bodega de segundas.</span>}
         </div>
       ) : null}
       {mostrarConteo && d.facturacion?.documentoSale ? (
@@ -508,7 +513,7 @@ function repartirDivision(d, seg) {
     declaradoDespacho: arm((k) => Math.max(0, (Number(decl[k]) || 0) - segN(k))),
   };
 }
-async function dividirDevolucion(db, d, seg, usuario) {
+async function dividirDevolucion(db, d, seg, usuario, traslado = "") {
   const r = repartirDivision(d, seg);
   const nSeg = totalLineas(r.segundas);
   const nDes = totalLineas(r.conteoDespacho);
@@ -516,25 +521,26 @@ async function dividirDevolucion(db, d, seg, usuario) {
   const numeroS = `${d.numero}-S`;
   const idS = `${d.id}_s`;
   const ahora = nowISO();
+  const tr = armarTraslado(traslado, usuario);
   // Si ya estaba «Lista para despachar» sigue ahí (con su facturación); desde «Revisada» o «En facturación» queda «En facturación».
   const estadoDespacho = d.estado === "lista" ? "lista" : "facturacion";
   const difs = recalcularDiferencias(r.declaradoDespacho, r.conteoDespacho);
-  const evP = { estado: estadoDespacho, fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${numeroS}) y ${nDes} und. a nuevo despacho` };
-  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero}: ${nSeg} und. a bodega de segundas` };
+  const evP = { estado: estadoDespacho, fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${numeroS}${tr ? `, traslado N.º ${tr.numero}` : ""}) y ${nDes} und. a nuevo despacho` };
+  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero}: ${nSeg} und. a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}` };
   const hija = { ...d };
-  ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto"].forEach((k) => { delete hija[k]; });
+  ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto", "trasladoSegundas"].forEach((k) => { delete hija[k]; });
   const batch = writeBatch(db);
   batch.update(doc(db, COL, d.id), limpio({
     estado: estadoDespacho, destino: "despacho",
     lineas: r.declaradoDespacho, total: totalLineas(r.declaradoDespacho),
     conteo: r.conteoDespacho, totalContado: nDes, diferencias: difs, resultado: difs.length ? "diferencias" : "completa",
-    division: { segundasUnidades: nSeg, despachoUnidades: nDes, devolucionSegundas: { id: idS, numero: numeroS }, totalOriginal: d.total || 0, lineasOriginales: d.lineas || [], conteoOriginal: d.conteo || [], por: usuario || "", fecha: ahora },
+    division: { segundasUnidades: nSeg, despachoUnidades: nDes, devolucionSegundas: { id: idS, numero: numeroS }, ...(tr ? { trasladoSegundas: tr.numero } : {}), totalOriginal: d.total || 0, lineasOriginales: d.lineas || [], conteoOriginal: d.conteo || [], por: usuario || "", fecha: ahora },
     historial: [...(d.historial || []), evP], actualizadoEn: ahora,
   }));
   batch.set(doc(db, COL, idS), limpio({
     ...hija, id: idS, numero: numeroS, estado: "segundas", destino: "segundas",
     lineas: r.segundas, conteo: r.segundas, total: nSeg, totalContado: nSeg, diferencias: [], resultado: "completa",
-    divididaDe: d.id, divididaDeNumero: d.numero, historial: [...(d.historial || []), evS], actualizadoEn: ahora,
+    divididaDe: d.id, divididaDeNumero: d.numero, ...(tr ? { trasladoSegundas: tr } : {}), historial: [...(d.historial || []), evS], actualizadoEn: ahora,
   }));
   await batch.commit();
 }
@@ -1581,6 +1587,33 @@ function FormularioDevolucionesCliente({ db, functionsClient, T: Tp, currentUser
 // (2026-11-24, a pedido de Fredy) Registro manual de «la otra parte» de una devolución que ya se cerró (Historial) sin poder dividirla en su momento
 // (ej. lote 7081: 1 und. a segundas y la otra se despachó fuera del sistema). Crea una devolución hermana con las unidades, el destino (despachada de nuevo
 // o bodega de segundas) y deja nota en las dos. La original no cambia (solo suma una línea en su historial). Solo líder / administrador.
+// (2026-12-16, a pedido de Fredy) Anotar o corregir el número del traslado a bodega de segundas en una devolución que ya está en segundas.
+function TrasladoSegundasDev({ db, T, d, usuario }) {
+  const [valor, setValor] = useState(trasladoDeDev(d));
+  const [ocupado, setOcupado] = useState(false);
+  const [error, setError] = useState("");
+  const igual = valor.trim() === trasladoDeDev(d);
+  async function guardar() {
+    setError(""); setOcupado(true);
+    try {
+      const ahora = nowISO();
+      const tr = armarTraslado(valor, usuario);
+      const nota = tr ? `Traslado a bodega de segundas N.º ${tr.numero}${trasladoDeDev(d) ? ` (antes ${trasladoDeDev(d)})` : ""}` : `Se quitó el n.º de traslado a segundas (${trasladoDeDev(d)})`;
+      await updateDoc(doc(db, COL, d.id), limpio({ trasladoSegundas: tr || null, historial: [...(d.historial || []), { estado: d.estado, fecha: ahora, usuario: usuario || "", nota }], actualizadoEn: ahora }));
+    } catch (e) { setError(e?.message || "No se pudo guardar el número de traslado."); }
+    finally { setOcupado(false); }
+  }
+  return (
+    <div style={{ marginTop: 12, borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, marginBottom: 6 }}>TRASLADO A BODEGA DE SEGUNDAS</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado</div><input value={valor} onChange={(e) => setValor(e.target.value)} placeholder="Ej. TCO-1234" style={{ ...campo(T), width: 220 }} /></div>
+        <button disabled={ocupado || igual} onClick={guardar} style={btn(T, "primario")}>{ocupado ? "Guardando…" : "Guardar n.º de traslado"}</button>
+      </div>
+      {error && <div style={{ marginTop: 6, fontSize: 12.5, color: T.coral }}>{error}</div>}
+    </div>
+  );
+}
 function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
   const [abierto, setAbierto] = useState(false);
   const [vals, setVals] = useState({});
@@ -1589,6 +1622,7 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
   const [guia, setGuia] = useState("");
   const [nuevoDoc, setNuevoDoc] = useState("");
   const [nota, setNota] = useState("");
+  const [traslado, setTraslado] = useState("");
   const [error, setError] = useState("");
   const [ocupado, setOcupado] = useState(false);
   // (2026-12-16, a pedido de Fredy) La cuadrícula sale con los colores y tallas de lo que Calidad contó MÁS lo que quedó declarado, no solo con lo que
@@ -1632,23 +1666,24 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
       const fechaEv = destino === "redespachada" ? `${fecha}T12:00:00.000Z` : ahora;
       const hermana = { ...d };
       // «Lista para despachar» conserva la facturación original (la misma remisión con la que sale); los demás destinos la quitan.
-      ["redespacho", "solicitaDespacho", "division", "partesManuales", "envioId", "envioJunto", "entrega", ...(destino === "lista" ? [] : ["facturacion"])].forEach((k) => { delete hermana[k]; });
+      ["redespacho", "solicitaDespacho", "division", "partesManuales", "envioId", "envioJunto", "entrega", "trasladoSegundas", ...(destino === "lista" ? [] : ["facturacion"])].forEach((k) => { delete hermana[k]; });
+      const tr = destino === "segundas" ? armarTraslado(traslado, usuario) : null;
       const nombreDestino = destino === "segundas" ? "bodega de segundas" : destino === "lista" ? "lista para despachar" : "despachada de nuevo";
-      const notaH = `Registrada a mano como otra parte de ${d.numero}: ${unidades} und. ${nombreDestino}${nota.trim() ? ` — ${nota.trim()}` : ""}`;
+      const notaH = `Registrada a mano como otra parte de ${d.numero}: ${unidades} und. ${nombreDestino}${tr ? ` (traslado N.º ${tr.numero})` : ""}${nota.trim() ? ` — ${nota.trim()}` : ""}`;
       const batch = writeBatch(db);
       batch.set(doc(db, COL, id), limpio({
         ...hermana, id, numero, estado: destino, destino: destino === "segundas" ? "segundas" : "despacho",
         lineas: lineasNuevas, conteo: lineasNuevas, total: unidades, totalContado: unidades, diferencias: [], resultado: "completa",
         ...(destino === "redespachada" ? { redespacho: { fecha, guia: guia.trim(), ...(nuevoDoc.trim() ? { documentoNuevo: nuevoDoc.trim() } : {}), por: usuario, manual: true } } : {}),
-        divididaDe: d.id, divididaDeNumero: d.numero, registroManual: { por: usuario, fecha: ahora, nota: nota.trim() },
+        divididaDe: d.id, divididaDeNumero: d.numero, registroManual: { por: usuario, fecha: ahora, nota: nota.trim() }, ...(tr ? { trasladoSegundas: tr } : {}),
         historial: [...(d.historial || []), { estado: destino, fecha: fechaEv, usuario: usuario || "", nota: notaH }], actualizadoEn: ahora,
       }));
       batch.update(doc(db, COL, d.id), limpio({
-        partesManuales: [...(d.partesManuales || []), { id, numero, unidades, estado: destino, por: usuario, fecha: ahora }],
+        partesManuales: [...(d.partesManuales || []), { id, numero, unidades, estado: destino, por: usuario, fecha: ahora, ...(tr ? { traslado: tr.numero } : {}) }],
         historial: [...(d.historial || []), { estado: d.estado, fecha: ahora, usuario: usuario || "", nota: `Se registró a mano la otra parte: ${numero} (${unidades} und. ${nombreDestino})` }], actualizadoEn: ahora,
       }));
       await batch.commit();
-      setAbierto(false); setVals({}); setNota(""); setGuia(""); setNuevoDoc("");
+      setAbierto(false); setVals({}); setNota(""); setGuia(""); setNuevoDoc(""); setTraslado("");
     } catch (e) { setError(e?.message || "No se pudo registrar la otra parte."); }
     finally { setOcupado(false); }
   }
@@ -1683,6 +1718,9 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
                 <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Remisión o factura</div><input value={nuevoDoc} onChange={(e) => setNuevoDoc(e.target.value)} placeholder="Opcional" style={campo(T)} /></div>
               </>
             )}
+            {destino === "segundas" && (
+              <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas</div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Opcional" style={campo(T)} /></div>
+            )}
             <div style={{ flex: 1, minWidth: 180 }}>
               <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Nota (opcional)</div>
               <input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej. se despachó antes de poder dividir" style={{ ...campo(T), width: "100%" }} />
@@ -1708,16 +1746,18 @@ function CambiarEstadoDev({ T, d, ocupado, onCambiar }) {
   const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10));
   const [guia, setGuia] = useState("");
   const [nuevaRem, setNuevaRem] = useState("");
+  const [traslado, setTraslado] = useState("");
   const aplicar = () => {
     if (!nuevo) return;
     const de = estadoInfo(T, d.estado).txt;
     const a = estadoInfo(T, nuevo).txt;
     const extra = {};
     if (nuevo === "redespachada") extra.redespacho = { fecha, guia: guia.trim(), ...(nuevaRem.trim() ? { documentoNuevo: nuevaRem.trim() } : {}), por: "" };
+    if (nuevo === "segundas" && traslado.trim()) extra.trasladoSegundas = { numero: traslado.trim(), por: "", fecha: new Date().toISOString() };
     if (nuevo === "recibida" && !d.recibidaEn) extra.recibidaEn = new Date().toISOString();
     if (nuevo === "revisada" && !d.revisadoEn) extra.revisadoEn = new Date().toISOString();
     onCambiar(nuevo, extra, `Cambio de estado: ${de} → ${a}${motivo.trim() ? ` — ${motivo.trim()}` : ""}`);
-    setNuevo(""); setMotivo("");
+    setNuevo(""); setMotivo(""); setTraslado("");
   };
   return (
     <div style={{ marginTop: 12, borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
@@ -1736,6 +1776,9 @@ function CambiarEstadoDev({ T, d, ocupado, onCambiar }) {
             <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Guía</div><input value={guia} onChange={(e) => setGuia(e.target.value)} placeholder="Número de guía" style={campo(T)} /></div>
             <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Nueva remisión o factura</div><input value={nuevaRem} onChange={(e) => setNuevaRem(e.target.value)} placeholder="Número (opcional)" style={campo(T)} /></div>
           </>
+        )}
+        {nuevo === "segundas" && (
+          <div><div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a segundas</div><input value={traslado} onChange={(e) => setTraslado(e.target.value)} placeholder="Opcional" style={campo(T)} /></div>
         )}
         <div style={{ flex: 1, minWidth: 180 }}>
           <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>Motivo (opcional)</div>
@@ -1908,6 +1951,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const [msgJunto, setMsgJunto] = useState("");
   const [confirmaSegundas, setConfirmaSegundas] = useState(""); // id de la devolución que Calidad está por mandar a segundas (pide confirmar)
   const [dividiendo, setDividiendo] = useState(""); // (2026-11-24) id de la devolución que Calidad está dividiendo (parte a segundas, parte a despacho)
+  const [trasladoDiv, setTrasladoDiv] = useState(""); // N.º del traslado a bodega de segundas al dividir (opcional)
+  const [trasladoDirecto, setTrasladoDirecto] = useState(""); // idem al mandar toda la devolución a segundas
   const [segVals, setSegVals] = useState({}); // «color|talla» -> unidades que van a segundas
   const usuario = usuarioActual(currentUser);
 
@@ -2033,9 +2078,13 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
                       <span style={{ color: "#B5446E" }}>{nSeg} und. a segundas</span> · <span style={{ color: "#1D8A8A" }}>{nTot - nSeg} und. a nuevo despacho</span>
                     </div>
                     {!valida && nSeg > 0 && <div style={{ marginTop: 6, fontSize: 12, color: T.coral }}>Deja al menos una unidad en cada destino. Si todas van al mismo lugar, no hace falta dividir.</div>}
+                    <div style={{ marginTop: 10 }}>
+                      <div style={{ fontSize: 11, color: T.slate, marginBottom: 3 }}>N.º del traslado a la bodega de segundas (opcional, se puede poner después)</div>
+                      <input value={trasladoDiv} onChange={(e) => setTrasladoDiv(e.target.value)} placeholder="Ej. TCO-1234" style={{ ...campo(T), width: 220 }} />
+                    </div>
                     <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button disabled={ocupado || !valida} onClick={async () => { setTrabajando(d.id); setMsg(""); try { await dividirDevolucion(db, d, segVals, usuario); setDividiendo(""); setSegVals({}); } catch (e) { setMsg(e?.message || "No se pudo dividir la devolución."); } finally { setTrabajando(""); } }} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>Confirmar división</button>
-                      <button onClick={() => { setDividiendo(""); setSegVals({}); }} style={btn(T)}>Cancelar</button>
+                      <button disabled={ocupado || !valida} onClick={async () => { setTrabajando(d.id); setMsg(""); try { await dividirDevolucion(db, d, segVals, usuario, trasladoDiv); setDividiendo(""); setSegVals({}); setTrasladoDiv(""); } catch (e) { setMsg(e?.message || "No se pudo dividir la devolución."); } finally { setTrabajando(""); } }} style={{ ...btn(T, "primario"), background: "#B5446E", opacity: valida ? 1 : 0.5 }}>Confirmar división</button>
+                      <button onClick={() => { setDividiendo(""); setSegVals({}); setTrasladoDiv(""); }} style={btn(T)}>Cancelar</button>
                     </div>
                   </div>
                 );
@@ -2093,7 +2142,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           {confirmaSegundas === d.id && (
             <div style={{ marginTop: 10, background: "#FBE8EF", color: "#7D2347", borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span>¿Seguro? Esta devolución ya no se reenviará a la cliente.</span>
-              <button disabled={ocupado} onClick={() => { setConfirmaSegundas(""); accion(d, "segundas", { destino: "segundas" }, "Va a bodega de segundas"); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
+              <input value={trasladoDirecto} onChange={(e) => setTrasladoDirecto(e.target.value)} placeholder="N.º de traslado (opcional)" style={{ ...campo(T), width: 190 }} />
+              <button disabled={ocupado} onClick={() => { const tr = armarTraslado(trasladoDirecto, usuario); setConfirmaSegundas(""); setTrasladoDirecto(""); accion(d, "segundas", { destino: "segundas", ...(tr ? { trasladoSegundas: tr } : {}) }, `Va a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}`); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
               <button onClick={() => setConfirmaSegundas("")} style={btn(T)}>No</button>
             </div>
           )}
@@ -2174,6 +2224,15 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           </div>
         );
       })()}
+      {filtro === "historial" && (() => {
+        const sinTr = base.filter((x) => x.estado === "segundas" && !trasladoDeDev(x));
+        if (!sinTr.length) return null;
+        return (
+          <div style={{ background: T.amberBg, color: T.amber, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, marginBottom: 10 }}>
+            ⚠ {sinTr.length} devolución{sinTr.length === 1 ? "" : "es"} en bodega de segundas sin n.º de traslado: {sinTr.slice(0, 8).map((x) => x.numero).join(", ")}{sinTr.length > 8 ? ` y ${sinTr.length - 8} más` : ""}. Ábrelas y anota el número del traslado.
+          </div>
+        );
+      })()}
       {lista === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div>
         : !visibles.length ? <div style={{ ...tarjeta, fontSize: 13, color: T.slate }}>{filtro === "pendientes" ? "No hay devoluciones pendientes." : filtro === "piden" ? "Ningún cliente tiene un despacho de nuevo por atender." : filtro === "historial" ? "Todavía no hay devoluciones en el historial." : "No hay devoluciones en proceso."}</div>
         : visiblesOrden.map((d, idx) => (
@@ -2236,9 +2295,12 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
                 )}
                 <div style={{ marginTop: 12 }}>{botones(d)}</div>
                 {["facturacion", "lista"].includes(d.estado) && !d.redespacho && !d.facturacion?.grupoId && totalLineas(d.conteo) >= 2 && (modo === "calidad" || puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && bloqueDividir(d, trabajando === d.id)}
+                {d.estado === "segundas" && (
+                  <TrasladoSegundasDev key={`tr-${d.id}-${trasladoDeDev(d)}`} db={db} T={T} d={d} usuario={usuario} />
+                )}
                 {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && (
                   <CambiarEstadoDev key={`${d.id}-${d.estado}`} T={T} d={d} ocupado={trabajando === d.id}
-                    onCambiar={(estado, extra, nota) => accion(d, estado, estado === "redespachada" ? { redespacho: { ...extra.redespacho, por: usuario } } : extra, nota)} />
+                    onCambiar={(estado, extra, nota) => accion(d, estado, estado === "redespachada" ? { redespacho: { ...extra.redespacho, por: usuario } } : estado === "segundas" && extra.trasladoSegundas ? { ...extra, trasladoSegundas: { ...extra.trasladoSegundas, por: usuario } } : extra, nota)} />
                 )}
                 {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && estaCerrada(d) && (
                   <RegistrarOtraParteDev key={`otra-${d.id}-${(d.partesManuales || []).length}`} db={db} T={T} d={d} lista={lista} usuario={usuario} />
