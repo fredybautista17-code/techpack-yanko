@@ -20,6 +20,7 @@ import { mismoNombre } from "./corte-equipos";
 import { unirPorAlias } from "./nombres-alias";
 import { lineasDesdeBusint, fusionarBusint } from "./costos-gastos-busint";
 import { cierreGeneral, periodoCosto, lotesDelPeriodo, parsearGastos, totalGastos, detalleLotes, detalleFiscal, estimarQuincenaFiscal, AREAS_FUERA_DEFECTO, cuentaPorDefecto, TIPO_FISCAL, TIPO_FISCAL_DESTAJO, TIPO_PRESTACION, DESTAJO_AYUDA_FUERA_DEFECTO, DESTAJO_PROVISION_FUERA_DEFECTO } from "./costos-general-calculo";
+import { TIPO_POR_DIAS } from "./nomina-por-dias";
 
 const C = {
   ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF",
@@ -395,7 +396,7 @@ export default function CostosGeneralView({ db }) {
     if (!actual === porArea) delete exc[p.key]; else exc[p.key] = !actual;
     guardarDestajo({ ...destajoCfg, [kE]: exc });
   }
-  const [datos, setDatos] = useState({ cargando: true, error: "", lotes: [], bases: [], fichas: [], liqFiscal: [], liqFD: [], liqPS: [], gastosMes: null, gastosAnterior: null, cierreGuardado: null });
+  const [datos, setDatos] = useState({ cargando: true, error: "", lotes: [], bases: [], fichas: [], liqFiscal: [], liqFD: [], liqPS: [], liqPD: [], gastosMes: null, gastosAnterior: null, cierreGuardado: null });
   const [gastosEdit, setGastosEdit] = useState(null);
   const [archivoGastos, setArchivoGastos] = useState("");
   const [msgGastos, setMsgGastos] = useState("");
@@ -424,8 +425,10 @@ export default function CostosGeneralView({ db }) {
       // Fiscal Destajo y Prestación de Servicios se guardan en sus propias colecciones de Nómina.
       getDocs(query(collection(db, "nomina_fiscal_destajo_liquidaciones"), where("periodoId", ">=", `${ym}-Q1`), where("periodoId", "<=", `${ym}-Q2`))).catch(() => ({ docs: [] })),
       getDocs(query(collection(db, "nomina_prestacion_servicios_liquidaciones"), where("periodoId", ">=", `${ym}-Q1`), where("periodoId", "<=", `${ym}-Q2`))).catch(() => ({ docs: [] })),
+      // (2026-12-16) Nómina «Por días» (esporádicos, sin carga prestacional): entra encendida por defecto, es un costo real de la quincena.
+      getDocs(query(collection(db, "nomina_por_dias_liquidaciones"), where("periodoId", ">=", `${ym}-Q1`), where("periodoId", "<=", `${ym}-Q2`))).catch(() => ({ docs: [] })),
     ])
-      .then(([lotes, bases, fichas, liq, gastos, cierres, liqFD, liqPS]) => {
+      .then(([lotes, bases, fichas, liq, gastos, cierres, liqFD, liqPS, liqPD]) => {
         if (!vivo) return;
         const gs = gastos.docs.map((d) => ({ ...d.data(), id: d.id }));
         const anteriores = gs.filter((g) => g.id < ym).sort((a, b) => (a.id < b.id ? 1 : -1));
@@ -438,6 +441,7 @@ export default function CostosGeneralView({ db }) {
           liqFiscal: liq.docs.map((d) => ({ ...d.data(), id: d.id })),
           liqFD: liqFD.docs.map((d) => ({ ...d.data(), id: d.id })),
           liqPS: liqPS.docs.map((d) => ({ ...d.data(), id: d.id })),
+          liqPD: liqPD.docs.map((d) => ({ ...d.data(), id: d.id })),
           gastosMes: gs.find((g) => g.id === ym) || null,
           gastosAnterior: anteriores[0] || null,
           cierreGuardado: cierres.docs.map((d) => ({ ...d.data(), id: d.id })).find((c) => c.id === ym) || null,
@@ -534,7 +538,8 @@ export default function CostosGeneralView({ db }) {
     ...datos.liqFiscal.map((l) => ({ ...l, tipoNomina: TIPO_FISCAL })),
     ...datos.liqFD.map((l) => ({ ...l, tipoNomina: TIPO_FISCAL_DESTAJO })),
     ...datos.liqPS.map((l) => ({ ...l, tipoNomina: TIPO_PRESTACION })),
-  ], [datos.liqFiscal, datos.liqFD, datos.liqPS]);
+    ...datos.liqPD.map((l) => ({ ...l, tipoNomina: TIPO_POR_DIAS })),
+  ], [datos.liqFiscal, datos.liqFD, datos.liqPS, datos.liqPD]);
   // Nómina fiscal del periodo: solo las quincenas que le tocan (cada liquidación ya es de una quincena).
   const liqReales = useMemo(() => (per.esMes ? liqMes : liqMes.filter((l) => per.quincenas.includes(String(l.periodoId || "").slice(-2)))), [liqMes, per]);
   // (2026-11-27) La quincena que aún no tiene liquidación se estima día a día con la quincena anterior confirmada de cada persona.

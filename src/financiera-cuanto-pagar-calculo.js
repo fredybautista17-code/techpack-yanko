@@ -4,10 +4,11 @@
 // anteriores (el más viejo pesa 1 y el más reciente 6) y dice cuánto se necesita al mes con las cuotas vigentes.
 // Todo es lectura: las únicas cosas que se escriben son las cuotas (colección financiera_cuotas), desde la pantalla de Endeudamiento.
 import { totalGastos } from "./costos-general-calculo";
+import { TIPO_POR_DIAS } from "./nomina-por-dias";
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
-export const TIPOS_NOMINA = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"];
+export const TIPOS_NOMINA = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios", TIPO_POR_DIAS];
 export const MESES_PONDERADO = 6;
 
 // Seguridad social: EPS + pensión (trabajador y empresa) + ARL + Caja. Solo la tienen las nóminas fiscales.
@@ -172,7 +173,8 @@ export function rubrosDelMes({ ym, liquidaciones, gastosDocs, gastosPlanta, cuot
     };
   });
   const tipos = Object.values(porTipo);
-  const conDatos = tipos.filter((t) => t.quincenas.length > 0);
+  // «Por días» es esporádico: puede tener una sola quincena (o ninguna) en un mes, así que no cuenta para saber si el mes está completo.
+  const conDatos = tipos.filter((t) => t.quincenas.length > 0 && t.tipo !== TIPO_POR_DIAS);
   const faltan = conDatos.filter((t) => t.quincenas.length < 2).map((t) => ({ tipo: t.tipo, falta: ["Q1", "Q2"].filter((q) => !t.quincenas.includes(q)) }));
   const g = gastosDelMes(gastosDocs, ym);
   const gp = gastosPlantaDelMes(gastosPlanta, ym);
@@ -253,6 +255,8 @@ export function estimadoDelMes(actual, anterior) {
   TIPOS_NOMINA.forEach((tipo) => {
     const a = actual.porTipo[tipo];
     const b = anterior.porTipo[tipo];
+    // «Por días» no se proyecta (es esporádico): solo cuenta lo ya confirmado.
+    if (tipo === TIPO_POR_DIAS) { CAMPOS_ESTIMADO.forEach(([dest, campo]) => { out[dest] += a[campo]; }); return; }
     const k = a.quincenas.length;
     const kb = b.quincenas.length;
     if (k === 0 && kb === 0) return;

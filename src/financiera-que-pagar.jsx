@@ -52,11 +52,11 @@ export function useMesFinanciero(db, ym) {
     const desde = `${sumarMes(ym, -1)}-Q1`;
     const hasta = `${ym}-Q2`;
     const leer = (col) => getDocs(query(collection(db, col), where("periodoId", ">=", desde), where("periodoId", "<=", hasta)));
-    Promise.all([leer("nomina_fiscal_liquidaciones"), leer("nomina_fiscal_destajo_liquidaciones"), leer("nomina_destajo_liquidaciones"), leer("nomina_prestacion_servicios_liquidaciones"), getDocs(collection(db, "costos_gastos_mes")), leerGastosPlanta(db, ym).catch(() => [])])
-      .then(([f, fd, d, ps, g, gpl]) => {
+    Promise.all([leer("nomina_fiscal_liquidaciones"), leer("nomina_fiscal_destajo_liquidaciones"), leer("nomina_destajo_liquidaciones"), leer("nomina_prestacion_servicios_liquidaciones"), leer("nomina_por_dias_liquidaciones"), getDocs(collection(db, "costos_gastos_mes")), leerGastosPlanta(db, ym).catch(() => [])])
+      .then(([f, fd, d, ps, pd, g, gpl]) => {
         if (!vivo) return;
         const lista = (s) => s.docs.map((x) => ({ ...x.data(), id: x.id }));
-        setLiq({ "Fiscal": lista(f), "Fiscal Destajo": lista(fd), "Destajo": lista(d), "Prestación de Servicios": lista(ps) });
+        setLiq({ "Fiscal": lista(f), "Fiscal Destajo": lista(fd), "Destajo": lista(d), "Prestación de Servicios": lista(ps), "Por días": lista(pd) });
         setGastos(lista(g));
         setGastosPlanta(gpl);
         setCargando(false);

@@ -22,6 +22,7 @@ import DashboardAusenciasView from "./ausencias-dashboard-view";
 import AuditoriaNominaTNSView from "./auditoria-nomina-tns-view";
 import { consultarBalanceTNS } from "./auditoria-nomina-tns";
 import { vacacionesAparteDeNeto, totalAPagarConVacaciones } from "./nomina-total-con-vacaciones";
+import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./nomina-por-dias";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
@@ -496,7 +497,8 @@ function normalizarNombreParaComparar(v) {
 // parafiscales — se hospeda en Atlas, no en TNS. Destajo = pago por
 // proceso/producción (ya existe en Registrar Producción). Prestación de
 // Servicios = fuera de nómina.
-const TIPOS_NOMINA = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"];
+// (2026-12-16, a pedido de Fredy) «Por días»: quinto tipo, para personas esporádicas sin carga prestacional (ver nomina-por-dias.js).
+const TIPOS_NOMINA = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios", TIPO_POR_DIAS];
 // (2026-09-09, a pedido de Fredy) Empleador -- cuál de las dos empresas
 // contrata legalmente a cada trabajador. Es lista fija (no catálogo en
 // Firestore) porque son solo estas dos, igual que Tipo de Nómina. Sirve
@@ -2223,6 +2225,18 @@ function TrabajadorModal({ trabajador, valoresIniciales, onSave, onClose, areasN
             (2026-09-19, a pedido de Fredy) Es un contratista independiente, no un empleado -- se le paga la mitad de este valor cada quincena, sin auxilio de transporte, sin que la empresa le descuente EPS/pensión, y sin cesantías/prima/vacaciones (no tiene contrato laboral). Sí se le puede aplicar descuentos de cobros de Bodega y de seguros/deducciones.
           </div>
           <Field label="Fecha de retiro (si ya no presta el servicio)"><FInput type="date" value={form.fechaRetiro} onChange={set("fechaRetiro")} /></Field>
+        </>
+      )}
+      {form.tipoNomina === TIPO_POR_DIAS && (
+        <>
+          <Field label="Sueldo mensual (opcional, solo para proponer el valor del día)">
+            <FInput type="number" value={form.sueldo} onChange={(v) => setForm((f) => ({ ...f, sueldo: v, valorDia: Number(v) > 0 ? String(valorDiaSugerido(v)) : f.valorDia }))} placeholder="Ej: 1750905" />
+          </Field>
+          <Field label="Valor día"><FInput type="number" value={form.valorDia} onChange={set("valorDia")} placeholder="Ej: 58364" /></Field>
+          <div style={{ fontSize: 11, color: C.slate, marginTop: -8, marginBottom: 8 }}>
+            (2026-12-16, a pedido de Fredy) Para personas esporádicas, sin carga prestacional: se le paga (días trabajados según el huellero de la quincena) × (Valor día), más horas sueltas, horas extras y bonificación. Sin auxilio de transporte, sin seguridad social, sin cesantías/prima/vacaciones. Si escribes el sueldo mensual, el valor del día se propone como sueldo ÷ 30 (puedes cambiarlo); si no tiene sueldo, escribe el valor del día a mano. Sin valor del día no se puede liquidar.
+          </div>
+          <Field label="Fecha de retiro (si ya no trabaja aquí)"><FInput type="date" value={form.fechaRetiro} onChange={set("fechaRetiro")} /></Field>
         </>
       )}
       {form.tipoNomina === "Destajo" && (
@@ -9538,7 +9552,7 @@ function usePeriodoAbierto(clave) {
   const cambiar = (v, info) => { if (v) ctx.abrir(clave, v, info); else ctx.cerrar(clave); };
   return [ctx.abiertas[clave]?.periodoId || "", cambiar];
 }
-const ETIQUETA_CLAVE_QUINCENA = { fiscal: "Fiscal", fiscal_destajo: "Fiscal Destajo", prestacion_servicio: "Prestación de servicios", destajo: "Destajo" };
+const ETIQUETA_CLAVE_QUINCENA = { fiscal: "Fiscal", fiscal_destajo: "Fiscal Destajo", prestacion_servicio: "Prestación de servicios", destajo: "Destajo", por_dias: "Por días" };
 // Aviso dentro de cada nómina: hay OTRA quincena de este tipo abierta y sin reconfirmar -- sus cobros siguen en "Pendiente de cobrar".
 function AvisoQuincenaAbierta({ clave, periodoId }) {
   const ctx = useContext(QuincenasAbiertasCtx);
@@ -11341,6 +11355,8 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   const esFiscal = tipoNomina === "Fiscal Destajo";
   const esFiscalConSegSocial = tipoNomina === "Fiscal";
   const esPrestacionServicios = tipoNomina === "Prestación de Servicios";
+  // «Por días»: sin carga prestacional (no lleva vacaciones ni prestaciones provisionadas), igual que Prestación de Servicios.
+  const sinCargaPrestacional = esPrestacionServicios || tipoNomina === TIPO_POR_DIAS;
   const nombre = trabajador?.nombre || liquidacion.nombre || "—";
   const cedula = trabajador?.cedula || "—";
   const area = trabajador?.area || "—";
@@ -11361,11 +11377,11 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
       <tr><td style="background:#EBF7F2;color:#1D7A50;font-weight:700">&nbsp;&nbsp;↳ 🏖️ de los cuales, vacaciones: ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacPeriodo.valorDia)}${rangoVac ? ` <span style="font-weight:400;font-size:11px">(${rangoVac})</span>` : ""}</td><td style="text-align:right;background:#EBF7F2;color:#1D7A50;font-weight:700">${fmtMoney(vacPeriodo.valor)}</td></tr>
       <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Ya está incluido en el sueldo de la quincena (no se suma otra vez). Detalle en el cuadro «Vacaciones de la quincena» y en el desprendible de vacaciones (página siguiente).</td></tr>` : filaVacDias;
   // (2026-11-14) Destajo y pago por día: el valor de las vacaciones no está en el neto de la quincena; va en el desprendible de vacaciones (página siguiente).
-  const filaVacAparte = vacPeriodo.dias > 0 && vacPeriodo.valorDia > 0 && !esPrestacionServicios && !esFiscalConSegSocial && !esFiscal ? `
+  const filaVacAparte = vacPeriodo.dias > 0 && vacPeriodo.valorDia > 0 && !sinCargaPrestacional && !esFiscalConSegSocial && !esFiscal ? `
       <tr><td colspan="2" style="font-size:11px;color:#5A5A7A;padding-top:0">Valor de las vacaciones: ${vacPeriodo.dias} día${vacPeriodo.dias !== 1 ? "s" : ""} × ${fmtMoney(vacPeriodo.valorDia)} = <b>${fmtMoney(vacPeriodo.valor)}</b>. Se paga con el desprendible de vacaciones (página siguiente); el neto de arriba no las incluye. El «Total a pagar» del final sí.</td></tr>` : "";
-  const vacAparte = !esPrestacionServicios && !esFiscalConSegSocial && !esFiscal ? vacacionesAparteDeNeto(vacPeriodo) : { dias: 0, valor: 0 };
+  const vacAparte = !sinCargaPrestacional && !esFiscalConSegSocial && !esFiscal ? vacacionesAparteDeNeto(vacPeriodo) : { dias: 0, valor: 0 };
   const totalAPagarReal = totalAPagarConVacaciones(liquidacion.netoAPagar, vacAparte.dias > 0 ? vacPeriodo : null);
-  const periodosVacQuincena = !esPrestacionServicios && vacPeriodo.dias > 0 ? periodosVacacionesEnRango(trabajador, liquidacion.inicio, liquidacion.fin) : [];
+  const periodosVacQuincena = !sinCargaPrestacional && vacPeriodo.dias > 0 ? periodosVacacionesEnRango(trabajador, liquidacion.inicio, liquidacion.fin) : [];
   const paginaVacaciones = periodosVacQuincena.length
     ? paginaDesprendiblePagoVacaciones({ tipoNomina, trabajador, periodos: periodosVacQuincena, inicio: liquidacion.inicio, fin: liquidacion.fin, periodoId: liquidacion.periodoId, nombreFallback: liquidacion.nombre })
     : "";
@@ -11376,7 +11392,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   const pensionVac = esFiscalConSegSocial ? Math.round(vacBruto * 0.04) : 0;
   const diasSueldoVac = Math.max(0, 15 - vacPeriodo.dias);
   const celda = (t, der, extra) => `<td style="padding:4px 0;text-align:${der ? "right" : "left"};${extra || ""}">${t}</td>`;
-  const cajaVacaciones = !esPrestacionServicios && vacPeriodo.dias > 0 && vacPeriodo.valorDia > 0 ? `
+  const cajaVacaciones = !sinCargaPrestacional && vacPeriodo.dias > 0 && vacPeriodo.valorDia > 0 ? `
     <div style="margin-top:14px;border:1.5px solid #2D9E6B;border-radius:10px;padding:12px 14px;background:#EBF7F2;color:#1A1A2E">
       <div style="font-weight:800;color:#1D7A50;font-size:13px;margin-bottom:6px">🏖️ Vacaciones de la quincena</div>
       <table style="width:100%;border-collapse:collapse;font-size:12.5px"><tbody>
@@ -11417,7 +11433,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
       <tr><td>Auxilio quincena</td><td style="text-align:right">${fmtMoney(liquidacion.auxilioQuincena)}</td></tr>${filaDescIncap}${filasIncap}`
     : liquidacion.pagoPorDia
     ? `
-      <tr><td>Días trabajados (huellero)</td><td style="text-align:right">${liquidacion.diasPagados == null ? "—" : liquidacion.diasPagados}</td></tr>
+      <tr><td>${liquidacion.diasEditados ? `Días pagados (huellero: ${liquidacion.diasHuellero == null ? "—" : liquidacion.diasHuellero}, corregidos a mano)` : "Días trabajados (huellero)"}</td><td style="text-align:right">${liquidacion.diasPagados == null ? "—" : liquidacion.diasPagados}</td></tr>
       <tr><td>Valor día</td><td style="text-align:right">${fmtMoney(liquidacion.valorDia)}</td></tr>
       <tr><td>Subtotal pago por día</td><td style="text-align:right">${fmtMoney(liquidacion.pagoDias)}</td></tr>${filaVacDias}${filaVacAparte}${filasIncap}`
     : `
@@ -11487,7 +11503,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
     <table class="sec-2col"><tbody>${filasPago}</tbody></table>
     ${cajaVacaciones}
     ${seccionAportesPatronales}
-    ${esPrestacionServicios ? "" : `
+    ${sinCargaPrestacional ? "" : `
     <div class="section-title">📦 Prestaciones sociales (provisión de esta quincena)</div>
     <table class="sec-2col"><tbody>
       <tr><td>Cesantías</td><td style="text-align:right">${fmtMoney(liquidacion.cesantiasPeriodo)}</td></tr>
@@ -11519,7 +11535,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
       <div class="total-card" style="background:#EBF7F2;color:#2D9E6B"><label>Neto a Pagar</label><div class="val">${fmtMoney(liquidacion.netoAPagar)}</div></div>
       ${vacAparte.valor > 0 ? `<div class="total-card" style="background:#EBF7F2;color:#2D9E6B"><label>+ Vacaciones (${vacAparte.dias} día${vacAparte.dias !== 1 ? "s" : ""})</label><div class="val">${fmtMoney(vacAparte.valor)}</div></div>
       <div class="total-card" style="grid-column:1 / -1;background:#1D7A50;color:#fff"><label>Total a pagar (neto + vacaciones)</label><div class="val">${fmtMoney(totalAPagarReal)}</div></div>` : ""}
-      ${esPrestacionServicios ? "" : `<div class="total-card" style="background:#F3EEF9;color:#7B5EA7"><label>Total Prestaciones Provisionadas</label><div class="val">${fmtMoney(totalPrestaciones)}</div></div>`}
+      ${sinCargaPrestacional ? "" : `<div class="total-card" style="background:#F3EEF9;color:#7B5EA7"><label>Total Prestaciones Provisionadas</label><div class="val">${fmtMoney(totalPrestaciones)}</div></div>`}
       ${totalCardAportesPatronales}
     </div>
     <div class="firma">
@@ -12067,6 +12083,291 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
           <div style={{ marginTop: 16 }}>
             {puedeAbrirQuincena ? (
               <Btn onClick={confirmarYGuardar} disabled={guardando}>
+                {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
+              </Btn>
+            ) : (
+              <div style={{ display: "inline-block", padding: "8px 12px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600 }}>
+                🔒 Solo quien tiene el permiso de abrir y cerrar quincenas puede confirmar y guardar la liquidación.
+              </div>
+            )}
+            {guardadoOk && <span style={{ marginLeft: 10, fontSize: 12, color: C.green, fontWeight: 700 }}>✅ Liquidación guardada.</span>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+// (2026-12-16, a pedido de Fredy) Nómina «Por días» -- quinto tipo, para personas ESPORÁDICAS sin carga prestacional: se les paga
+// (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
+// y bonificación puntual, menos los cobros de Bodega y las deducciones de seguros. Sin auxilio de transporte, sin seguridad social,
+// sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
+function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas }) {
+  const hoy = new Date();
+  const [anio, setAnio] = useState(String(hoy.getFullYear()));
+  const [mes, setMes] = useState(String(hoy.getMonth() + 1).padStart(2, "0"));
+  const [quincena, setQuincena] = useState(hoy.getDate() <= 15 ? "1" : "2");
+  const [resultados, setResultados] = useState(null); // null | [{trabajador, calculo}]
+  const [guardando, setGuardando] = useState(false);
+  const [guardadoOk, setGuardadoOk] = useState(false);
+  const [empresaFiltro, setEmpresaFiltro] = useState("");
+  const [busqueda, setBusqueda] = useState("");
+  const personas = trabajadores.filter((t) => t.tipoNomina === TIPO_POR_DIAS && t.activo !== false && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const periodoId = `${anio}-${mes}-Q${quincena}`;
+  const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
+  // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
+  // sigue sumando) -- se pueden borrar desde aquí, igual que en las otras nóminas.
+  const registrosHuerfanos = liquidaciones.filter((l) => {
+    if (l.periodoId !== periodoId) return false;
+    const t = trabajadores.find((tt) => tt.id === l.trabajadorId);
+    return t && t.tipoNomina !== TIPO_POR_DIAS;
+  });
+  const [confirmBorrarHuerfano, setConfirmBorrarHuerfano] = useState(null);
+  const [confirmAbrir, setConfirmAbrir] = useState(false);
+  const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("por_dias");
+  const [autAbrir, setAutAbrir] = useState(false);
+  const estaAbierta = periodoAbierto === periodoId;
+  const bloqueada = yaLiquidado && !estaAbierta; // ya confirmada: solo se ve, no se corrigen días
+  const { inicio, fin } = rangoQuincena(anio, mes, quincena);
+  useEffect(() => {
+    if (yaLiquidado && !estaAbierta) {
+      const idsPersonas = new Set(personas.map((t) => t.id));
+      setResultados(cargarLiquidacionesGuardadas(liquidaciones, trabajadores, periodoId).filter((r) => idsPersonas.has(r.trabajador.id)));
+    } else if (!yaLiquidado) {
+      setResultados(null);
+    }
+  }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, empresaFiltro]);
+
+  function calcular() {
+    const filas = personas.map((t) => {
+      // Días con marca en el huellero dentro de la quincena (se pueden corregir a mano en la tabla).
+      const nombreNorm = normalizarNombreHuellero(t.nombre);
+      const diasHuellero = (diasTrabajados || []).filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).length;
+      const horasDetalle = (horas || []).filter((h) => h.trabajadorId === t.id && h.fecha >= inicio && h.fecha <= fin);
+      const totalHoras = horasDetalle.reduce((s, h) => s + (Number(h.total) || 0), 0);
+      const horasCant = horasDetalle.reduce((s, h) => s + (Number(h.horas) || 0), 0);
+      const cobrosDetalle = cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin);
+      const descuentoCobros = sumaCobrosPendientes(cobrosDetalle);
+      const deduccionesDetalle = deduccionesActivasDeTrabajador(deduccionesTrabajador, t.id);
+      const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
+      const totalHorasExtra = sumaHorasExtraTrabajador(horasExtras, t.id, inicio, fin);
+      const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
+      const base = calcularLiquidacionPorDias({ valorDia: t.valorDia, diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
+      return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [] } };
+    });
+    setResultados(filas);
+    setGuardadoOk(false);
+  }
+  // Corregir a mano los días a pagar de una persona: se recalcula solo su fila.
+  function cambiarDias(trabajadorId, valor) {
+    setResultados((rs) => (rs || []).map((r) => (r.trabajador.id === trabajadorId ? { ...r, calculo: { ...r.calculo, ...calcularLiquidacionPorDias({ ...r.calculo, diasPagados: valor }) } } : r)));
+    setGuardadoOk(false);
+  }
+  const sinValorDia = resultados ? resultados.filter((r) => r.calculo.sinValorDia) : [];
+
+  async function confirmarYGuardar() {
+    if (!puedeAbrirQuincena) return;
+    if (!resultados || sinValorDia.length) return;
+    setGuardando(true);
+    try {
+      for (const { trabajador, calculo } of resultados) {
+        await onGuardarLiquidacion({
+          id: `${trabajador.id}__${periodoId}`,
+          periodoId, trabajadorId: trabajador.id, nombre: trabajador.nombre, tipoNomina: TIPO_POR_DIAS,
+          inicio, fin, ...calculo,
+          confirmadaEn: new Date().toISOString(),
+        });
+        if (calculo.descuentoCobros > 0 || (calculo.cobrosNoDescontados || []).length > 0) await onMarcarCobrosCobrados(trabajador.id, periodoId, fin, calculo.cobrosNoDescontados || []);
+      }
+      if (estaAbierta) setPeriodoAbierto("");
+      setGuardadoOk(true);
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  const totales = resultados ? resultados.reduce((s, r) => ({
+    neto: s.neto + r.calculo.netoAPagar,
+    dias: s.dias + (r.calculo.diasPagados || 0),
+    pagoDias: s.pagoDias + (r.calculo.pagoDias || 0),
+    totalHoras: s.totalHoras + (r.calculo.totalHoras || 0),
+    descuentoCobros: s.descuentoCobros + (r.calculo.descuentoCobros || 0),
+    descuentoDeducciones: s.descuentoDeducciones + (r.calculo.descuentoDeducciones || 0),
+    totalHorasExtra: s.totalHorasExtra + (r.calculo.totalHorasExtra || 0),
+    bonificacionPuntual: s.bonificacionPuntual + (r.calculo.bonificacionPuntual || 0),
+  }), { neto: 0, dias: 0, pagoDias: 0, totalHoras: 0, descuentoCobros: 0, descuentoDeducciones: 0, totalHorasExtra: 0, bonificacionPuntual: 0 }) : null;
+  const busquedaNorm = normalizarNombreParaComparar(busqueda);
+  const resultadosFiltrados = resultados && busquedaNorm ? resultados.filter((f) => normalizarNombreParaComparar(f.trabajador.nombre).includes(busquedaNorm)) : resultados;
+  function descargarRecibo(f) {
+    exportReciboLiquidacionHTML({ tipoNomina: TIPO_POR_DIAS, trabajador: f.trabajador, liquidacion: { ...f.calculo, periodoId, inicio, fin, nombre: f.trabajador.nombre, trabajadorId: f.trabajador.id, tipoNomina: TIPO_POR_DIAS } });
+  }
+  async function exportarExcel() {
+    const filas = resultadosFiltrados || [];
+    const t = filas.reduce((s, f) => ({
+      dias: s.dias + (f.calculo.diasPagados || 0), pagoDias: s.pagoDias + (f.calculo.pagoDias || 0), totalHoras: s.totalHoras + (f.calculo.totalHoras || 0),
+      totalHorasExtra: s.totalHorasExtra + (f.calculo.totalHorasExtra || 0), bonificacionPuntual: s.bonificacionPuntual + (f.calculo.bonificacionPuntual || 0),
+      descuentoCobros: s.descuentoCobros + (f.calculo.descuentoCobros || 0), descuentoDeducciones: s.descuentoDeducciones + (f.calculo.descuentoDeducciones || 0), neto: s.neto + f.calculo.netoAPagar,
+    }), { dias: 0, pagoDias: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, descuentoCobros: 0, descuentoDeducciones: 0, neto: 0 });
+    const encabezado = ["Nombre", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", "Descuento seguros", "Neto a pagar"];
+    const filasHoja = filas.map((f) => [f.trabajador.nombre, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, f.calculo.descuentoDeducciones, f.calculo.netoAPagar]);
+    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, t.descuentoDeducciones, t.neto]]);
+  }
+
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 780 }}>
+        Liquidación quincenal «Por días» (personas esporádicas, sin carga prestacional) — días trabajados × valor del día, más horas sueltas, horas extras y bonificación. Sin auxilio de transporte, sin seguridad social, sin cesantías, prima ni vacaciones. Se descuentan los cobros de Bodega y las deducciones de seguros que tenga pendientes. Los días salen del huellero; si no los marca, corrígelos en la tabla.
+      </div>
+      {personas.length === 0 && (
+        <div style={{ padding: "12px 16px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          Nadie tiene tipo de nómina «Por días» todavía. Ve a Trabajadores y asígnale ese tipo a quien corresponda.
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap" }}>
+        <Field label="Empresa (opcional, para filtrar)">
+          <div style={{ display: "flex", gap: 6 }}>
+            <Btn small variant={!empresaFiltro ? "primary" : "secondary"} onClick={() => setEmpresaFiltro("")}>Todas</Btn>
+            <Btn small variant={empresaFiltro === "YANKO" ? "primary" : "secondary"} onClick={() => setEmpresaFiltro("YANKO")}>Yanko</Btn>
+            <Btn small variant={empresaFiltro === "INDUTEX" ? "primary" : "secondary"} onClick={() => setEmpresaFiltro("INDUTEX")}>Indutex</Btn>
+          </div>
+        </Field>
+        <Field label="Año"><FInput type="number" value={anio} onChange={setAnio} /></Field>
+        <Field label="Mes">
+          <FSel value={mes} onChange={setMes} options={Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1).padStart(2, "0"), label: String(i + 1).padStart(2, "0") }))} />
+        </Field>
+        <Field label="Quincena">
+          <FSel value={quincena} onChange={setQuincena} options={[{ value: "1", label: "1 (días 1-15)" }, { value: "2", label: "2 (16-fin de mes)" }]} />
+        </Field>
+        <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
+      </div>
+
+      {yaLiquidado && estaAbierta && (
+        <div style={{ padding: "10px 14px", background: C.blueBg, borderRadius: 8, color: C.blue, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          🔓 Quincena abierta para editar ({periodoId}) — corrige lo que necesites y dale «🧮 Calcular» y «✅ Confirmar y guardar» de nuevo.
+        </div>
+      )}
+      {bloqueada && (
+        <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          <div>⚠ Esta quincena ({periodoId}) ya fue confirmada antes. Si vuelves a confirmar, se sobreescribe.</div>
+          {puedeAbrirQuincena && (
+            <div style={{ marginTop: 8 }}>
+              <Btn small variant="secondary" onClick={() => setConfirmAbrir(true)}>🔓 Abrir quincena para editar</Btn>
+            </div>
+          )}
+        </div>
+      )}
+      <AvisoQuincenaAbierta clave="por_dias" periodoId={periodoId} />
+      {autAbrir && (
+        <AutorizacionModal
+          accion="abrir_quincena"
+          periodoId={periodoId}
+          tipo="por_dias"
+          nombre={ETIQUETA_CLAVE_QUINCENA["por_dias"]}
+          detalle="Se devuelven a «Pendiente de cobrar» los cobros descontados en esta quincena. Queda abierta para todos hasta «Confirmar y guardar»."
+          onOk={async (aut) => { await onAbrirQuincena(liquidaciones.filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId), periodoId); setPeriodoAbierto(periodoId, aut); }}
+          onClose={() => setAutAbrir(false)}
+        />
+      )}
+      {confirmAbrir && (
+        <Modal title="Abrir quincena para editar" onClose={() => setConfirmAbrir(false)} width={460}>
+          <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
+            ¿Abrir la quincena <strong>{periodoId}</strong> para editarla? Esto revierte a <strong>«Pendiente de cobrar»</strong> todos los cobros de Bodega y manuales que quedaron marcados como cobrados al confirmar esta quincena, para que los puedas corregir.
+            <div style={{ marginTop: 10, color: C.slate, fontSize: 13 }}>Al volver a darle «Confirmar y guardar liquidación de la quincena», se vuelven a descontar (incluyendo cualquier cobro nuevo que se haya registrado mientras tanto).</div>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setConfirmAbrir(false)}>Cancelar</Btn>
+            {!!periodoAbierto && periodoAbierto !== periodoId && <span style={{ fontSize: 12, color: C.red, fontWeight: 700, alignSelf: "center" }}>Ya está abierta la {periodoAbierto}: confírmala primero.</span>}
+            <Btn disabled={!!periodoAbierto && periodoAbierto !== periodoId} onClick={() => { setConfirmAbrir(false); setAutAbrir(true); }}>Sí, abrir quincena</Btn>
+          </div>
+        </Modal>
+      )}
+
+      {registrosHuerfanos.length > 0 && (
+        <div style={{ padding: "10px 14px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          <div>⚠ Hay {registrosHuerfanos.length} registro(s) guardado(s) en esta quincena de persona(s) que ya cambiaron de tipo de nómina (ya no son «Por días»). Financiera los sigue sumando aquí: bórralos para que sus totales no se descuadren.</div>
+          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+            {registrosHuerfanos.map((l) => {
+              const t = trabajadores.find((tt) => tt.id === l.trabajadorId);
+              return (
+                <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 6, padding: "6px 10px", flexWrap: "wrap" }}>
+                  <span>{l.nombre || t?.nombre || "(trabajador)"} — ahora es <strong>{t?.tipoNomina || "sin tipo"}</strong> — {fmtMoney(l.netoAPagar)}</span>
+                  {puedeAbrirQuincena && <Btn small variant="danger" onClick={() => setConfirmBorrarHuerfano(l)}>🗑 Eliminar registro obsoleto</Btn>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {confirmBorrarHuerfano && (
+        <Modal title="Eliminar registro obsoleto" onClose={() => setConfirmBorrarHuerfano(null)} width={460}>
+          <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
+            ¿Eliminar el registro de <strong>{confirmBorrarHuerfano.nombre}</strong> guardado en «Por días» para la quincena <strong>{periodoId}</strong> ({fmtMoney(confirmBorrarHuerfano.netoAPagar)})?
+            <div style={{ marginTop: 10, color: C.slate, fontSize: 13 }}>Esta persona ya no es «Por días»: si ya le confirmaste su liquidación en su nómina actual, este registro viejo ya no hace falta y solo hace que Financiera sume de más.</div>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setConfirmBorrarHuerfano(null)}>Cancelar</Btn>
+            <Btn variant="danger" onClick={async () => { if (!puedeAbrirQuincena) return; await onEliminarLiquidacion(confirmBorrarHuerfano.id); setConfirmBorrarHuerfano(null); }}>Sí, eliminar</Btn>
+          </div>
+        </Modal>
+      )}
+
+      {resultados && (
+        <>
+          <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
+            <KPI icon="💵" label="Neto a pagar (total)" value={fmtMoney(totales.neto)} color={C.green} bg={C.greenBg} />
+            <KPI icon="📅" label="Días pagados" value={String(totales.dias)} color={C.blue} bg={C.blueBg} />
+            {totales.totalHorasExtra > 0 && <KPI icon="🕐" label="Horas Extras pagadas" value={fmtMoney(totales.totalHorasExtra)} color={C.amber} bg={C.amberBg} />}
+            {totales.bonificacionPuntual > 0 && <KPI icon="🎯" label="Bonificación puntual" value={fmtMoney(totales.bonificacionPuntual)} color={C.green} bg={C.greenBg} />}
+            <KPI icon="🔻" label="Descuento cobros de Bodega" value={fmtMoney(totales.descuentoCobros)} color={C.red} bg={C.redBg} />
+            <KPI icon="🛡️" label="Descuento seguros/deducciones" value={fmtMoney(totales.descuentoDeducciones)} color={C.red} bg={C.redBg} />
+          </div>
+          {sinValorDia.length > 0 && (
+            <div style={{ padding: "10px 14px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
+              ⚠ {sinValorDia.length === 1 ? "1 persona no tiene" : `${sinValorDia.length} personas no tienen`} valor del día: {sinValorDia.map((r) => r.trabajador.nombre).join(", ")}. Asígnalo en su ficha (Trabajadores), vuelve a darle «🧮 Calcular» y entonces puedes confirmar.
+            </div>
+          )}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
+            <div style={{ position: "relative", maxWidth: 280, flex: 1, minWidth: 220 }}>
+              <span style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", fontSize: 13, color: C.slate, pointerEvents: "none" }}>🔍</span>
+              <input
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                placeholder="Buscar trabajador..."
+                style={{ width: "100%", padding: "9px 12px 9px 30px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, fontFamily: "inherit", outline: "none" }}
+              />
+            </div>
+            <Btn variant="secondary" small onClick={exportarExcel} disabled={!resultadosFiltrados.length}>⬇ Exportar a Excel</Btn>
+          </div>
+          <Tabla
+            vacio="Sin resultados."
+            columnas={[
+              { key: "nombre", label: "Nombre", render: (f) => f.trabajador.nombre },
+              { key: "valorDia", label: "Valor día", align: "right", render: (f) => (f.calculo.sinValorDia ? <span style={{ color: C.red, fontWeight: 700 }}>Sin valor</span> : fmtMoney(f.calculo.valorDia)) },
+              { key: "diasHuellero", label: "Días (huellero)", align: "right", render: (f) => (f.calculo.diasHuellero == null ? "—" : f.calculo.diasHuellero) },
+              { key: "diasPagados", label: "Días a pagar", align: "right", render: (f) => (
+                bloqueada ? <span>{f.calculo.diasPagados}{f.calculo.diasEditados ? <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.blueBg, color: C.blue }}>editado</span> : null}</span> : (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, justifyContent: "flex-end" }}>
+                    <input type="number" min="0" max="16" step="1" value={f.calculo.diasPagados} aria-label={`Días a pagar de ${f.trabajador.nombre}`} onChange={(e) => cambiarDias(f.trabajador.id, e.target.value)} style={{ width: 62, padding: "4px 6px", border: `1.5px solid ${C.border}`, borderRadius: 6, fontSize: 12.5, textAlign: "right", fontFamily: "inherit" }} />
+                    {f.calculo.diasEditados ? <span style={{ padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.blueBg, color: C.blue }}>editado</span> : null}
+                  </span>
+                )) },
+              { key: "pagoDias", label: "Pago por días", align: "right", render: (f) => fmtMoney(f.calculo.pagoDias) },
+              { key: "totalHoras", label: "Horas sueltas", align: "right", render: (f) => (f.calculo.totalHoras || 0) > 0 ? fmtMoney(f.calculo.totalHoras) : <span style={{ color: C.slate }}>—</span> },
+              { key: "totalHorasExtra", label: "Horas Extra", align: "right", render: (f) => (f.calculo.totalHorasExtra || 0) > 0 ? <span style={{ color: C.amber, fontWeight: 700 }}>{fmtMoney(f.calculo.totalHorasExtra)}</span> : <span style={{ color: C.slate }}>—</span> },
+              { key: "bonificacionPuntual", label: "Bonificación", align: "right", render: (f) => (f.calculo.bonificacionPuntual || 0) > 0 ? <span style={{ color: C.green, fontWeight: 700 }}>{fmtMoney(f.calculo.bonificacionPuntual)}</span> : <span style={{ color: C.slate }}>—</span> },
+              { key: "descuentoCobros", label: "Descuento cobros Bodega", align: "right", render: (f) => f.calculo.descuentoCobros > 0 ? (
+                <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.cobrosDetalle || []).map((c) => `Lote ${c.numLote}: ${c.tipo || "cobro"} ${fmtMoney(c.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoCobros)}</span>
+              ) : <span style={{ color: C.slate }}>—</span> },
+              { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.calculo.descuentoDeducciones > 0 ? (
+                <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoDeducciones)}</span>
+              ) : <span style={{ color: C.slate }}>—</span> },
+              { key: "netoAPagar", label: "Neto a pagar", align: "right", render: (f) => <strong>{fmtMoney(f.calculo.netoAPagar)}</strong> },
+              { key: "recibo", label: "Recibo", align: "right", render: (f) => <Btn small variant="secondary" onClick={() => descargarRecibo(f)} disabled={f.calculo.sinValorDia}>🖨 Recibo</Btn> },
+            ]}
+            filas={resultadosFiltrados}
+          />
+          <div style={{ marginTop: 16 }}>
+            {puedeAbrirQuincena ? (
+              <Btn onClick={confirmarYGuardar} disabled={guardando || sinValorDia.length > 0}>
                 {guardando ? "Guardando..." : "✅ Confirmar y guardar liquidación de la quincena"}
               </Btn>
             ) : (
@@ -12974,7 +13275,7 @@ function costoTotalLiquidacion(l) {
     + (l.pensionEmpleador || 0) + (l.arlEmpleador || 0) + (l.cajaCompensacionEmpleador || 0) + (l.epsEmpleador || 0)
     + (l.cesantiasPeriodo || 0) + (l.interesesPeriodo || 0) + (l.primaPeriodo || 0) + (l.vacacionesPeriodo || 0);
 }
-function ReporteNominaPorAreaView({ trabajadores, liquidacionesF, liquidacionesFD, liquidacionesD, liquidacionesPS, causacionManual: causacionManualDocs }) {
+function ReporteNominaPorAreaView({ trabajadores, liquidacionesF, liquidacionesFD, liquidacionesD, liquidacionesPS, liquidacionesPD, causacionManual: causacionManualDocs }) {
   const hoy = new Date();
   const [tipoPeriodo, setTipoPeriodo] = useState("quincena"); // "quincena" | "mes"
   const [anio, setAnio] = useState(String(hoy.getFullYear()));
@@ -12992,6 +13293,7 @@ function ReporteNominaPorAreaView({ trabajadores, liquidacionesF, liquidacionesF
     ...liquidacionesFD.filter(enPeriodo).map((l) => ({ l, tipoNomina: "Fiscal Destajo" })),
     ...liquidacionesD.filter(enPeriodo).map((l) => ({ l, tipoNomina: "Destajo" })),
     ...(liquidacionesPS || []).filter(enPeriodo).map((l) => ({ l, tipoNomina: "Prestación de Servicios" })),
+    ...(liquidacionesPD || []).filter(enPeriodo).map((l) => ({ l, tipoNomina: TIPO_POR_DIAS })),
   ].map(({ l, tipoNomina }) => {
     const trabajador = trabajadores.find((t) => t.id === l.trabajadorId);
     // (2026-09-20, a pedido de Fredy) Producción/Causación + Bonificación/
@@ -13056,7 +13358,7 @@ function ReporteNominaPorAreaView({ trabajadores, liquidacionesF, liquidacionesF
   // del desglose por Área que ya existía, para responder rápido "cuánto
   // estamos pagando" separado por Fiscal / Fiscal Destajo / Destajo /
   // Prestación de Servicios, en el mismo Dashboard.
-  const gruposPorTipo = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"]
+  const gruposPorTipo = ["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios", TIPO_POR_DIAS]
     .map((tipoNomina) => {
       const filasTipo = filas.filter((f) => f.tipoNomina === tipoNomina);
       return { tipoNomina, trabajadores: filasTipo.length, neto: filasTipo.reduce((s, f) => s + f.netoAPagar, 0), costo: filasTipo.reduce((s, f) => s + f.costoTotal, 0) };
@@ -13162,7 +13464,7 @@ function ReporteNominaPorAreaView({ trabajadores, liquidacionesF, liquidacionesF
                     ) },
                     { key: "empleador", label: "Empleador" },
                     { key: "tipoNomina", label: "Tipo Nómina", render: (f) => (
-                      <span style={{ padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: f.tipoNomina === "Fiscal Destajo" ? C.violetBg : f.tipoNomina === "Destajo" ? C.amberBg : f.tipoNomina === "Prestación de Servicios" ? C.greenBg : C.blueBg, color: f.tipoNomina === "Fiscal Destajo" ? C.violet : f.tipoNomina === "Destajo" ? C.amber : f.tipoNomina === "Prestación de Servicios" ? C.green : C.blue }}>
+                      <span style={{ padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: f.tipoNomina === "Fiscal Destajo" ? C.violetBg : f.tipoNomina === "Destajo" ? C.amberBg : f.tipoNomina === "Prestación de Servicios" ? C.greenBg : f.tipoNomina === TIPO_POR_DIAS ? C.canvas : C.blueBg, color: f.tipoNomina === "Fiscal Destajo" ? C.violet : f.tipoNomina === "Destajo" ? C.amber : f.tipoNomina === "Prestación de Servicios" ? C.green : f.tipoNomina === TIPO_POR_DIAS ? C.slate : C.blue }}>
                         {f.tipoNomina}
                       </span>
                     ) },
@@ -13518,12 +13820,13 @@ function HistoricoBonificacionesView({ trabajadores, bonificaciones }) {
 // sola: cada vez que se confirma una quincena en cualquiera de las 4
 // nominas, aparece aca de inmediato (lee directo de las mismas 4
 // colecciones que ya usa Financiera, nunca recalcula nada por su cuenta).
-function HistorialQuincenasView({ liquidacionesF, liquidacionesFD, liquidacionesD, liquidacionesPS, trabajadores }) {
+function HistorialQuincenasView({ liquidacionesF, liquidacionesFD, liquidacionesD, liquidacionesPS, liquidacionesPD, trabajadores }) {
   const filasBase = [
     ...liquidacionesF.map((l) => ({ l, tipoNomina: "Fiscal" })),
     ...liquidacionesFD.map((l) => ({ l, tipoNomina: "Fiscal Destajo" })),
     ...liquidacionesD.map((l) => ({ l, tipoNomina: "Destajo" })),
     ...(liquidacionesPS || []).map((l) => ({ l, tipoNomina: "Prestación de Servicios" })),
+    ...(liquidacionesPD || []).map((l) => ({ l, tipoNomina: TIPO_POR_DIAS })),
   ].map(({ l, tipoNomina }) => {
     const trabajador = trabajadores.find((t) => t.id === l.trabajadorId);
     return {
@@ -13609,7 +13912,7 @@ function HistorialQuincenasView({ liquidacionesF, liquidacionesFD, liquidaciones
           <FSel value={periodoFiltro} onChange={setPeriodoFiltro} options={periodos} placeholder="Todos los períodos" />
         </Field>
         <Field label="Tipo de Nómina">
-          <FSel value={tipoFiltro} onChange={setTipoFiltro} options={["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios"]} placeholder="Todos los tipos" />
+          <FSel value={tipoFiltro} onChange={setTipoFiltro} options={["Fiscal", "Fiscal Destajo", "Destajo", "Prestación de Servicios", TIPO_POR_DIAS]} placeholder="Todos los tipos" />
         </Field>
         <Field label="Área">
           <FSel value={areaFiltro} onChange={setAreaFiltro} options={areas} placeholder="Todas las áreas" />
@@ -13655,7 +13958,7 @@ function HistorialQuincenasView({ liquidacionesF, liquidacionesFD, liquidaciones
               { key: "area", label: "Área" },
               { key: "empleador", label: "Empleador" },
               { key: "tipoNomina", label: "Tipo Nómina", render: (f) => (
-                <span style={{ padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: f.tipoNomina === "Fiscal Destajo" ? C.violetBg : f.tipoNomina === "Destajo" ? C.amberBg : f.tipoNomina === "Prestación de Servicios" ? C.greenBg : C.blueBg, color: f.tipoNomina === "Fiscal Destajo" ? C.violet : f.tipoNomina === "Destajo" ? C.amber : f.tipoNomina === "Prestación de Servicios" ? C.green : C.blue }}>
+                <span style={{ padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: f.tipoNomina === "Fiscal Destajo" ? C.violetBg : f.tipoNomina === "Destajo" ? C.amberBg : f.tipoNomina === "Prestación de Servicios" ? C.greenBg : f.tipoNomina === TIPO_POR_DIAS ? C.canvas : C.blueBg, color: f.tipoNomina === "Fiscal Destajo" ? C.violet : f.tipoNomina === "Destajo" ? C.amber : f.tipoNomina === "Prestación de Servicios" ? C.green : f.tipoNomina === TIPO_POR_DIAS ? C.slate : C.blue }}>
                   {f.tipoNomina}
                 </span>
               ) },
@@ -18839,6 +19142,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [liquidacionesFD, setLiquidacionesFD] = useState([]);
   const [liquidacionesD, setLiquidacionesD] = useState([]);
   const [liquidacionesPS, setLiquidacionesPS] = useState([]);
+  const [liquidacionesPD, setLiquidacionesPD] = useState([]);
   const [liquidacionesRetiro, setLiquidacionesRetiro] = useState([]);
   const [prestamos, setPrestamos] = useState([]);
   // (2026-09-18, a pedido de Fredy) Deducciones de seguros/funeraria/etc.
@@ -18913,6 +19217,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_fiscal_destajo_liquidaciones"), (snap) => setLiquidacionesFD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_destajo_liquidaciones"), (snap) => setLiquidacionesD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_prestacion_servicios_liquidaciones"), (snap) => setLiquidacionesPS(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
+      onSnapshot(collection(db, "nomina_por_dias_liquidaciones"), (snap) => setLiquidacionesPD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (snap) => setLiquidacionesRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_prestamos"), (snap) => setPrestamos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_conceptos_deduccion"), (snap) => setConceptosDeduccion(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -19198,6 +19503,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
             { id: "fiscal_destajo", icon: "💼", label: "Nómina Fiscal Destajo" },
             { id: "destajo", icon: "💼", label: "Nómina Destajo" },
             { id: "prestacion_servicios", icon: "🤝", label: "Nómina Prestación de Servicios" },
+            { id: "por_dias", icon: "📅", label: "Nómina Por Días" },
           ] },
       ];
   // Versión "aplanada" del menú (sin grupos) — sirve para buscar el label
@@ -19585,6 +19891,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   async function guardarLiquidacionFD(l) { await fsSave("nomina_fiscal_destajo_liquidaciones", l.id, l); }
   async function guardarLiquidacionD(l) { await fsSave("nomina_destajo_liquidaciones", l.id, l); }
   async function guardarLiquidacionPS(l) { await fsSave("nomina_prestacion_servicios_liquidaciones", l.id, l); }
+  async function guardarLiquidacionPD(l) { await fsSave("nomina_por_dias_liquidaciones", l.id, l); }
   // (2026-09-22, a pedido de Fredy) Borrar un registro de liquidacion
   // 'huerfano' -- ver comentario junto a registrosHuerfanos en cada vista de
   // Nomina mas arriba (queda de un trabajador que ya cambio de tipo de
@@ -19593,6 +19900,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   async function eliminarLiquidacionFD(id) { await fsDelete("nomina_fiscal_destajo_liquidaciones", id); }
   async function eliminarLiquidacionD(id) { await fsDelete("nomina_destajo_liquidaciones", id); }
   async function eliminarLiquidacionPS(id) { await fsDelete("nomina_prestacion_servicios_liquidaciones", id); }
+  async function eliminarLiquidacionPD(id) { await fsDelete("nomina_por_dias_liquidaciones", id); }
   async function guardarLiquidacionRetiro(l) { await fsSave("nomina_liquidaciones_retiro", l.id, l); }
   // (2026-09-26, a pedido de Fredy) Borrar una liquidacion de retiro del
   // Historial -- pensado para corregir duplicados (por ejemplo si se guardo
@@ -19975,8 +20283,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "bonificaciones" && !soloNovedades && <RegistrarBonificacionView trabajadores={trabajadoresVisibles} bonificaciones={bonificaciones} currentUser={currentUser} onGuardar={guardarBonificacion} onBorrar={borrarBonificacion} isAdmin={isAdmin} puedeEditarBonificacion={isAdmin || !!puedeEditarBonificacion} />}
           {subView === "resumen" && !soloNovedades && <ResumenSemanalView sinCorreo={!!areaLider} trabajadores={trabajadoresVisibles} produccion={produccionVisible} horas={horasVisibles} isAdmin={isAdmin} areasNomina={areasNomina} puedeCerrarQuincena={isAdmin || !!puedeCerrarQuincena} cierres={cierres} onCerrar={guardarCierre} onReabrir={reabrirCierre} lotesConCobros={lotesConCobrosTotal} ajustesDestajo={ajustesDestajo} causacionManual={causacionManual} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} />}
           {subView === "historico_cierres" && !soloNovedades && <HistoricoCierresView cierres={cierres} isAdmin={isAdmin} onEliminar={reabrirCierre} />}
-          {subView === "historial_quincenas" && !areaLider && !soloNovedades && <HistorialQuincenasView liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} trabajadores={trabajadores} />}
-          {subView === "reporte_area" && !areaLider && !soloNovedades && <ReporteNominaPorAreaView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} causacionManual={causacionManual} />}
+          {subView === "historial_quincenas" && !areaLider && !soloNovedades && <HistorialQuincenasView liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} liquidacionesPD={liquidacionesPD} trabajadores={trabajadores} />}
+          {subView === "reporte_area" && !areaLider && !soloNovedades && <ReporteNominaPorAreaView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} liquidacionesPS={liquidacionesPS} liquidacionesPD={liquidacionesPD} causacionManual={causacionManual} />}
           {subView === "trabajadores" && !areaLider && !soloNovedades && <TrabajadoresView trabajadores={trabajadores} isAdmin={isAdminCatalogos} onSave={guardarTrabajador} onDelete={borrarTrabajador} areasNomina={areasNomina} areasTNS={areasTNS} zonasNomina={zonasNomina} tiposContrato={tiposContrato} onSaveArea={guardarAreaNomina} onSaveZona={guardarZonaNomina} turnos={turnos} gruposTrabajo={gruposTrabajo} />}
           {subView === "cumpleanos" && !areaLider && <CumpleanosView db={db} trabajadores={trabajadores} />}
           {subView === "vacaciones" && !areaLider && <VacacionesView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} areasNomina={areasNomina} turnos={turnos} liquidacionesRetiro={liquidacionesRetiro} />}
@@ -20018,6 +20326,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_fiscal_destajo" && !areaLider && !soloNovedades && <HistorialFiscalDestajoView liquidaciones={liquidacionesFD} trabajadores={trabajadores} />}
           {subView === "prestacion_servicios" && !areaLider && !soloNovedades && <NominaPrestacionServicioView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPS} onGuardarLiquidacion={guardarLiquidacionPS} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPS} />}
           {subView === "historial_prestacion_servicios" && !areaLider && !soloNovedades && <HistorialPrestacionServicioView liquidaciones={liquidacionesPS} trabajadores={trabajadores} />}
+          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} />}
           {subView === "destajo" && !areaLider && !soloNovedades && <NominaDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} produccion={produccion} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} ajustesDestajo={ajustesDestajo} onGuardarAjusteDestajo={guardarAjusteDestajo} puedeAjustarDestajo={isAdmin || !!puedeAjustarDestajo} horas={horas} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionD} />}
           {subView === "historial_destajo" && !areaLider && !soloNovedades && <HistorialDestajoView liquidaciones={liquidacionesD} trabajadores={trabajadores} />}
           {subView === "deducciones" && !areaLider && !soloNovedades && <DeduccionesNominaView lotesConCobros={lotesConCobrosTotal} trabajadores={trabajadores} puedeAgregarCobrosManual={isAdmin || !!puedeAgregarCobrosManual} onAgregarCobroManual={agregarCobroManual} isAdmin={isAdmin} onBorrarCobroManual={borrarCobroManual} onRevertirCobro={revertirCobroAPendiente} onMarcarCobroManual={marcarCobroComoCobradoManual} liquidaciones={[...liquidacionesF.map((l) => ({ ...l, _tipoNomina: "Fiscal" })), ...liquidacionesFD.map((l) => ({ ...l, _tipoNomina: "Fiscal destajo" })), ...liquidacionesD.map((l) => ({ ...l, _tipoNomina: "Destajo" })), ...liquidacionesPS.map((l) => ({ ...l, _tipoNomina: "Prestación de servicios" }))]} onRepararCobros={repararCobrosMarcadosMal} onSincronizarPermisos={sincronizarPermisosHoras} />}

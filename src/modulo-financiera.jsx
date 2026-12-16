@@ -211,6 +211,7 @@ const FORMA_PAGO_POR_TIPO = {
   "Fiscal Destajo": "Efectivo",
   "Destajo": "Efectivo",
   "Prestación de Servicios": "Efectivo",
+  "Por días": "Efectivo", // (2026-12-16) esporádicos, sin carga prestacional
 };
 const EMPLEADORES_COLUMNAS = ["YANKO", "INDUTEX"];
 // ═══════════════════════════════════════════════════════════════════════════
@@ -865,6 +866,7 @@ function PagoNominaView({ currentUser }) {
   const [liquidacionesFD, setLiquidacionesFD] = useState([]);
   const [liquidacionesD, setLiquidacionesD] = useState([]);
   const [liquidacionesPS, setLiquidacionesPS] = useState([]);
+  const [liquidacionesPD, setLiquidacionesPD] = useState([]);
   const [loading, setLoading] = useState(true);
   // (2026-09-19, a pedido de Fredy) "Registrar pago" -- pagos ya hechos,
   // guardados en su propia colección `financiera_pagos` (no toca las
@@ -886,6 +888,7 @@ function PagoNominaView({ currentUser }) {
       onSnapshot(collection(db, "nomina_fiscal_destajo_liquidaciones"), (snap) => setLiquidacionesFD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_destajo_liquidaciones"), (snap) => setLiquidacionesD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_prestacion_servicios_liquidaciones"), (snap) => setLiquidacionesPS(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
+      onSnapshot(collection(db, "nomina_por_dias_liquidaciones"), (snap) => setLiquidacionesPD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "financiera_pagos"), (snap) => setPagos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
     ];
     return () => unsubs.forEach((u) => u());
@@ -900,6 +903,7 @@ function PagoNominaView({ currentUser }) {
     { tipo: "Fiscal Destajo", liquidaciones: liquidacionesFD.filter(enPeriodo), color: C.violet, bg: C.violetBg },
     { tipo: "Destajo", liquidaciones: liquidacionesD.filter(enPeriodo), color: C.amber, bg: C.amberBg },
     { tipo: "Prestación de Servicios", liquidaciones: liquidacionesPS.filter(enPeriodo), color: C.green, bg: C.greenBg },
+    { tipo: "Por días", liquidaciones: liquidacionesPD.filter(enPeriodo), color: C.slate, bg: C.canvas },
   ].map((g) => ({
     ...g,
     neto: g.liquidaciones.reduce((s, l) => s + (l.netoAPagar || 0), 0),

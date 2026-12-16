@@ -6,6 +6,7 @@
 // Lo que producen los trabajadores de destajo (y Fiscal Destajo) YA entra como costo directo del lote, así que
 // aquí solo cuenta la diferencia entre lo que se les pagó y lo que produjeron, más su provisión.
 import { normTexto, parseNumero } from "./centro-costo-historico-parser";
+import { TIPO_POR_DIAS } from "./nomina-por-dias";
 import { calcularEquiposCorte } from "./corte-equipos";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 
@@ -208,7 +209,7 @@ export function resumenFiscal(liquidaciones, fichas, areasFuera, excepciones) {
     // Solo quincenas CONFIRMADAS: las estimadas (día a día) no cuentan como quincena cerrada.
     quincenas: [...new Set(lista.filter((l) => !l.estimada && (!l.tipoNomina || l.tipoNomina === TIPO_FISCAL)).map((l) => l.periodoId).filter(Boolean))].sort(),
     estimado: { total: suma(estimadas), personas: personas(estimadas), fraccion: estimadas.reduce((m, l) => Math.max(m, factorLiquidacion(l)), 0), todo: suma(lista.filter((l) => l.estimada)) },
-    porTipo: [TIPO_FISCAL, TIPO_FISCAL_DESTAJO, TIPO_PRESTACION].map((t) => { const c = cuenta.filter((l) => (l.tipoNomina || TIPO_FISCAL) === t); const n = noCuenta.filter((l) => (l.tipoNomina || TIPO_FISCAL) === t); return { tipo: t, total: suma(c), personas: personas(c), fueraTotal: suma(n), fueraPersonas: personas(n) }; }),
+    porTipo: [TIPO_FISCAL, TIPO_FISCAL_DESTAJO, TIPO_PRESTACION, TIPO_POR_DIAS].map((t) => { const c = cuenta.filter((l) => (l.tipoNomina || TIPO_FISCAL) === t); const n = noCuenta.filter((l) => (l.tipoNomina || TIPO_FISCAL) === t); return { tipo: t, total: suma(c), personas: personas(c), fueraTotal: suma(n), fueraPersonas: personas(n) }; }),
     fuera: { total: suma(noCuenta), personas: personas(noCuenta) },
     totalTodo: suma(lista),
   };
