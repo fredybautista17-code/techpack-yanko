@@ -14970,7 +14970,9 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           const cierre = new Map();
           const consultados = new Set();
           const tareasCierre = [];
-          sucursales.forEach((sucursal) => [{ ini: "2205", fin: "233599" }, { ini: "1330", fin: "133099" }].forEach((rg) => tareasCierre.push({ sucursal, rg })));
+          // (2026-12-17) Rangos angostos como los de la lista de proveedores (2205, 2335 y 1330 por separado): con el rango combinado 2205-2335 TNS devolvía
+          // pocos terceros y el proveedor salía con saldo 0 (caso Arte Impreso).
+          sucursales.forEach((sucursal) => [{ ini: "2205", fin: "220599", clave: "2205" }, { ini: "2335", fin: "233599", clave: "2205" }, { ini: "1330", fin: "133099", clave: "1330" }].forEach((rg) => tareasCierre.push({ sucursal, rg })));
           // Si el rango largo falla (tiempo o rechazo de TNS) se repite solo con el año anterior: también trae el saldo con el que se empezó el año.
           const cierreIniCorto = `${cierreFin.slice(0, 4)}-01-01`;
           const erroresCierre = [];
@@ -14982,7 +14984,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           const hayTerceros = (hojas) => hojas.some((c) => Array.isArray(c.terceros) && c.terceros.length > 0);
           let halladoNit2205 = false;
           const resCierre = await Promise.all(tareasCierre.map(async (t) => {
-            const es2205 = t.rg.ini === "2205";
+            const es2205 = t.rg.clave === "2205";
             let larga = null;
             try {
               larga = await pedirCierre(t, cierreIni);
@@ -15002,8 +15004,11 @@ exports.getMovimientosProveedorTNS = onCallAuth(
             if (alguna) erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS devolvió el balance del cierre vacío`);
             return { t, hojas: null };
           }));
-          const VERSION_SALDO_INICIAL = "2026-12-17b";
+          const VERSION_SALDO_INICIAL = "2026-12-17c";
           const diagCierre = [];
+          const esperadas = new Map();
+          const okPorClave = new Map();
+          tareasCierre.forEach((t) => esperadas.set(`${t.sucursal}|${t.rg.clave}`, (esperadas.get(`${t.sucursal}|${t.rg.clave}`) || 0) + 1));
           resCierre.forEach(({ t, hojas, usado }) => {
             if (!hojas) { diagCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS no respondió`); return; }
             {
@@ -15016,7 +15021,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
               });
               diagCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: rango ${usado}, ${hojas.length} cuenta(s) y ${nTer} tercero(s); proveedor ${valor === null ? "no aparece" : `saldo ${Math.round(valor).toLocaleString("es-CO")}`}`);
             }
-            consultados.add(`${t.sucursal}|${t.rg.ini}`);
+            okPorClave.set(`${t.sucursal}|${t.rg.clave}`, (okPorClave.get(`${t.sucursal}|${t.rg.clave}`) || 0) + 1);
             hojas.forEach((c) => {
               const codigo = String(c.codigo || "").replace(/\D/g, "");
               if (!/^(2205|2335|1330)/.test(codigo)) return;
@@ -15026,6 +15031,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
               });
             });
           });
+          okPorClave.forEach((n, k) => { if (n === esperadas.get(k)) consultados.add(k); });
           // Si el cierre del año anterior salió en cero, el saldo inicial se calcula con el acumulado de hoy (consulta de 5 años que sí usa la lista
           // de proveedores) menos lo que se movió este año: saldo al 1 de enero = saldo de hoy − (débitos − créditos del año).
           let origenSaldo = "cierre";
