@@ -9210,7 +9210,10 @@ const MOTIVOS_SIN_AUXILIO_TRANSPORTE = ["Vacaciones", "Licencia No Remunerada", 
 // efectivamente trabajado), pero a diferencia de los motivos de arriba se cuentan por dias de CALENDARIO (sabados, domingos y festivos
 // dentro de la ausencia incluidos): cada dia descuenta auxilio mensual / 30. El sueldo NO se toca. Si un dia queda cubierto por dos
 // ausencias (ej. Incapacidad dentro de Vacaciones) cuenta una sola vez.
-const MOTIVOS_SIN_AUXILIO_CALENDARIO = ["Incapacidad", "Licencia Remunerada"];
+// (2026-12-17, a pedido de Fredy -- caso Hubert, vacaciones del 3 al 15 de dic. salian con 8 dias sin auxilio en vez de 13) Vacaciones, Licencia
+// Maternidad/Paternidad y Luto tambien descuentan el auxilio por dias de CALENDARIO (sabados, domingos y festivos incluidos): el auxilio solo se
+// paga por los dias efectivamente trabajados. Esto NO cambia el conteo de dias de vacaciones del modulo Vacaciones (solo lunes a viernes).
+const MOTIVOS_SIN_AUXILIO_CALENDARIO = ["Incapacidad", "Licencia Remunerada", "Vacaciones", "Licencia Maternidad/Paternidad", "Luto"];
 // (2026-10-30, a pedido de Fredy -- RRHH) Incapacidades: el devengado de cada dia incapacitado NO puede ser inferior al salario minimo
 // diario (SMMLV/30). Origen "General" (enfermedad comun): dias 1-2 a cargo de la EMPRESA y dias 3+ a cargo de la EPS (66,67 % hasta el dia 90,
 // 50 % del 91 en adelante). Origen "Laboral" (accidente / enfermedad laboral): el dia 1 lo paga la empresa y desde el dia 2 la ARL, al 100 %.
@@ -9327,8 +9330,7 @@ function diasSinAuxilioDeAusencias(ausencias, trabajador, turno, inicio, fin) {
       if (fecha < inicio || fecha > finEf) return;
       if (calendario && fecha.slice(8, 10) === "31") return;
       if (!calendario && !diaEsperado(fecha, turno)) return;
-      // (2026-11-12, a pedido de Fredy) En VACACIONES el sabado nunca cuenta (arreglo interno de la fabrica): tampoco descuenta auxilio de transporte.
-      if (a.motivo === "Vacaciones" && new Date(fecha + "T00:00:00").getDay() === 6) return;
+      // (2026-12-17) Ya no se excluye el sabado de las vacaciones para el auxilio: se descuenta por dias de calendario (ver MOTIVOS_SIN_AUXILIO_CALENDARIO).
       dias.add(fecha);
     });
   });
