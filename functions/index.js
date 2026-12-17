@@ -14989,21 +14989,33 @@ exports.getMovimientosProveedorTNS = onCallAuth(
             } catch (e1) {
               erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIni} a ${cierreFin}: ${String(e1?.message || e1).slice(0, 160)}`);
             }
-            if (larga && (!es2205 || hallaNit(larga))) { if (es2205) halladoNit2205 = true; return { t, hojas: larga }; }
+            if (larga && (!es2205 || hallaNit(larga))) { if (es2205) halladoNit2205 = true; return { t, hojas: larga, usado: `${cierreIni} a ${cierreFin}` }; }
             let corta = null;
             try {
               corta = await pedirCierre(t, cierreIniCorto);
             } catch (e2) {
               erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIniCorto} a ${cierreFin}: ${String(e2?.message || e2).slice(0, 160)}`);
             }
-            if (corta && (!es2205 || hallaNit(corta))) { if (es2205) halladoNit2205 = true; return { t, hojas: corta }; }
+            if (corta && (!es2205 || hallaNit(corta))) { if (es2205) halladoNit2205 = true; return { t, hojas: corta, usado: `${cierreIniCorto} a ${cierreFin}` }; }
             const alguna = corta || larga;
-            if (alguna && hayTerceros(alguna)) return { t, hojas: alguna };
+            if (alguna && hayTerceros(alguna)) return { t, hojas: alguna, usado: corta ? `${cierreIniCorto} a ${cierreFin}` : `${cierreIni} a ${cierreFin}` };
             if (alguna) erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS devolvió el balance del cierre vacío`);
             return { t, hojas: null };
           }));
-          resCierre.forEach(({ t, hojas }) => {
-            if (!hojas) return;
+          const VERSION_SALDO_INICIAL = "2026-12-17b";
+          const diagCierre = [];
+          resCierre.forEach(({ t, hojas, usado }) => {
+            if (!hojas) { diagCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS no respondió`); return; }
+            {
+              let nTer = 0; let valor = null;
+              hojas.forEach((c) => {
+                const terc = Array.isArray(c.terceros) ? c.terceros : [];
+                nTer += terc.length;
+                if (!/^(2205|2335|1330)/.test(String(c.codigo || "").replace(/\D/g, ""))) return;
+                terc.forEach((tt) => { if (baseNitTNS(tt).startsWith(nit)) valor = (valor || 0) + numeroTNS(tt.nuevoSaldo); });
+              });
+              diagCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: rango ${usado}, ${hojas.length} cuenta(s) y ${nTer} tercero(s); proveedor ${valor === null ? "no aparece" : `saldo ${Math.round(valor).toLocaleString("es-CO")}`}`);
+            }
             consultados.add(`${t.sucursal}|${t.rg.ini}`);
             hojas.forEach((c) => {
               const codigo = String(c.codigo || "").replace(/\D/g, "");
@@ -15014,9 +15026,51 @@ exports.getMovimientosProveedorTNS = onCallAuth(
               });
             });
           });
+          // Si el cierre del año anterior salió en cero, el saldo inicial se calcula con el acumulado de hoy (consulta de 5 años que sí usa la lista
+          // de proveedores) menos lo que se movió este año: saldo al 1 de enero = saldo de hoy − (débitos − créditos del año).
+          let origenSaldo = "cierre";
+          const sumaCierre = [...cierre.values()].reduce((tt, v) => tt + Math.abs(v), 0);
+          if (sumaCierre < 1 && [...consultados].some((k) => k.endsWith("|2205"))) {
+            try {
+              const acum = new Map();
+              await Promise.all(tareasCierre.map(async (t) => {
+                try {
+                  const hojas = await ingresosTnsCuentasBalance({ empresa, sucursal: t.sucursal, fechaInicial: cierreIni, fechaFinal, cuentaInicial: t.rg.ini, cuentaFinal: t.rg.fin });
+                  hojas.forEach((c) => {
+                    const codigo = String(c.codigo || "").replace(/\D/g, "");
+                    if (!/^(2205|2335|1330)/.test(codigo)) return;
+                    (Array.isArray(c.terceros) ? c.terceros : []).forEach((tt) => {
+                      if (!baseNitTNS(tt).startsWith(nit)) return;
+                      acum.set(`${t.sucursal}|${codigo}`, (acum.get(`${t.sucursal}|${codigo}`) || 0) + numeroTNS(tt.nuevoSaldo));
+                    });
+                  });
+                } catch (eA) {
+                  diagCierre.push(`acumulado suc. ${t.sucursal} cuentas ${t.rg.ini}: ${String(eA?.message || eA).slice(0, 120)}`);
+                }
+              }));
+              const porClaveF = new Map();
+              filas.forEach((f) => { const k = `${f.sucursal}|${f.codigoCuenta}`; if (!porClaveF.has(k)) porClaveF.set(k, []); porClaveF.get(k).push(f); });
+              const derivado = new Map();
+              acum.forEach((val, k) => {
+                const lista = porClaveF.get(k);
+                if (!lista) return;
+                lista.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+                const prim = lista[0];
+                const ult = lista[lista.length - 1];
+                derivado.set(k, val - (ult.saldo - (prim.saldo - prim.debito + prim.credito)));
+              });
+              diagCierre.push(`acumulado de hoy (${cierreIni} a ${fechaFinal}): ${[...acum.entries()].map(([k, v]) => `${k} ${Math.round(v).toLocaleString("es-CO")}`).join("; ") || "el proveedor no aparece"}`);
+              if ([...derivado.values()].reduce((tt, v) => tt + Math.abs(v), 0) >= 1) {
+                derivado.forEach((v, k) => cierre.set(k, v));
+                origenSaldo = "acumulado";
+              }
+            } catch (eD) {
+              diagCierre.push(`acumulado: ${String(eD?.message || eD).slice(0, 120)}`);
+            }
+          }
           const r = aplicarSaldoInicialResumenTNS({ filas, cierre, consultados, fechaInicial });
           r.nuevas.forEach((x) => filas.push(x));
-          saldoInicialInfo = { ...r.info, motivos: r.info.disponible ? [] : erroresCierre.slice(0, 4), sinHallazgo: !!r.info.disponible && !halladoNit2205 };
+          saldoInicialInfo = { ...r.info, motivos: r.info.disponible ? [] : erroresCierre.slice(0, 4), sinHallazgo: !!r.info.disponible && !halladoNit2205 && origenSaldo !== "acumulado", origen: origenSaldo, version: VERSION_SALDO_INICIAL, diagnostico: diagCierre.slice(0, 10) };
         }
       }
       filas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));

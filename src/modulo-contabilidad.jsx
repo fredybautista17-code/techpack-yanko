@@ -6130,6 +6130,12 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                 const creditos = filasRes.filter((f) => !f.esSaldoInicial).reduce((t, f) => t + (Number(f.credito) || 0), 0);
                 const debitos = filasRes.filter((f) => !f.esSaldoInicial).reduce((t, f) => t + (Number(f.debito) || 0), 0);
                 const si = m.data.saldoInicial;
+                const detTec = si ? (
+                  <div style={{ padding: "6px 12px", fontSize: 10.5, color: C.slate, lineHeight: 1.5, borderTop: `1px solid ${C.border}`, fontFamily: "monospace", wordBreak: "break-word" }}>
+                    Detalle técnico · función {si.version ? `v${si.version}` : "versión anterior (falta publicar la función getMovimientosProveedorTNS)"}
+                    {(Array.isArray(si.diagnostico) ? si.diagnostico : []).map((x, i) => <div key={i}>{x}</div>)}
+                  </div>
+                ) : null;
                 const busint = resumenF ? resumenF.saldo : null;
                 const hayBusint = busint !== null && busint !== undefined;
                 const dif = hayBusint ? busint - seDebeTns : 0;
@@ -6149,11 +6155,17 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                       {hayBusint && (cuadra
                         ? filaCuadre(`✓ Cuadra con Busint (${fmtCOP(busint)})`, "Diferencia $0", { background: C.greenBg, color: C.green, borderBottom: "none", fontWeight: 800 })
                         : filaCuadre(`Busint dice ${fmtCOP(busint)}`, `Diferencia ${fmtCOP(Math.abs(dif))}`, { background: C.amberBg, color: C.amber, borderBottom: "none", fontWeight: 800 }))}
+                      {si.origen === "acumulado" && (
+                        <div style={{ padding: "6px 12px", fontSize: 11, color: C.slate, lineHeight: 1.5, borderTop: `1px solid ${C.border}` }}>
+                          <b>Saldo al 1 de enero calculado con el acumulado de TNS:</b> el cierre del año anterior llegó en $0, así que se tomó el saldo de hoy según TNS y se le quitó lo movido este año. Si no cuadra con Busint, la diferencia viene de la contabilidad anterior a este año.
+                        </div>
+                      )}
                       {si.sinHallazgo && (
                         <div style={{ padding: "6px 12px", fontSize: 11, color: C.slate, lineHeight: 1.5, borderTop: `1px solid ${C.border}` }}>
                           <b>Ojo:</b> TNS respondió el balance del año anterior pero sin este proveedor (se probó con 5 años y con solo el año anterior). Si de verdad se le debía algo al empezar el año, ese saldo no llegó y el $0 de arriba no es real: compáralo con el Libro Auxiliar de TNS.
                         </div>
                       )}
+                      {detTec}
                     </div>
                   );
                 }
@@ -6163,6 +6175,7 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                   <div style={{ marginTop: 6, fontSize: 11, color: C.slate, lineHeight: 1.5 }}>
                     <b>Por qué no se pudo:</b> {motivos.length ? "TNS no devolvió el saldo del año anterior." : "TNS no devolvió el saldo del año anterior (sin mensaje de error)."}
                     {motivos.map((x, i) => <div key={i} style={{ fontFamily: "monospace", wordBreak: "break-word" }}>{x}</div>)}
+                    {detTec}
                   </div>
                 ) : null;
                 if (!hayBusint) return si ? <div style={{ marginTop: 10, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 12, color: C.ink }}><b>Sin el saldo al 1 de enero.</b> Los saldos de arriba empiezan en cero porque TNS no entregó lo que ya se debía al empezar el año.{avisoMotivo}</div> : null;
