@@ -24,6 +24,7 @@ import { consultarBalanceTNS } from "./auditoria-nomina-tns";
 import { vacacionesAparteDeNeto, totalAPagarConVacaciones } from "./nomina-total-con-vacaciones";
 import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./nomina-por-dias";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
+import { RetiroLoteView } from "./retiro-lote";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
@@ -127,7 +128,7 @@ async function descargarExcel(nombreArchivo, nombreHoja, aoa) {
   XLSX.writeFile(wb, nombreArchivo);
 }
 // ─── TOKENS (mismos de los demás módulos, para mantener el mismo look) ────────
-const C = {
+export const C = {
   ink: "#1A1A2E",
   slate: "#5A5A7A",
   border: "#E8E2DB",
@@ -145,19 +146,19 @@ const C = {
   violet: "#7B5EA7",
   violetBg: "#F3EEF9",
 };
-function uid() {
+export function uid() {
   return Math.random().toString(36).slice(2, 9);
 }
-function today() {
+export function today() {
   return new Date().toISOString().slice(0, 10);
 }
 function fmtNum(n) {
   return Number(n || 0).toLocaleString("es-CO");
 }
-function fmtMoney(n) {
+export function fmtMoney(n) {
   return "$ " + Number(n || 0).toLocaleString("es-CO", { maximumFractionDigits: 0 });
 }
-function fmtFechaISO(iso) {
+export function fmtFechaISO(iso) {
   if (!iso) return "";
   const [y, m, d] = iso.split("-");
   return `${d}/${m}/${y}`;
@@ -174,7 +175,7 @@ function normalizarProceso(s) {
 function normalizarRefComparacion(s) {
   return (s || "").toString().trim().toUpperCase().replace(/\s+/g, "");
 }
-function fmtFechaHora(iso) {
+export function fmtFechaHora(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
@@ -234,7 +235,7 @@ function quincenaDe(offset) {
   return { desde, hasta, year, month, mitad, label };
 }
 // ─── UI ATOMS (mismas de los demás módulos) ───────────────────────────────────
-function Btn({ children, onClick, variant = "primary", small, disabled }) {
+export function Btn({ children, onClick, variant = "primary", small, disabled }) {
   const S = {
     primary: { background: C.ink, color: C.white, border: "none" },
     secondary: { background: C.canvas, color: C.ink, border: `1px solid ${C.border}` },
@@ -262,7 +263,7 @@ function Btn({ children, onClick, variant = "primary", small, disabled }) {
     </button>
   );
 }
-function Field({ label, children }) {
+export function Field({ label, children }) {
   return (
     <div style={{ marginBottom: 14 }}>
       <label style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.slate, letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 6 }}>
@@ -272,7 +273,7 @@ function Field({ label, children }) {
     </div>
   );
 }
-function FInput({ value, onChange, placeholder, type = "text", icon }) {
+export function FInput({ value, onChange, placeholder, type = "text", icon }) {
   const input = (
     <input
       type={type}
@@ -294,7 +295,7 @@ function FInput({ value, onChange, placeholder, type = "text", icon }) {
     </div>
   );
 }
-function FSel({ value, onChange, options, groups, placeholder = "Seleccionar..." }) {
+export function FSel({ value, onChange, options, groups, placeholder = "Seleccionar..." }) {
   // `groups` (2026-09-09, a pedido de Fredy, ver "Grupo de Trabajo" más
   // abajo): opcional, [{ label, options: [...] }, ...] -- se pinta como
   // <optgroup> después de `options` (que sigue siendo la lista plana de
@@ -320,7 +321,7 @@ function FSel({ value, onChange, options, groups, placeholder = "Seleccionar..."
     </select>
   );
 }
-function Modal({ title, onClose, children, width = 560 }) {
+export function Modal({ title, onClose, children, width = 560 }) {
   // (2026-09-29, a pedido de Fredy) La ventana se puede agrandar/achicar
   // arrastrando la esquina inferior derecha (CSS resize) -- util sobre todo
   // en los modales de detalle con tablas largas (dias de hora extra,
@@ -399,7 +400,7 @@ function KPI({ icon, label, value, color, bg, sub, destacado }) {
     </div>
   );
 }
-function Tabla({ columnas, filas, vacio, onRowClick }) {
+export function Tabla({ columnas, filas, vacio, onRowClick }) {
   if (!filas.length) {
     return <div style={{ textAlign: "center", padding: 40, color: C.slate, fontSize: 13 }}>{vacio || "Sin datos."}</div>;
   }
@@ -483,7 +484,7 @@ const TNS_CODIGOS_CONOCIDOS = [
 function normalizarCedula(v) {
   return String(v || "").trim().split("-")[0].replace(/\D/g, "").replace(/^0+/, "") || "";
 }
-function normalizarNombreParaComparar(v) {
+export function normalizarNombreParaComparar(v) {
   return String(v || "")
     .trim()
     .toUpperCase()
@@ -5316,7 +5317,7 @@ const ACCIONES_AUTORIZACION = {
   abrir_quincena: "Abrir quincena cerrada",
   clave_cambio: "Cambio de clave",
 };
-function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoId, tipo, detalle, onOk, onClose }) {
+export function AutorizacionModal({ accion, trabajadorId, nombreLibre, nombre, periodoId, tipo, detalle, onOk, onClose }) {
   const { esAdmin } = useContext(AutorizacionCtx);
   const [codigo, setCodigo] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -9600,7 +9601,7 @@ function segmentosPorSemestre(desde, hasta) {
 // diasSinJustificarEnRango arriba) -- si le quita un dia laboral, le
 // cambia cesantias/intereses/prima/vacaciones, igual que ya pasaba con
 // Licencia No Remunerada.
-function calcularLiquidacionRetiro(trabajador, fechaCorte, ausencias, faltas = [], areasNomina = [], turnos = [], previas = []) {
+export function calcularLiquidacionRetiro(trabajador, fechaCorte, ausencias, faltas = [], areasNomina = [], turnos = [], previas = []) {
   const fechaIngreso = trabajador.fechaIngreso || fechaCorte;
   const nombreNorm = normalizarNombreHuellero(trabajador.nombre);
   const esDestajo = trabajador.tipoNomina === "Destajo";
@@ -11380,7 +11381,7 @@ function textoRangosVacaciones(rangos) {
 // (2026-12-05, a pedido de Fredy) Razón social del empleador que sale en el encabezado y el pie de los recibos, según el campo «empleador» de la
 // ficha del trabajador (EMPLEADORES). Sin empleador en la ficha se deja «Industrias Yanko» y se avisa en pantalla (el aviso no se imprime).
 const RAZON_SOCIAL_EMPLEADOR = { YANKO: "Industrias Yanko BC SAS", INDUTEX: "INDUTEX FB SAS" };
-function empleadorRecibo(trabajador) {
+export function empleadorRecibo(trabajador) {
   const nombre = RAZON_SOCIAL_EMPLEADOR[String(trabajador?.empleador || "").trim().toUpperCase()];
   return nombre ? { nombre, sinAsignar: false } : { nombre: "Industrias Yanko", sinAsignar: true };
 }
@@ -11780,7 +11781,7 @@ section{margin-bottom:14px}
 // de RETIRO (cesantias/intereses/prima/vacaciones al retirarse) -- distinto
 // del recibo de arriba, que es para las quincenas normales. Muestra
 // tambien los dias NO trabajados (sin sueldo) que se restaron del calculo.
-function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
+export function armarReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
   const fechaGen = new Date().toISOString().slice(0, 10);
   const nombre = trabajador?.nombre || liquidacion.nombre || "—";
   const cedula = trabajador?.cedula || "—";
@@ -11880,6 +11881,10 @@ function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
 </div>
 </body>
 </html>`;
+  return { html, nombre };
+}
+function exportReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
+  const { html, nombre } = armarReciboLiquidacionRetiroHTML({ trabajador, liquidacion });
   const blob = new Blob([html], { type: "text/html;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -18097,7 +18102,7 @@ function HistorialTrabajadorView({ trabajadores, produccion, liquidaciones, area
     </div>
   );
 }
-const TIPOS_NOMINA_LIQUIDABLES = ["Fiscal", "Fiscal Destajo", "Destajo"];
+export const TIPOS_NOMINA_LIQUIDABLES = ["Fiscal", "Fiscal Destajo", "Destajo"];
 // (2026-09-14, a pedido de Fredy) Carga masiva de trabajadores que YA se
 // retiraron antes de existir en Atlas -- no estan en Trabajadores todavia.
 // Se crean como Inactivo y se les calcula/guarda su liquidacion de una vez,
@@ -19360,6 +19365,7 @@ function DiagnosticoDuplicadosView({ diasTrabajados, faltas, anomalias, retardos
 const SUBVISTAS_SOLO_ADMIN = new Set(["costos_teorico", "costo_referencia", "tns", "novedades_tns", "comparar_tns", "precios", "grupos_trabajo", "areas_nomina", "zonas_nomina", "areas_tns", "tipos_contrato", "conceptos_deduccion", "motivos_ausencia", "turnos", "calendario_laboral", "trabajadores", "diagnostico_duplicados"]);
 const ITEMS_LIQUIDACIONES_SOLO = [
   { id: "liquidacion_retiro", icon: "📄", label: "Liquidación de Trabajador" },
+  { id: "retiro_lote", icon: "🗂️", label: "Retiro en lote" },
   { id: "incapacidades_cobrar", icon: "🏥", label: "Incapacidades por cobrar" },
   { id: "dias_no_justificados", icon: "📋", label: "Días No Justificados" },
   { id: "provision_liquidaciones", icon: "📊", label: "Provisión (hasta hoy)" },
@@ -19453,6 +19459,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [liquidacionesPS, setLiquidacionesPS] = useState([]);
   const [liquidacionesPD, setLiquidacionesPD] = useState([]);
   const [liquidacionesRetiro, setLiquidacionesRetiro] = useState([]);
+  const [cartasRetiro, setCartasRetiro] = useState([]);
   const [prestamos, setPrestamos] = useState([]);
   // (2026-09-18, a pedido de Fredy) Deducciones de seguros/funeraria/etc.
   // -- un catálogo de "Conceptos de Deducción" (ConceptosDeduccionView) y,
@@ -19528,6 +19535,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_prestacion_servicios_liquidaciones"), (snap) => setLiquidacionesPS(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_por_dias_liquidaciones"), (snap) => setLiquidacionesPD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (snap) => setLiquidacionesRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
+      onSnapshot(collection(db, "nomina_cartas_retiro"), (snap) => setCartasRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_prestamos"), (snap) => setPrestamos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_conceptos_deduccion"), (snap) => setConceptosDeduccion(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_deducciones_trabajador"), (snap) => setDeduccionesTrabajador(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -19794,6 +19802,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           ] },
         { group: "Liquidaciones", icon: "🧮", items: [
             { id: "liquidacion_retiro", icon: "📄", label: "Liquidación de Trabajador" },
+            { id: "retiro_lote", icon: "🗂️", label: "Retiro en lote" },
             { id: "incapacidades_cobrar", icon: "🏥", label: "Incapacidades por cobrar" },
             { id: "dias_no_justificados", icon: "📋", label: "Días No Justificados" },
             { id: "provision_liquidaciones", icon: "📊", label: "Provisión (hasta hoy)" },
@@ -20225,6 +20234,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   async function eliminarLiquidacionPS(id) { await fsDelete("nomina_prestacion_servicios_liquidaciones", id); }
   async function eliminarLiquidacionPD(id) { await fsDelete("nomina_por_dias_liquidaciones", id); }
   async function guardarLiquidacionRetiro(l) { await fsSave("nomina_liquidaciones_retiro", l.id, l); }
+  async function guardarCartaRetiro(c) { await fsSave("nomina_cartas_retiro", c.id, c); }
   // (2026-09-26, a pedido de Fredy) Borrar una liquidacion de retiro del
   // Historial -- pensado para corregir duplicados (por ejemplo si se guardo
   // la misma liquidacion dos veces por error).
@@ -20631,6 +20641,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "novedades_quincena" && !areaLider && !soloNovedades && <NovedadesQuincenaView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} motivosDisponibles={nombresMotivosDisponibles} currentUser={currentUser} onGuardarAusencia={guardarAusencia} onGuardarPrestamo={guardarPrestamo} />}
           {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}
+          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} areasNomina={areasNomina} turnos={turnos} cartasRetiro={cartasRetiro} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarCarta={guardarCartaRetiro} currentUser={currentUser} />}
           {subView === "provision_liquidaciones" && !areaLider && (!soloNovedades || soloLiquidaciones) && <ProvisionLiquidacionesView trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "prestamos" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestamosView trabajadores={trabajadores} prestamos={prestamos} onGuardar={guardarPrestamo} onBorrar={borrarPrestamo} currentUser={currentUser} />}
           {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} areasNomina={areasNomina} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}
