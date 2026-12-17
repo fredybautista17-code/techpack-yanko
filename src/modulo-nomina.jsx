@@ -1680,6 +1680,137 @@ function TurnosView({ turnos, trabajadores, isAdmin, onSave, onDelete }) {
     </div>
   );
 }
+// (2026-12-17, a pedido de Fredy, caso Andrés Vega: el sábado 12/12 salía como falta pero la empresa no lo trabajó)
+// Calendario laboral: la regla automática de sábados/festivos NO cambia; aquí se marcan a mano, para TODO el personal,
+// los días en que la realidad fue distinta. «No se trabaja» quita el día de las faltas (y limpia las ya guardadas);
+// «Sí se trabaja» lo cuenta como día esperado (respetando el turno de cada persona). Ver diaEsperado().
+const DIAS_NOMBRE_COMPLETO = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+function nombreDiaFecha(iso) {
+  return DIAS_NOMBRE_COMPLETO[new Date(iso + "T00:00:00").getDay()];
+}
+function CalendarioLaboralView({ fechas, faltas, isAdmin, usuario, onGuardar, onQuitar, onQuitarFaltas }) {
+  const [fecha, setFecha] = useState("");
+  const [tipo, setTipo] = useState("no");
+  const [motivo, setMotivo] = useState("");
+  const [confirmar, setConfirmar] = useState(null); // { fecha, tipo, motivo, afectadas }
+  const [quitar, setQuitar] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [aviso, setAviso] = useState("");
+  const ordenadas = useMemo(() => [...(fechas || [])].filter((f) => f.fecha).sort((a, b) => b.fecha.localeCompare(a.fecha)), [fechas]);
+  const faltasDe = (iso) => (faltas || []).filter((f) => f.fecha === iso);
+  const dow = fecha ? new Date(fecha + "T00:00:00").getDay() : -1;
+  const porRegla = fecha && dow !== 0 ? diaEsperado(fecha, null, true) : false;
+  const yaExiste = fecha ? (fechas || []).find((f) => f.fecha === fecha) : null;
+  const sinCambio = !!fecha && dow !== 0 && ((tipo === "si") === porRegla) && !yaExiste;
+  const afectadas = fecha && tipo === "no" ? faltasDe(fecha) : [];
+  const puedeGuardar = isAdmin && !!fecha && dow !== 0 && !guardando;
+  async function guardar() {
+    setGuardando(true);
+    try {
+      const data = { id: fecha, fecha, tipo, aplica: "todos", motivo: motivo.trim(), por: usuario || "", creadoEn: new Date().toISOString() };
+      await onGuardar(data);
+      let quitadas = 0;
+      if (tipo === "no") quitadas = await onQuitarFaltas(fecha);
+      setAviso(tipo === "no"
+        ? `Listo: ${fmtFechaISO(fecha)} quedó como «no se trabaja» para todo el personal${quitadas ? ` y se quitaron ${quitadas} falta(s) ya guardadas de ese día` : ""}.`
+        : `Listo: ${fmtFechaISO(fecha)} quedó como «sí se trabaja». Para que salgan las faltas de ese día, vuelve a subir el huellero del periodo.`);
+      setFecha(""); setMotivo(""); setTipo("no");
+    } finally {
+      setGuardando(false);
+      setConfirmar(null);
+    }
+  }
+  const pill = (t) => (
+    <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: t === "si" ? C.greenBg : C.redBg, color: t === "si" ? C.green : C.red }}>
+      {t === "si" ? "Sí se trabaja" : "No se trabaja"}
+    </span>
+  );
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 780 }}>
+        La regla automática de sábados y festivos sigue funcionando sola. Aquí solo marcas los días en que la realidad fue distinta (por ejemplo, un sábado que la empresa no trabajó, o uno que sí se repuso). Aplica a todo el personal y respeta el turno de cada persona.
+      </div>
+      {aviso && <div style={{ background: C.greenBg, color: C.green, border: `1px solid ${C.green}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, marginBottom: 16, maxWidth: 780 }}>{aviso}</div>}
+      {isAdmin && (
+        <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, padding: 16, marginBottom: 20, maxWidth: 780 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, color: C.ink, marginBottom: 12 }}>Agregar fecha especial</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+            <Field label="Fecha"><FInput type="date" value={fecha} onChange={(v) => { setFecha(v); setAviso(""); }} /></Field>
+            <Field label="¿Se trabaja ese día?">
+              <select value={tipo} onChange={(e) => setTipo(e.target.value)} style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 14, color: C.ink, background: C.white, fontFamily: "inherit" }}>
+                <option value="no">No se trabaja</option>
+                <option value="si">Sí se trabaja</option>
+              </select>
+            </Field>
+            <Field label="Motivo (opcional)"><FInput value={motivo} onChange={setMotivo} placeholder="Ej: se repuso el festivo del 8 de diciembre" /></Field>
+          </div>
+          {fecha && dow === 0 && <div style={{ fontSize: 12, color: C.amber, fontWeight: 600 }}>Los domingos nunca se cuentan como día de trabajo; no hace falta marcarlos.</div>}
+          {fecha && dow !== 0 && (
+            <div style={{ fontSize: 12, color: C.slate, lineHeight: 1.6 }}>
+              {fmtFechaISO(fecha)} es {nombreDiaFecha(fecha)}. Por la regla automática (turno general): <strong>{porRegla ? "sí se trabaja" : "no se trabaja"}</strong>.
+              {yaExiste && <span style={{ color: C.amber, fontWeight: 600 }}> Esta fecha ya está marcada; al guardar se reemplaza.</span>}
+              {sinCambio && <span style={{ color: C.amber, fontWeight: 600 }}> Esto coincide con la regla automática, así que no cambia nada.</span>}
+              {tipo === "no" && <div style={{ marginTop: 4 }}>{afectadas.length ? <strong style={{ color: C.red }}>{afectadas.length} falta(s) ya guardada(s) ese día se quitarán.</strong> : "No hay faltas guardadas ese día."}</div>}
+              {tipo === "si" && <div style={{ marginTop: 4 }}>Las faltas de ese día aparecerán al volver a subir el huellero del periodo.</div>}
+            </div>
+          )}
+          <div style={{ marginTop: 14 }}>
+            <Btn disabled={!puedeGuardar} onClick={() => (tipo === "no" && afectadas.length ? setConfirmar({ afectadas }) : guardar())}>Guardar y recalcular</Btn>
+          </div>
+        </div>
+      )}
+      {confirmar && (
+        <Modal title={`Quitar faltas del ${fmtFechaISO(fecha)}`} onClose={() => setConfirmar(null)} width={480}>
+          <div style={{ fontSize: 14, color: C.ink, marginBottom: 10 }}>
+            Al marcar este día como «no se trabaja» se quitan estas {confirmar.afectadas.length} falta(s) guardadas:
+          </div>
+          <div style={{ maxHeight: 220, overflowY: "auto", border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 14 }}>
+            {confirmar.afectadas.map((f) => <div key={f.id}>{f.nombre || f.nombreNorm}</div>)}
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setConfirmar(null)}>Cancelar</Btn>
+            <Btn disabled={guardando} onClick={guardar}>Sí, guardar y quitar</Btn>
+          </div>
+        </Modal>
+      )}
+      {quitar && (
+        <Modal title="Quitar fecha especial" onClose={() => setQuitar(null)} width={440}>
+          <div style={{ fontSize: 14, color: C.ink, marginBottom: 12 }}>
+            ¿Quitar la marca del <strong>{fmtFechaISO(quitar.fecha)}</strong>? Ese día vuelve a seguir la regla automática.
+            {quitar.tipo === "no" && <div style={{ marginTop: 8, color: C.amber, fontWeight: 600 }}>Las faltas que se quitaron antes no vuelven solas: para recuperarlas hay que volver a subir el huellero del periodo.</div>}
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setQuitar(null)}>Cancelar</Btn>
+            <Btn variant="danger" onClick={async () => { await onQuitar(quitar.fecha); setQuitar(null); }}>Sí, quitar</Btn>
+          </div>
+        </Modal>
+      )}
+      <div style={{ fontWeight: 800, fontSize: 14, color: C.ink, marginBottom: 8 }}>Fechas especiales marcadas</div>
+      <Tabla
+        vacio="Todavía no hay fechas especiales: todo sigue la regla automática."
+        columnas={[
+          { key: "fecha", label: "Fecha", render: (f) => `${fmtFechaISO(f.fecha)} · ${nombreDiaFecha(f.fecha)}` },
+          { key: "tipo", label: "Decisión", render: (f) => pill(f.tipo) },
+          { key: "aplica", label: "Aplica a", render: () => "Todo el personal" },
+          { key: "motivo", label: "Motivo", render: (f) => f.motivo || "—" },
+          { key: "por", label: "Marcó", render: (f) => f.por || "—" },
+          ...(isAdmin ? [{ key: "acciones", label: "", align: "right", render: (f) => (
+            <span onClick={(e) => { e.stopPropagation(); setQuitar(f); }} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }}>Quitar</span>
+          ) }] : []),
+        ]}
+        filas={ordenadas}
+      />
+      <div style={{ fontWeight: 800, fontSize: 14, color: C.ink, margin: "22px 0 8px" }}>Festivos de Colombia 2026 (solo consulta)</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, maxWidth: 780 }}>
+        {FESTIVOS_COLOMBIA_2026.map((iso) => (
+          <span key={iso} style={{ padding: "3px 10px", borderRadius: 999, fontSize: 12, background: C.canvas, border: `1px solid ${C.border}`, color: C.slate }}>
+            {fmtFechaISO(iso).slice(0, 5)} · {nombreDiaFecha(iso).slice(0, 3)}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 // (2026-09-10, a pedido de Fredy) Excel de Trabajadores: exportar "bonito"
 // con colores para poder editar varios datos a la vez fuera de Atlas, y
 // volver a subir el mismo archivo para aplicar los cambios. Definicion
@@ -5884,9 +6015,37 @@ function modoSabadoTurno(turno) {
   if (turno.sabado === "nunca" || turno.sabado === "festivo" || turno.sabado === "siempre") return turno.sabado;
   return turno.sabadoSiFestivo ? "festivo" : "nunca";
 }
-function diaEsperado(iso, turno) {
+// (2026-12-17, a pedido de Fredy) Calendario laboral: fechas especiales que la empresa marca a mano para TODO el
+// personal ("no" = no se trabajó aunque la regla automática diga que sí; "si" = sí se trabajó aunque la regla diga que
+// no). La regla automática de sábados NO cambia; esto solo la corrige día a día. Se llena desde la colección
+// nomina_fechas_especiales (ver useFechasEspeciales). Misma lógica en functions/index.js -- mantener igual en los dos lados.
+let FECHAS_ESPECIALES = {};
+export function fijarFechasEspeciales(lista) {
+  const o = {};
+  (lista || []).forEach((f) => { if (f && f.fecha && (f.tipo === "si" || f.tipo === "no")) o[f.fecha] = f; });
+  FECHAS_ESPECIALES = o;
+}
+export function useFechasEspeciales(db) {
+  const [lista, setLista] = useState([]);
+  useEffect(() => {
+    if (!db) return undefined;
+    return onSnapshot(collection(db, "nomina_fechas_especiales"), (snap) => {
+      const l = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      fijarFechasEspeciales(l);
+      setLista(l);
+    }, () => {});
+  }, [db]);
+  return lista;
+}
+function diaEsperado(iso, turno, ignorarEspecial) {
   const dow = new Date(iso + "T00:00:00").getDay(); // 0=domingo..6=sábado
   if (dow === 0) return false;
+  const especial = ignorarEspecial ? null : FECHAS_ESPECIALES[iso];
+  if (especial?.tipo === "no") return false;
+  if (especial?.tipo === "si") {
+    if (dow === 6) return modoSabadoTurno(turno) !== "nunca";
+    return (turno?.dias || DIAS_SEMANA_TURNO).includes(["Dom", "Lun", "Mar", "Mie", "Jue", "Vie", "Sab"][dow]);
+  }
   if (esFestivoColombia(iso)) return false;
   if (dow === 6) {
     const modo = modoSabadoTurno(turno);
@@ -7555,6 +7714,7 @@ export function AsistenciaAreaMiDia({ db, currentUser }) {
       onSnapshot(collection(db, "nomina_trabajadores"), poner("trabajadores"), () => {}),
       onSnapshot(collection(db, "nomina_areas"), poner("areas"), () => {}),
       onSnapshot(collection(db, "nomina_turnos"), poner("turnos"), () => {}),
+      onSnapshot(collection(db, "nomina_fechas_especiales"), (snap) => { fijarFechasEspeciales(snap.docs.map((d) => d.data())); setDatos((p) => ({ ...p })); }, () => {}),
       onSnapshot(collection(db, "nomina_ausencias"), poner("ausencias"), () => {}),
       onSnapshot(delMes("nomina_dias_trabajados"), poner("dias"), () => {}),
       onSnapshot(delMes("nomina_faltas_sin_justificar"), poner("faltas"), () => {}),
@@ -11191,7 +11351,8 @@ export function useContextoVacaciones(db) {
     const ctx = { ausencias: [], areasNomina: [], turnos: [], horasExtras: [] };
     const publicar = () => fijarContextoVacaciones({ ...ctx });
     const leer = (col, clave) => onSnapshot(collection(db, col), (snap) => { ctx[clave] = snap.docs.map((d) => ({ ...d.data(), id: d.id })); publicar(); }, () => {});
-    const desuscribir = [leer("nomina_ausencias", "ausencias"), leer("nomina_areas", "areasNomina"), leer("nomina_turnos", "turnos"), leer("nomina_horas_extras", "horasExtras")];
+    const desuscribir = [leer("nomina_ausencias", "ausencias"), leer("nomina_areas", "areasNomina"), leer("nomina_turnos", "turnos"), leer("nomina_horas_extras", "horasExtras"),
+      onSnapshot(collection(db, "nomina_fechas_especiales"), (snap) => { fijarFechasEspeciales(snap.docs.map((d) => d.data())); publicar(); }, () => {})];
     return () => desuscribir.forEach((f) => f());
   }, [db]);
 }
@@ -19196,7 +19357,7 @@ function DiagnosticoDuplicadosView({ diasTrabajados, faltas, anomalias, retardos
 }
 // (2026-11-24, a pedido de Fredy) Menú de quien solo tiene el acceso por persona «Liquidaciones (Nómina)».
 // Pantallas del grupo «Administrativo» del menu de Nomina: solo administrador.
-const SUBVISTAS_SOLO_ADMIN = new Set(["costos_teorico", "costo_referencia", "tns", "novedades_tns", "comparar_tns", "precios", "grupos_trabajo", "areas_nomina", "zonas_nomina", "areas_tns", "tipos_contrato", "conceptos_deduccion", "motivos_ausencia", "turnos", "trabajadores", "diagnostico_duplicados"]);
+const SUBVISTAS_SOLO_ADMIN = new Set(["costos_teorico", "costo_referencia", "tns", "novedades_tns", "comparar_tns", "precios", "grupos_trabajo", "areas_nomina", "zonas_nomina", "areas_tns", "tipos_contrato", "conceptos_deduccion", "motivos_ausencia", "turnos", "calendario_laboral", "trabajadores", "diagnostico_duplicados"]);
 const ITEMS_LIQUIDACIONES_SOLO = [
   { id: "liquidacion_retiro", icon: "📄", label: "Liquidación de Trabajador" },
   { id: "incapacidades_cobrar", icon: "🏥", label: "Incapacidades por cobrar" },
@@ -19245,6 +19406,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [motivosAusencia, setMotivosAusencia] = useState([]);
   const [motivosAusenciaCargado, setMotivosAusenciaCargado] = useState(false);
   const [turnos, setTurnos] = useState([]);
+  const fechasEspeciales = useFechasEspeciales(db);
   const [gruposTrabajo, setGruposTrabajo] = useState([]);
   const [produccion, setProduccion] = useState([]);
   const [horas, setHoras] = useState([]);
@@ -19603,6 +19765,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
             { id: "conceptos_deduccion", icon: "🛡️", label: "Conceptos de Deducción" },
             { id: "motivos_ausencia", icon: "🏷️", label: "Motivos de Ausencia (catálogo)" },
             { id: "turnos", icon: "⏱️", label: "Turnos" },
+            { id: "calendario_laboral", icon: "📆", label: "Calendario laboral" },
             { id: "trabajadores", icon: "👷", label: "Trabajadores" },
             ...(isAdmin || puedeVerDuplicadosHuellero ? [{ id: "diagnostico_duplicados", icon: "🧹", label: "Diagnóstico de Duplicados (Huellero)" }] : []),
           ] }] : []),
@@ -19789,6 +19952,19 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
     await batch.commit();
   }
   async function borrarTurno(id) { await fsDelete("nomina_turnos", id); }
+  // (2026-12-17, a pedido de Fredy) Calendario laboral: fechas especiales para todo el personal.
+  async function guardarFechaEspecial(f) { await fsSave("nomina_fechas_especiales", f.fecha, f); }
+  async function borrarFechaEspecial(fecha) { await fsDelete("nomina_fechas_especiales", fecha); }
+  // Al marcar un día como «no se trabaja» se limpian las faltas ya guardadas de ese día (las justificadas ya se habían borrado solas).
+  async function quitarFaltasDeFecha(fecha) {
+    const ids = faltasSinJustificar.filter((f) => f.fecha === fecha).map((f) => f.id);
+    for (let i = 0; i < ids.length; i += 400) {
+      const batch = writeBatch(db);
+      ids.slice(i, i + 400).forEach((id) => batch.delete(doc(db, "nomina_faltas_sin_justificar", id)));
+      await batch.commit();
+    }
+    return ids.length;
+  }
   async function guardarGrupoTrabajo(g) { await fsSave("nomina_grupos_trabajo", g.id, g); }
   async function borrarGrupoTrabajo(id) { await fsDelete("nomina_grupos_trabajo", id); }
   // (2026-09-02, a pedido de Fredy) Pareja fija: SOLO Postura Dije
@@ -20443,6 +20619,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "areas_tns" && !areaLider && !soloNovedades && <AreasTnsView areas={areasTNS} trabajadores={trabajadores} isAdmin={isAdminCatalogos} onSave={guardarAreaTNS} onDelete={borrarAreaTNS} />}
           {subView === "tipos_contrato" && !areaLider && !soloNovedades && <TiposContratoView tipos={tiposContrato} trabajadores={trabajadores} isAdmin={isAdminCatalogos} onSave={guardarTipoContrato} onDelete={borrarTipoContrato} />}
           {subView === "motivos_ausencia" && !areaLider && !soloNovedades && <MotivosAusenciaView motivos={motivosAusencia} ausencias={ausencias} isAdmin={isAdminCatalogos} onSave={guardarMotivoAusencia} onDelete={borrarMotivoAusencia} />}
+          {subView === "calendario_laboral" && !areaLider && !soloNovedades && <CalendarioLaboralView fechas={fechasEspeciales} faltas={faltasSinJustificar} isAdmin={isAdminCatalogos} usuario={currentUser?.name || currentUser?.username || ""} onGuardar={guardarFechaEspecial} onQuitar={borrarFechaEspecial} onQuitarFaltas={quitarFaltasDeFecha} />}
           {subView === "turnos" && !areaLider && !soloNovedades && <TurnosView turnos={turnos} trabajadores={trabajadores} isAdmin={isAdminCatalogos} onSave={guardarTurno} onDelete={borrarTurno} />}
           {subView === "diagnostico_duplicados" && (isAdmin || puedeVerDuplicadosHuellero) && !areaLider && !soloNovedades && <DiagnosticoDuplicadosView diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} anomalias={anomaliasHuellero} retardos={retardosHuellero} trabajadores={trabajadores} onEliminar={eliminarDuplicadosHuellero} />}
           {subView === "precios" && !areaLider && !soloNovedades && <PreciosProcesoView precios={precios} isAdmin={isAdminCatalogos} onSave={guardarProceso} onDelete={borrarProceso} />}

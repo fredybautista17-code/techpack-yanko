@@ -13285,9 +13285,18 @@ function modoSabadoTurnoAsistencia(turno) {
   if (turno.sabado === "nunca" || turno.sabado === "festivo" || turno.sabado === "siempre") return turno.sabado;
   return turno.sabadoSiFestivo ? "festivo" : "nunca";
 }
-function diaEsperadoTurnoAsistencia(iso, turno) {
+// (2026-12-17) Calendario laboral: `especiales` = { "AAAA-MM-DD": { tipo: "si" | "no" } } leído de nomina_fechas_especiales
+// (misma lógica que diaEsperado() en src/modulo-nomina.jsx -- mantener igual).
+function diaEsperadoTurnoAsistencia(iso, turno, especiales) {
   const dow = new Date(iso + "T00:00:00").getDay();
   if (dow === 0) return false;
+  const especial = especiales && especiales[iso];
+  if (especial && especial.tipo === "no") return false;
+  if (especial && especial.tipo === "si") {
+    if (dow === 6) return modoSabadoTurnoAsistencia(turno) !== "nunca";
+    const dsEsp = (turno && Array.isArray(turno.dias) && turno.dias.length) ? turno.dias : ["Lun", "Mar", "Mie", "Jue", "Vie"];
+    return dsEsp.includes(["Dom", "Lun", "Mar", "Mie", "Jue", "Vie", "Sab"][dow]);
+  }
   if (FESTIVOS_COLOMBIA_2026_ASISTENCIA.includes(iso)) return false;
   if (dow === 6) {
     const modo = modoSabadoTurnoAsistencia(turno);
@@ -13343,7 +13352,7 @@ exports.enviarAsistenciaDiaria = onSchedule(
     // (2026-11-05) Ya no se corta aquí por sábado/festivo: más abajo solo entran al correo los trabajadores a quienes ese
     // día les corresponde según su turno (sábado «todos» / «solo si hay festivo» / «nunca»; festivo = nadie).
     const primerDiaMes = `${fecha.slice(0, 7)}-01`;
-    const [areasSnap, trabajadoresSnap, diasTrabajadosSnap, usersSnap, configSnap, anomaliasSnap, ausenciasSnap, retardosMesSnap, turnosSnap] = await Promise.all([
+    const [areasSnap, trabajadoresSnap, diasTrabajadosSnap, usersSnap, configSnap, anomaliasSnap, ausenciasSnap, retardosMesSnap, turnosSnap, especialesSnap] = await Promise.all([
       db.collection("nomina_areas").get(),
       db.collection("nomina_trabajadores").get(),
       db.collection("nomina_dias_trabajados").where("fecha", "==", fecha).get(),
@@ -13353,12 +13362,15 @@ exports.enviarAsistenciaDiaria = onSchedule(
       db.collection("nomina_ausencias").get(),
       db.collection("nomina_retardos").where("fecha", ">=", primerDiaMes).where("fecha", "<=", fecha).get(),
       db.collection("nomina_turnos").get(),
+      db.collection("nomina_fechas_especiales").get(),
     ]);
+    const especiales = {};
+    especialesSnap.docs.forEach((d) => { const x = d.data(); if (x && x.fecha) especiales[x.fecha] = x; });
 
     const areas = areasSnap.docs.map((d) => d.data());
     const turnos = turnosSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
     const todosTrabajadores = trabajadoresSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
-    const trabajadoresActivos = todosTrabajadores.filter((t) => t.activo !== false && diaEsperadoTurnoAsistencia(fecha, turnoDeTrabajadorAsistencia(t, areas, turnos)));
+    const trabajadoresActivos = todosTrabajadores.filter((t) => t.activo !== false && diaEsperadoTurnoAsistencia(fecha, turnoDeTrabajadorAsistencia(t, areas, turnos), especiales));
     const usuarios = usersSnap.docs.map((d) => d.data()).filter((u) => u.activo !== false); // (2026-11-05) sin usuarios inactivos
     // (2026-09-15, a pedido de Fredy) Anomalías = marcó el huellero UNA
     // sola vez ese día (entrada sin salida, o al revés), sin permiso que
