@@ -14479,36 +14479,43 @@ exports.getCuentasPorPagarTNS = onCallAuth(
       // el año, que TNS no arrastra en el Balance cuando el rango empieza el 1 de enero (caso Arte Impreso Cúcuta). Si esa consulta falla se
       // vuelve a la de siempre (desde el 1 de enero) y se avisa con acumulado:false.
       const acumuladoPedido = request.data?.acumulado === true;
-      const pedirTodo = (fIni) => Promise.all(
+      const pedirTodo = (fIni, fFin = fechaFinal) => Promise.all(
         sucursales.flatMap((sucursal) =>
           CUENTAS_CXP_TNS.map((cta) =>
-            tercerosBalanceTNS({ empresa, sucursal, fechaInicial: fIni, fechaFinal, cuentaInicial: cta.ini, cuentaFinal: cta.fin }).then((terceros) => ({ clave: cta.clave, terceros }))
+            tercerosBalanceTNS({ empresa, sucursal, fechaInicial: fIni, fechaFinal: fFin, cuentaInicial: cta.ini, cuentaFinal: cta.fin }).then((terceros) => ({ clave: cta.clave, terceros }))
           )
         )
       );
-      let resultados = null;
+      // (2026-12-17) Con «acumulado»: saldo = cierre del año anterior (Balance del 1 ene al 31 dic del año anterior, que sí trae lo que ya se debía)
+      // + movimiento del año en curso (débitos − créditos del 1 de enero al corte). Un rango que cruza dos años NO sirve: con 5 años TNS sumaba
+      // $1.017.636 de más y con 2 años dejaba el saldo en el cierre sin los movimientos del año (caso Arte Impreso). Si la consulta falla se
+      // vuelve a la de siempre (desde el 1 de enero) y se avisa con acumulado:false.
+      let partes = null; // [{ lista, modo: "saldo" | "mov" }]
       let acumulado = false;
       let motivoAcumulado = "";
       if (acumuladoPedido) {
         try {
-          // (2026-12-17) Desde el 1 de enero del año anterior y no 5 años: con 5 años TNS sumaba $1.017.636 más que la cartera y Busint (Arte Impreso);
-          // desde el año anterior el saldo coincide y sigue incluyendo lo que ya se debía al empezar el año.
-          resultados = await pedirTodo(`${Number(fechaFinal.slice(0, 4)) - 1}-01-01`);
+          const anioFin = Number(fechaFinal.slice(0, 4));
+          const [cierreAnt, anioEnCurso] = await Promise.all([
+            pedirTodo(`${anioFin - 1}-01-01`, `${anioFin - 1}-12-31`),
+            pedirTodo(`${anioFin}-01-01`, fechaFinal),
+          ]);
+          partes = [{ lista: cierreAnt, modo: "saldo" }, { lista: anioEnCurso, modo: "mov" }];
           acumulado = true;
         } catch (errAcum) {
           motivoAcumulado = String(errAcum?.message || errAcum).slice(0, 200);
           logger.warn("getCuentasPorPagarTNS: la consulta acumulada falló, se usa desde el 1 de enero", { mensaje: motivoAcumulado, empresa });
         }
       }
-      if (!resultados) resultados = await pedirTodo(fechaInicial);
+      if (!partes) partes = [{ lista: await pedirTodo(fechaInicial), modo: "saldo" }];
       const porNit = new Map();
-      resultados.forEach(({ clave, terceros }) => {
+      partes.forEach(({ lista, modo }) => lista.forEach(({ clave, terceros }) => {
         terceros.forEach((t) => {
           const base = baseNitTNS(t);
           if (!porNit.has(base)) porNit.set(base, { nit: String(t.nit || "").trim(), nombre: String(t.nombre || "").trim(), c2205: 0, c2335: 0, a1330: 0 });
-          porNit.get(base)[clave] += numeroTNS(t.nuevoSaldo);
+          porNit.get(base)[clave] += modo === "mov" ? numeroTNS(t.totalDebito) - numeroTNS(t.totalCredito) : numeroTNS(t.nuevoSaldo);
         });
-      });
+      }));
       const limpio = (n) => (Math.abs(n) < 100 ? 0 : r2TNS(n));
       const proveedores = [...porNit.values()]
         .map((p) => {
