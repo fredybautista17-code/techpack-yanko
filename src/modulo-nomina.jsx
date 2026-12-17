@@ -12267,7 +12267,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
 // (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
 // y bonificación puntual, menos los cobros de Bodega (sin descuento de seguros). Valor del día propuesto = (sueldo + subsidio) ÷ 30. Sin seguridad social,
 // sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
-function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones }) {
+function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "" }) {
   const hoy = new Date();
   const [anio, setAnio] = useState(String(hoy.getFullYear()));
   const [mes, setMes] = useState(String(hoy.getMonth() + 1).padStart(2, "0"));
@@ -12281,19 +12281,27 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   // (2026-12-16, a pedido de Fredy) «＋ Agregar persona»: se puede pagar por días, solo en esta quincena, a cualquier trabajador (activo o
   // retirado, de cualquier tipo de nómina), sin cambiar su ficha. Las agregadas a mano quedan guardadas con `agregadaManual: true`, así al
   // volver a abrir la quincena siguen apareciendo.
-  const [extraIds, setExtraIds] = useState([]);
+  // (2026-12-17, a pedido de Fredy) La lista de personas agregadas es COMPARTIDA: se guarda en `nomina_por_dias_agregadas` (un documento por persona
+  // y quincena, con quién la agregó y su historial), así la ven todos los usuarios y no se pierde al salir de la pantalla. `quitada` = borrada (queda el rastro).
+  const agregadasDeEstaQuincena = agregadas.filter((a) => a.periodoId === periodoId && !a.quitada);
+  const extraIds = agregadasDeEstaQuincena.map((a) => a.trabajadorId);
   const [modalAgregar, setModalAgregar] = useState(false);
+  const [editId, setEditId] = useState(null); // «✎ Editar» de una persona agregada
+  const [editDias, setEditDias] = useState("");
+  const [editValor, setEditValor] = useState("");
+  const [editNota, setEditNota] = useState("");
+  const [borrarId, setBorrarId] = useState(null); // «🗑 Borrar» de una persona agregada
   const [busquedaAgregar, setBusquedaAgregar] = useState("");
   // (2026-12-17, a pedido de Fredy) La ventana «Agregar persona» filtra por área y deja marcar a varias personas de una vez.
   const [areaAgregar, setAreaAgregar] = useState("");
   const [marcadasAgregar, setMarcadasAgregar] = useState([]);
   const [incluirRetirados, setIncluirRetirados] = useState(false);
-  useEffect(() => { setExtraIds([]); }, [periodoId]);
   const idsBase = new Set(trabajadores.filter((t) => t.tipoNomina === TIPO_POR_DIAS && t.activo !== false).map((t) => t.id));
   const idsManualGuardadas = new Set(liquidaciones.filter((l) => l.periodoId === periodoId && l.agregadaManual).map((l) => l.trabajadorId));
-  const personas = trabajadores
-    .filter((t) => (idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id)) && (!empresaFiltro || t.empleador === empresaFiltro))
+  const personasTodas = trabajadores
+    .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const personas = personasTodas.filter((t) => !empresaFiltro || t.empleador === empresaFiltro);
   const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
   // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
   // sigue sumando) -- se pueden borrar desde aquí, igual que en las otras nóminas.
@@ -12318,6 +12326,19 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       setResultados(null);
     }
   }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, empresaFiltro]);
+
+  // Si otra persona agrega o borra a alguien mientras esta pantalla ya está calculada, las filas se ponen al día solas (sin tocar las demás).
+  const personasKey = personasTodas.map((t) => t.id).join("|");
+  useEffect(() => {
+    if (!resultados || bloqueada) return;
+    const ids = new Set(personasTodas.map((t) => t.id));
+    const tiene = new Set(resultados.map((r) => r.trabajador.id));
+    const faltan = personasTodas.filter((t) => !tiene.has(t.id) && (!empresaFiltro || t.empleador === empresaFiltro));
+    const sobran = resultados.some((r) => !ids.has(r.trabajador.id));
+    if (!faltan.length && !sobran) return;
+    setResultados((rs) => [...(rs || []).filter((r) => ids.has(r.trabajador.id)), ...faltan.map(armarFila)].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
+    setGuardadoOk(false);
+  }, [personasKey]);
 
   // Valor del día propuesto: el de la ficha o, si no tiene, el sueldo ÷ 30. Si tampoco hay, queda en 0 y se escribe en la fila.
   function valorDiaDeFicha(t) {
@@ -12365,15 +12386,19 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   }
   function agregarVarias(lista) {
     if (!lista.length) return;
-    const ids = lista.map((t) => t.id);
-    setExtraIds((prev) => [...prev, ...ids.filter((id) => !prev.includes(id))]);
+    const ahora = new Date().toISOString();
     // Si hay un filtro de empresa puesto y alguna de las personas es de la otra empresa, se quita el filtro para que se vean todas.
     if (empresaFiltro && lista.some((t) => t.empleador !== empresaFiltro)) setEmpresaFiltro("");
-    if (resultados) {
-      const filas = lista.map((t) => armarFila(t));
-      setResultados((rs) => [...(rs || []).filter((r) => !ids.includes(r.trabajador.id)), ...filas].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
-      setGuardadoOk(false);
-    }
+    // Se guarda en la lista compartida; las filas se agregan solas (ver el efecto de arriba). Si ya estuvo borrada, se vuelve a activar con su historial.
+    lista.forEach((t) => {
+      const id = `${periodoId}__${t.id}`;
+      const previa = agregadas.find((a) => a.id === id);
+      onGuardarAgregada && onGuardarAgregada({
+        ...(previa || {}),
+        id, periodoId, trabajadorId: t.id, nombre: t.nombre || "", por: usuario || "", fecha: ahora, quitada: false,
+        historial: [...(previa?.historial || []), { accion: "agregó", por: usuario || "", fecha: ahora }],
+      });
+    });
     cerrarModalAgregar();
   }
   async function quitarPersona(trabajadorId) {
@@ -12381,8 +12406,45 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       if (!puedeAbrirQuincena) return;
       await onEliminarLiquidacion(`${trabajadorId}__${periodoId}`);
     }
-    setExtraIds((ids) => ids.filter((x) => x !== trabajadorId));
+    const id = `${periodoId}__${trabajadorId}`;
+    const previa = agregadas.find((a) => a.id === id);
+    const t = trabajadores.find((x) => x.id === trabajadorId);
+    const ahora = new Date().toISOString();
+    if (onGuardarAgregada) {
+      await onGuardarAgregada({
+        ...(previa || { id, periodoId, trabajadorId, nombre: t?.nombre || "", por: "", fecha: "" }),
+        quitada: true, quitadaPor: usuario || "", quitadaEn: ahora,
+        historial: [...(previa?.historial || []), { accion: "borró", por: usuario || "", fecha: ahora }],
+      });
+    }
     setResultados((rs) => (rs ? rs.filter((r) => r.trabajador.id !== trabajadorId) : rs));
+  }
+  // Quién puede corregir una persona agregada: quien la agregó, o quien tiene el permiso de abrir/cerrar quincenas (o es admin).
+  const agregadaDe = (trabajadorId) => agregadasDeEstaQuincena.find((a) => a.trabajadorId === trabajadorId);
+  const puedeCorregir = (trabajadorId) => puedeAbrirQuincena || (!!usuario && agregadaDe(trabajadorId)?.por === usuario);
+  function abrirEditar(f) {
+    setEditId(f.trabajador.id);
+    setEditDias(String(f.calculo.diasPagados ?? 0));
+    setEditValor(String(f.calculo.valorDia || ""));
+    setEditNota(f.calculo.notaEdicion || "");
+  }
+  async function guardarEdicion() {
+    const f = (resultados || []).find((r) => r.trabajador.id === editId);
+    if (!f || !puedeCorregir(editId)) { setEditId(null); return; }
+    const dias = Math.min(16, Math.max(0, Math.floor(Number(editDias) || 0)));
+    const valor = Math.max(0, Number(editValor) || 0);
+    const cambios = [];
+    if (dias !== (Number(f.calculo.diasPagados) || 0)) cambios.push(`días ${Number(f.calculo.diasPagados) || 0} → ${dias}`);
+    if (valor !== (Number(f.calculo.valorDia) || 0)) cambios.push(`valor del día ${fmtMoney(f.calculo.valorDia)} → ${fmtMoney(valor)}`);
+    if (editNota.trim() !== (f.calculo.notaEdicion || "")) cambios.push(`nota: ${editNota.trim() || "—"}`);
+    if (!cambios.length) { setEditId(null); return; }
+    const evento = { accion: "editó", por: usuario || "", fecha: new Date().toISOString(), detalle: cambios.join("; ") };
+    const id = editId;
+    setResultados((rs) => (rs || []).map((r) => (r.trabajador.id === id ? { ...r, calculo: { ...r.calculo, ...calcularLiquidacionPorDias({ ...r.calculo, diasPagados: dias, valorDia: valor }), notaEdicion: editNota.trim(), historialEdicion: [...(r.calculo.historialEdicion || []), evento] } } : r)));
+    setGuardadoOk(false);
+    setEditId(null);
+    const a = agregadaDe(id);
+    if (a && onGuardarAgregada) await onGuardarAgregada({ ...a, historial: [...(a.historial || []), evento] });
   }
   const otraLiquidacionDe = (trabajadorId) => (otrasLiquidaciones || []).find((l) => l.trabajadorId === trabajadorId && l.periodoId === periodoId);
   const yaEstanIds = new Set(personas.map((t) => t.id));
@@ -12491,6 +12553,67 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         <Btn variant="secondary" onClick={abrirModalAgregar} disabled={bloqueada}>＋ Agregar persona</Btn>
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
+      {!resultados && !bloqueada && agregadasDeEstaQuincena.length > 0 && (
+        <div style={{ padding: "12px 14px", background: C.violetBg, borderRadius: 10, marginBottom: 16 }}>
+          <div style={{ fontWeight: 800, fontSize: 13, color: C.ink }}>Personas agregadas a mano para esta quincena ({agregadasDeEstaQuincena.length})</div>
+          <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 8px" }}>Esta lista es compartida: la ven todos los que abran «Por días» y no se pierde al salir. Dale «🧮 Calcular» para ver sus días y valores; ahí también podrás editarlas.</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {agregadasDeEstaQuincena.map((a) => {
+              const t = trabajadores.find((x) => x.id === a.trabajadorId);
+              return (
+                <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 8, padding: "6px 10px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 13 }}><strong>{t?.nombre || a.nombre || "(trabajador)"}</strong>{a.por ? ` · la agregó ${a.por}` : ""}{a.fecha ? ` · ${fmtFechaISO(String(a.fecha).slice(0, 10))}` : ""}</span>
+                  {puedeCorregir(a.trabajadorId) && <Btn small variant="danger" onClick={() => setBorrarId(a.trabajadorId)}>🗑 Borrar</Btn>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {editId && (() => {
+        const f = (resultados || []).find((r) => r.trabajador.id === editId);
+        if (!f) return null;
+        const a = agregadaDe(editId);
+        const hist = [...(a?.historial || [])].reverse();
+        return (
+          <Modal title={`Editar a ${f.trabajador.nombre}`} onClose={() => setEditId(null)} width={500}>
+            <div style={{ fontSize: 12, color: C.slate, marginBottom: 12 }}>Quincena {periodoId}. Los días del huellero: {f.calculo.diasHuellero == null ? "—" : f.calculo.diasHuellero}. Las horas, horas extras y bonificación se corrigen en sus pantallas de Novedades. Los cambios se aplican al calcular y se guardan al confirmar la quincena.</div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+              <Field label="Días a pagar (0 a 16)"><FInput type="number" value={editDias} onChange={setEditDias} /></Field>
+              <Field label="Valor del día"><FInput type="number" value={editValor} onChange={setEditValor} /></Field>
+            </div>
+            <Field label="Nota (opcional)"><FInput value={editNota} onChange={setEditNota} placeholder="Ej: corregí los días por permiso" /></Field>
+            {hist.length > 0 && (
+              <div style={{ marginTop: 12, fontSize: 11.5, color: C.slate, maxHeight: 110, overflow: "auto" }}>
+                <div style={{ fontWeight: 700, marginBottom: 2 }}>HISTORIAL</div>
+                {hist.map((h, i) => <div key={i}>{String(h.fecha || "").slice(0, 16).replace("T", " ")} · {h.accion}{h.por ? ` · ${h.por}` : ""}{h.detalle ? ` · ${h.detalle}` : ""}</div>)}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 16 }}>
+              <Btn variant="secondary" onClick={() => setEditId(null)}>Cancelar</Btn>
+              <Btn onClick={guardarEdicion}>Guardar cambios</Btn>
+            </div>
+          </Modal>
+        );
+      })()}
+      {borrarId && (() => {
+        const t = trabajadores.find((x) => x.id === borrarId);
+        const guardada = idsManualGuardadas.has(borrarId);
+        const sinPermiso = guardada && !puedeAbrirQuincena;
+        return (
+          <Modal title="Borrar de esta quincena" onClose={() => setBorrarId(null)} width={460}>
+            <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
+              ¿Borrar a <strong>{t?.nombre || "esta persona"}</strong> de la quincena <strong>{periodoId}</strong>? No se le pagará por días en esta quincena. Su ficha no cambia y, si fue un error, la puedes volver a agregar.
+              {guardada && <div style={{ marginTop: 10, color: C.red, fontSize: 13 }}>Ya tiene su liquidación guardada en esta quincena: al borrarla se elimina ese registro.</div>}
+              {sinPermiso && <div style={{ marginTop: 10, color: C.red, fontSize: 13, fontWeight: 700 }}>Solo quien tiene el permiso de abrir y cerrar quincenas puede borrar a alguien ya confirmado.</div>}
+            </div>
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+              <Btn variant="secondary" onClick={() => setBorrarId(null)}>Cancelar</Btn>
+              <Btn variant="danger" disabled={sinPermiso} onClick={async () => { const id = borrarId; setBorrarId(null); await quitarPersona(id); }}>Sí, borrar</Btn>
+            </div>
+          </Modal>
+        );
+      })()}
       {modalAgregar && (
         <Modal title="Agregar personas a esta quincena" onClose={cerrarModalAgregar} width={640}>
           <div style={{ fontSize: 12, color: C.slate, marginBottom: 10 }}>Solo se les liquida por días esta quincena ({periodoId}); su ficha no cambia. Filtra por área, marca a quienes quieras y pulsa «Agregar».</div>
@@ -12670,7 +12793,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
                   {f.trabajador.nombre}
                   {f.calculo.agregadaManual && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.violetBg, color: C.violet }}>agregada a mano</span>}
                   {f.calculo.agregadaManual && otraLiquidacionDe(f.trabajador.id) && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.redBg, color: C.red }}>ya liquidada en {otraLiquidacionDe(f.trabajador.id).tipo}</span>}
-                  {f.calculo.agregadaManual && <span style={{ display: "block", fontSize: 11, color: C.slate, fontWeight: 400 }}>{f.calculo.tipoNominaFicha || f.trabajador.tipoNomina || "sin tipo"} · {estadoDeTrabajador(f.trabajador)}</span>}
+                  {f.calculo.agregadaManual && <span style={{ display: "block", fontSize: 11, color: C.slate, fontWeight: 400 }}>{f.calculo.tipoNominaFicha || f.trabajador.tipoNomina || "sin tipo"} · {estadoDeTrabajador(f.trabajador)}{agregadaDe(f.trabajador.id)?.por ? ` · la agregó ${agregadaDe(f.trabajador.id).por}` : ""}{f.calculo.notaEdicion ? ` · nota: ${f.calculo.notaEdicion}` : ""}</span>}
                 </span>
               ) },
               { key: "sueldoFicha", label: "Sueldo", align: "right", render: (f) => (Number(f.trabajador.sueldo) > 0 ? fmtMoney(f.trabajador.sueldo) : <span style={{ color: C.slate }}>—</span>) },
@@ -12704,8 +12827,14 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               { key: "recibo", label: "Recibo", align: "right", render: (f) => (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   <Btn small variant="secondary" onClick={() => descargarRecibo(f)} disabled={f.calculo.sinValorDia}>🖨 Recibo</Btn>
-                  {f.calculo.agregadaManual && !bloqueada && (extraIds.includes(f.trabajador.id) || estaAbierta) && (
-                    <button type="button" onClick={() => quitarPersona(f.trabajador.id)} title="Quitar de esta quincena" aria-label={`Quitar a ${f.trabajador.nombre} de esta quincena`} style={{ border: "none", background: "none", color: C.red, fontWeight: 800, fontSize: 15, cursor: "pointer" }}>✕</button>
+                  {f.calculo.agregadaManual && !bloqueada && puedeCorregir(f.trabajador.id) && (
+                    <>
+                      <Btn small variant="secondary" onClick={() => abrirEditar(f)}>✎ Editar</Btn>
+                      <Btn small variant="danger" onClick={() => setBorrarId(f.trabajador.id)}>🗑 Borrar</Btn>
+                    </>
+                  )}
+                  {f.calculo.agregadaManual && bloqueada && puedeAbrirQuincena && (
+                    <Btn small variant="secondary" onClick={() => setConfirmAbrir(true)}>🔓 Reabrir para editar</Btn>
                   )}
                 </span>
               ) },
@@ -19528,6 +19657,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [liquidacionesD, setLiquidacionesD] = useState([]);
   const [liquidacionesPS, setLiquidacionesPS] = useState([]);
   const [liquidacionesPD, setLiquidacionesPD] = useState([]);
+  const [agregadasPD, setAgregadasPD] = useState([]); // (2026-12-17) personas agregadas a «Por días» por quincena (lista compartida)
   const [liquidacionesRetiro, setLiquidacionesRetiro] = useState([]);
   const [cartasRetiro, setCartasRetiro] = useState([]);
   const [prestamos, setPrestamos] = useState([]);
@@ -19604,6 +19734,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_destajo_liquidaciones"), (snap) => setLiquidacionesD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_prestacion_servicios_liquidaciones"), (snap) => setLiquidacionesPS(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_por_dias_liquidaciones"), (snap) => setLiquidacionesPD(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
+      onSnapshot(collection(db, "nomina_por_dias_agregadas"), (snap) => setAgregadasPD(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (snap) => setLiquidacionesRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_cartas_retiro"), (snap) => setCartasRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_prestamos"), (snap) => setPrestamos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -20294,6 +20425,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   async function guardarLiquidacionD(l) { await fsSave("nomina_destajo_liquidaciones", l.id, l); }
   async function guardarLiquidacionPS(l) { await fsSave("nomina_prestacion_servicios_liquidaciones", l.id, l); }
   async function guardarLiquidacionPD(l) { await fsSave("nomina_por_dias_liquidaciones", l.id, l); }
+  async function guardarAgregadaPD(a) { await fsSave("nomina_por_dias_agregadas", a.id, a); }
   // (2026-09-22, a pedido de Fredy) Borrar un registro de liquidacion
   // 'huerfano' -- ver comentario junto a registrosHuerfanos en cada vista de
   // Nomina mas arriba (queda de un trabajador que ya cambio de tipo de
@@ -20731,7 +20863,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_fiscal_destajo" && !areaLider && !soloNovedades && <HistorialFiscalDestajoView liquidaciones={liquidacionesFD} trabajadores={trabajadores} />}
           {subView === "prestacion_servicios" && !areaLider && !soloNovedades && <NominaPrestacionServicioView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPS} onGuardarLiquidacion={guardarLiquidacionPS} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPS} />}
           {subView === "historial_prestacion_servicios" && !areaLider && !soloNovedades && <HistorialPrestacionServicioView liquidaciones={liquidacionesPS} trabajadores={trabajadores} />}
-          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
+          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
           {subView === "destajo" && !areaLider && !soloNovedades && <NominaDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} produccion={produccion} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} ajustesDestajo={ajustesDestajo} onGuardarAjusteDestajo={guardarAjusteDestajo} puedeAjustarDestajo={isAdmin || !!puedeAjustarDestajo} horas={horas} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionD} />}
           {subView === "historial_destajo" && !areaLider && !soloNovedades && <HistorialDestajoView liquidaciones={liquidacionesD} trabajadores={trabajadores} />}
           {subView === "deducciones" && !areaLider && !soloNovedades && <DeduccionesNominaView lotesConCobros={lotesConCobrosTotal} trabajadores={trabajadores} puedeAgregarCobrosManual={isAdmin || !!puedeAgregarCobrosManual} onAgregarCobroManual={agregarCobroManual} isAdmin={isAdmin} onBorrarCobroManual={borrarCobroManual} onRevertirCobro={revertirCobroAPendiente} onMarcarCobroManual={marcarCobroComoCobradoManual} liquidaciones={[...liquidacionesF.map((l) => ({ ...l, _tipoNomina: "Fiscal" })), ...liquidacionesFD.map((l) => ({ ...l, _tipoNomina: "Fiscal destajo" })), ...liquidacionesD.map((l) => ({ ...l, _tipoNomina: "Destajo" })), ...liquidacionesPS.map((l) => ({ ...l, _tipoNomina: "Prestación de servicios" }))]} onRepararCobros={repararCobrosMarcadosMal} onSincronizarPermisos={sincronizarPermisosHoras} />}
