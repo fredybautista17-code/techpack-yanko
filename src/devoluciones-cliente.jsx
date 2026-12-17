@@ -559,6 +559,77 @@ async function dividirDevolucion(db, d, seg, usuario, traslado = "") {
   await batch.commit();
 }
 
+// (2026-12-17, a pedido de Fredy) Editar una devolución y mandar unidades a bodega de segundas desde la misma ventana
+// (las que se quitan «a segundas» y las que se envían a mano sin bajar las cantidades). Pide el N.º del traslado y divide sola.
+const sumaMapa = (m) => Object.values(m || {}).reduce((a, v) => a + (Number(v) || 0), 0);
+function lineasDeMapa(d, mapa) {
+  const nombres = {};
+  [...(d.lineas || []), ...(d.conteo || [])].forEach((l) => { if (l.colorNombre) nombres[l.color] = l.colorNombre; });
+  const por = {};
+  Object.entries(mapa || {}).forEach(([k, n]) => {
+    if (!(Number(n) > 0)) return;
+    const [color, talla] = k.split("|");
+    if (!por[color]) por[color] = { color, colorNombre: nombres[color] || "", cantidades: {} };
+    por[color].cantidades[talla] = Number(n);
+  });
+  return Object.values(por);
+}
+async function editarConSegundas(db, d, lista, extra, segMapa, segManual, estadoNuevo, traslado, usuario, notaEd) {
+  const tr = armarTraslado(traslado, usuario);
+  if (!tr) throw new Error("Escribe el N.º del traslado a la bodega de segundas para poder guardar.");
+  const ahora = nowISO();
+  const nSeg = sumaMapa(segMapa);
+  const decl = valoresDeLineas(extra.lineas);
+  const desp = {};
+  Object.keys(decl).forEach((k) => { const n = (Number(decl[k]) || 0) - (Number(segManual[k]) || 0); if (n > 0) desp[k] = n; });
+  const lineasDesp = lineasDeMapa(d, desp);
+  const nDes = totalLineas(lineasDesp);
+  const lineasSeg = lineasDeMapa(d, segMapa);
+  if (nDes < 1) {
+    // No queda nada para despachar: toda la devolución pasa a bodega de segundas con ese traslado.
+    const ex = { ...extra, lineas: lineasSeg, total: nSeg, trasladoSegundas: tr };
+    if (d.conteo?.length) { ex.diferencias = recalcularDiferencias(lineasSeg, d.conteo); ex.resultado = ex.diferencias.length ? "diferencias" : "completa"; }
+    await cambiarEstado(db, d, "segundas", ex, usuario, notaEd);
+    return;
+  }
+  let idS = `${d.id}_s`;
+  let numeroS = `${d.numero}-S`;
+  let n = 1;
+  while ((lista || []).some((x) => x.id === idS)) { n += 1; idS = `${d.id}_s${n}`; numeroS = `${d.numero}-S${n}`; }
+  const exO = { ...extra, lineas: lineasDesp, total: nDes };
+  if (d.conteo?.length) {
+    const cont = valoresDeLineas(d.conteo);
+    const cd = {};
+    Object.keys(cont).forEach((k) => { const m = (Number(cont[k]) || 0) - (Number(segMapa[k]) || 0); if (m > 0) cd[k] = m; });
+    const conteoDesp = lineasDeMapa(d, cd);
+    exO.conteo = conteoDesp;
+    exO.totalContado = totalLineas(conteoDesp);
+    exO.diferencias = recalcularDiferencias(lineasDesp, conteoDesp);
+    exO.resultado = exO.diferencias.length ? "diferencias" : "completa";
+  }
+  const prior = d.division || null;
+  const division = {
+    ...(prior || {}),
+    segundasUnidades: (Number(prior?.segundasUnidades) || 0) + nSeg, despachoUnidades: nDes,
+    devolucionSegundas: prior?.devolucionSegundas || { id: idS, numero: numeroS },
+    trasladoSegundas: prior?.trasladoSegundas || tr.numero,
+    totalOriginal: prior?.totalOriginal || (nDes + nSeg), lineasOriginales: prior?.lineasOriginales || d.lineas || [], conteoOriginal: prior?.conteoOriginal || d.conteo || [],
+    por: usuario || "", fecha: ahora,
+  };
+  const evP = { estado: estadoNuevo, fecha: ahora, usuario: usuario || "", nota: `${notaEd} · la parte de segundas quedó como ${numeroS}` };
+  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero} al editarla: ${nSeg} und. a bodega de segundas (traslado N.º ${tr.numero})` };
+  const hija = { ...d };
+  ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto", "trasladoSegundas", "faltantes", "lineasIniciales", "partesManuales"].forEach((k) => { delete hija[k]; });
+  const batch = writeBatch(db);
+  batch.update(doc(db, COL, d.id), limpio({ ...exO, estado: estadoNuevo, division, historial: [...(d.historial || []), evP], actualizadoEn: ahora }));
+  batch.set(doc(db, COL, idS), limpio({
+    ...hija, id: idS, numero: numeroS, estado: "segundas", destino: "segundas",
+    lineas: lineasSeg, conteo: lineasSeg, total: nSeg, totalContado: nSeg, diferencias: [], resultado: "completa",
+    divididaDe: d.id, divididaDeNumero: d.numero, trasladoSegundas: tr, historial: [...(d.historial || []), evS], actualizadoEn: ahora,
+  }));
+  await batch.commit();
+}
+
 // (2026-10-21, a pedido de Fredy) Editar una devolución: la pueden editar todos los usuarios que tienen Devoluciones
 // (el cliente solo mientras está reportada / en camino, antes de que Bodega la reciba); borrarla, solo el administrador.
 const puedeEditarDev = (d, esCliente) => (esCliente ? ["reportada", "en_camino"].includes(d.estado) : true);
@@ -581,6 +652,9 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
   const [panelQuitadas, setPanelQuitadas] = useState(false); // (2026-12-16) «¿qué pasó con las unidades que quitas?»
   const [queHizo, setQueHizo] = useState({}); // «color|talla» -> no_llego | otra_devolucion | segundas | error
   const [notaQuitadas, setNotaQuitadas] = useState({});
+  const [manual, setManual] = useState(false); // (2026-12-17) botón «Enviar unidades a bodega de segundas (manual)»
+  const [man, setMan] = useState({}); // «color|talla» -> unidades que van a segundas sin bajar la grilla
+  const [trasladoSeg, setTrasladoSeg] = useState(""); // N.º del traslado a la bodega de segundas (obligatorio si hay unidades a segundas)
   const [avisoOk, setAvisoOk] = useState(false); // ya vio el aviso de «bajar unidades» y siguió
   const [avisoQuitar, setAvisoQuitar] = useState(false); // (2026-12-16) aviso al bajar unidades de una devolución ya contada
   useEffect(() => {
@@ -607,6 +681,14 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
       return { ...x, color, talla, colorNombre: nombres[color] || "", cantidad: x.antes - x.ahora };
     });
   })();
+  // Unidades que van a bodega de segundas: las quitadas con «Están en bodega de segundas» + las enviadas a mano (sin bajar la grilla).
+  const segQuit = {};
+  quitadas.forEach((x) => { if (queHizo[x.k] === "segundas") segQuit[x.k] = x.cantidad; });
+  const segMan = {};
+  if (manual && !esCliente) Object.keys(man).forEach((k) => { const n = Math.min(Number(man[k]) || 0, Number(cant[k]) || 0); if (n > 0) segMan[k] = n; });
+  const nSegQuit = sumaMapa(segQuit);
+  const nSegMan = sumaMapa(segMan);
+  const nSeg = esCliente ? 0 : nSegQuit + nSegMan;
   function cambiar(k, v, cap) {
     let n = v === "" ? "" : entero(v);
     if (n !== "" && cap && n > cap) n = cap;
@@ -621,13 +703,13 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (forzar !== true && !avisoOk && !esCliente && d.conteo?.length && total < (Number(d.total) || 0)) { setAvisoQuitar(true); return; }
     if (!esCliente && quitadas.length) {
       const sinElegir = quitadas.some((x) => !queHizo[x.k]);
-      const conSegundas = quitadas.some((x) => queHizo[x.k] === "segundas");
       const sinNota = quitadas.some((x) => queHizo[x.k] === "otra_devolucion" && !String(notaQuitadas[x.k] || "").trim());
       if (!panelQuitadas) { setPanelQuitadas(true); return; }
       if (sinElegir) { setError("Elige qué pasó con cada unidad que quitas."); return; }
-      if (conSegundas) { setError("Las unidades que van a bodega de segundas se separan con «Dividir» (pide el N.º del traslado). Cierra esta ventana y úsalo."); return; }
       if (sinNota) { setError("Escribe en la nota a cuál devolución van las unidades."); return; }
     }
+    if (!esCliente && manual && !nSegMan) { setError("Escribe cuántas unidades van a bodega de segundas, o cierra esa opción."); return; }
+    if (!esCliente && nSeg > 0 && !trasladoSeg.trim()) { setError("Escribe el N.º del traslado a la bodega de segundas para poder guardar."); return; }
     if (esCliente && !docValido(docOrig)) { setError(`Escribe el ${etiquetaDocOriginal(origenActual).toLowerCase()} con el que te despachamos este lote.`); return; }
     const pasadas = info ? casillasPasadas(colores, tallas, cant, usado, infantil, valoresDeLineas(d.lineas)) : [];
     if (pasadas.length) { setError(`Hay cantidades por encima de lo que queda por devolver (tope menos lo ya reportado en otras devoluciones del lote): ${pasadas.join(", ")}.`); return; }
@@ -642,6 +724,7 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (transp !== (d.transportadora || "")) cambios.push(`transportadora: ${transp || "—"}`);
     // Si estaba «Reportada» y ahora tiene guía de salida, pasa sola a «En camino».
     if (!esCliente && quitadas.length) cambios.push(`quitó ${quitadas.map((x) => `${x.color}${x.colorNombre ? ` ${x.colorNombre}` : ""} ${x.talla} ×${x.cantidad} (${MOTIVOS_FALTANTE[queHizo[x.k]] || "—"}${notaQuitadas[x.k] ? `: ${String(notaQuitadas[x.k]).trim()}` : ""})`).join(", ")}`);
+    if (nSeg > 0) cambios.push(`${nSeg} und. a bodega de segundas (traslado N.º ${trasladoSeg.trim()})`);
     const pasaEnCamino = d.estado === "reportada" && !!guia.trim() && !String(d.guia || "").trim();
     if (pasaEnCamino) cambios.push("pasa a En camino");
     if (obs.trim() !== (d.observaciones || "")) cambios.push("nota");
@@ -676,7 +759,9 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     }
     setGuardando(true);
     try {
-      await cambiarEstado(db, d, pasaEnCamino ? "en_camino" : d.estado, extra, usuario, `Editó la devolución${cambios.length ? `: ${cambios.join("; ")}` : ""}`);
+      const notaEd = `Editó la devolución${cambios.length ? `: ${cambios.join("; ")}` : ""}`;
+      if (nSeg > 0) await editarConSegundas(db, d, lista, extra, { ...segQuit, ...Object.fromEntries(Object.entries(segMan).map(([k, n]) => [k, (Number(segQuit[k]) || 0) + n])) }, segMan, pasaEnCamino ? "en_camino" : d.estado, trasladoSeg, usuario, notaEd);
+      else await cambiarEstado(db, d, pasaEnCamino ? "en_camino" : d.estado, extra, usuario, notaEd);
       onClose();
     } catch (e) {
       setError(e?.message || "No se pudo guardar la edición.");
@@ -739,6 +824,51 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
           </div>
         )}
         {d.conteo?.length ? <div style={{ fontSize: 12, color: T.amber, marginBottom: 10 }}>Esta devolución ya fue contada por Calidad: al guardar, las diferencias se recalculan contra lo nuevo declarado.</div> : null}
+        {!esCliente && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", margin: "0 0 10px" }}>
+            <button type="button" aria-pressed={manual} onClick={() => setManual((v) => !v)} style={{ ...btn(T), ...(manual ? { background: "#B5446E", color: "#fff", borderColor: "#B5446E" } : { color: "#B5446E", borderColor: "#B5446E" }) }}>✂️ Enviar unidades a bodega de segundas (manual)</button>
+            <span style={{ fontSize: 12, color: T.slate }}>Sin necesidad de bajar las cantidades de arriba.</span>
+          </div>
+        )}
+        {!esCliente && manual && (
+          <div style={{ border: "1.5px solid #B5446E", background: "#FBEAF1", borderRadius: 12, padding: "12px 14px", marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: T.ink, marginBottom: 2 }}>¿Cuántas unidades van a bodega de segundas?</div>
+            <div style={{ fontSize: 12, color: T.slate, marginBottom: 8 }}>Escribe cuántas de cada color y talla (máximo lo que tiene la devolución). Las demás siguen su camino de despacho.</div>
+            <div style={{ overflowX: "auto", background: T.white, borderRadius: 8 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead>
+                  <tr>
+                    <th style={{ padding: "6px 8px", fontSize: 11, color: T.slate, textAlign: "left", borderBottom: `1px solid ${T.border}` }}>Color</th>
+                    {tallas.map((t) => <th key={t} style={{ padding: "6px 8px", fontSize: 11, color: T.slate, textAlign: "center", borderBottom: `1px solid ${T.border}` }}>{etiquetaTalla(t, infantil)}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {colores.map((c) => (
+                    <tr key={c.color}>
+                      <td style={{ padding: "6px 8px", fontSize: 13, fontWeight: 700, borderBottom: `1px solid ${T.border}` }}>{etiquetaColor(c)}</td>
+                      {tallas.map((t) => {
+                        const k = `${c.color}|${t}`;
+                        const tiene = Number(cant[k]) || 0;
+                        return (
+                          <td key={t} style={{ padding: "6px 8px", textAlign: "center", borderBottom: `1px solid ${T.border}`, fontSize: 13, color: tiene ? T.ink : T.slate }}>
+                            {tiene ? (
+                              <>
+                                <input type="number" min="0" max={tiene} value={man[k] ?? ""} placeholder="0" aria-label={`A segundas ${c.nombre || c.color} talla ${etiquetaTalla(t, infantil)}`}
+                                  onChange={(e) => { const v = e.target.value === "" ? "" : Math.min(tiene, entero(e.target.value)); setMan((m) => ({ ...m, [k]: v })); }}
+                                  style={{ ...campo(T), width: 58, textAlign: "center", padding: 0, borderColor: "#B5446E" }} />
+                                <div style={{ fontSize: 10, color: T.slate, marginTop: 2 }}>de {tiene}</div>
+                              </>
+                            ) : "·"}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
         {panelQuitadas && !esCliente && quitadas.length > 0 && (
           <div style={{ border: `2px solid ${T.amber}`, background: T.amberBg, borderRadius: 12, padding: "12px 14px", marginBottom: 10 }}>
             <div style={{ fontWeight: 800, fontSize: 13.5, color: T.ink, marginBottom: 4 }}>¿Qué pasó con las {undFaltantes(quitadas)} unidad{undFaltantes(quitadas) === 1 ? "" : "es"} que quitas?</div>
@@ -762,17 +892,36 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
                 </tbody>
               </table>
             </div>
-            <div style={{ fontSize: 11.5, color: T.slate, marginTop: 6 }}>«Están en bodega de segundas»: se separan con «Dividir» o «Registrar la otra parte» para anotar el N.º del traslado. «No llegaron» queda en la lista de Faltantes por resolver.</div>
+            <div style={{ fontSize: 11.5, color: T.slate, marginTop: 6 }}>«Están en bodega de segundas»: abajo se pide el N.º del traslado y al guardar se separan solas en una devolución «-S» (la cliente no la ve). «No llegaron» queda en la lista de Faltantes por resolver.</div>
+          </div>
+        )}
+        {!esCliente && nSeg > 0 && (
+          <div style={{ border: "1.5px solid #B5446E", background: "#FBEAF1", borderRadius: 12, padding: "12px 14px", marginBottom: 10 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 800, color: "#B5446E", marginBottom: 4 }}>N.º del traslado a la bodega de segundas (obligatorio)</div>
+            <input value={trasladoSeg} onChange={(e) => setTrasladoSeg(e.target.value)} placeholder="Ej. TR-004521" aria-label="N.º del traslado a la bodega de segundas" style={{ ...campo(T), width: 260 }} />
+            <div style={{ fontSize: 11.5, color: T.slate, marginTop: 6 }}>Un solo número para las {nSeg} unidad{nSeg === 1 ? "" : "es"} que van a segundas{nSegQuit && nSegMan ? ` (${nSegQuit} quitadas + ${nSegMan} enviadas a mano)` : ""}.</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 8 }}>
+              <div style={{ flex: 1, minWidth: 200, background: T.white, border: `1px solid ${T.border}`, borderRadius: 10, padding: "8px 10px", fontSize: 12, color: T.slate }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.3 }}>ESTA DEVOLUCIÓN (SIGUE CON SU NÚMERO)</div>
+                <div style={{ fontSize: 18, fontWeight: 800, color: T.ink }}>{total - nSegMan} und.</div>
+                <div>{total - nSegMan > 0 ? "siguen su camino: despacho de nuevo" : "sin unidades para despacho: toda pasa a segundas"}</div>
+              </div>
+              <div style={{ flex: 1, minWidth: 200, background: T.white, border: "1px solid #B5446E", borderRadius: 10, padding: "8px 10px", fontSize: 12, color: T.slate }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.3 }}>{total - nSegMan > 0 ? `NUEVA «${d.numero}-S» EN BODEGA DE SEGUNDAS` : "PASA A BODEGA DE SEGUNDAS"}</div>
+                <div style={{ fontSize: 18, fontWeight: 800, color: T.ink }}>{nSeg} und.</div>
+                <div>traslado N.º <b style={MONO}>{trasladoSeg.trim() || "—"}</b> · la cliente no la ve</div>
+              </div>
+            </div>
           </div>
         )}
         {error && <div style={{ background: T.coralBg, color: T.coral, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 10 }}>{error}</div>}
         {avisoQuitar && !avisoOk && (
           <div style={{ background: T.amberBg, color: T.ink, border: `1.5px solid ${T.amber}`, borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 10 }}>
             <div style={{ fontWeight: 800, color: T.amber, marginBottom: 4 }}>⚠ Vas a bajar esta devolución de {d.total} a {total} unidades</div>
-            <div style={{ lineHeight: 1.45 }}>Las {(Number(d.total) || 0) - total} unidades que quitas <b>se pierden de esta devolución</b>. Si van a otro destino (por ejemplo unas a bodega de segundas y el resto a despacho), no las borres: cierra esta ventana y usa <b>«✂️ Dividir»</b> en la devolución (sale en Revisada, En facturación y Lista para despachar). Si ya está cerrada, usa <b>«➕ Registrar la otra parte»</b>.</div>
+            <div style={{ lineHeight: 1.45 }}>Las {(Number(d.total) || 0) - total} unidades que quitas <b>se pierden de esta devolución</b>. Si van a bodega de segundas, al continuar elige <b>«Están en bodega de segundas»</b> y escribe el N.º del traslado: se separan solas (o usa el botón <b>«✂️ Enviar unidades a bodega de segundas (manual)»</b>). También sirve <b>«✂️ Dividir»</b> en la devolución, o <b>«➕ Registrar la otra parte»</b> si ya está cerrada.</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-              <button onClick={onClose} disabled={guardando} style={btn(T, "primario")}>Cerrar y usar Dividir</button>
-              <button onClick={() => { setAvisoQuitar(false); guardar(true); }} disabled={guardando} style={btn(T)}>Guardar de todos modos</button>
+              <button onClick={() => { setAvisoQuitar(false); guardar(true); }} disabled={guardando} style={btn(T, "primario")}>Continuar y decir qué pasó con ellas</button>
+              <button onClick={onClose} disabled={guardando} style={btn(T)}>Cerrar y usar Dividir</button>
               <button onClick={() => setAvisoQuitar(false)} disabled={guardando} style={btn(T)}>Seguir editando</button>
             </div>
           </div>
