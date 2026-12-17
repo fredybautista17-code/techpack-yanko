@@ -12284,6 +12284,10 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const [extraIds, setExtraIds] = useState([]);
   const [modalAgregar, setModalAgregar] = useState(false);
   const [busquedaAgregar, setBusquedaAgregar] = useState("");
+  // (2026-12-17, a pedido de Fredy) La ventana «Agregar persona» filtra por área y deja marcar a varias personas de una vez.
+  const [areaAgregar, setAreaAgregar] = useState("");
+  const [marcadasAgregar, setMarcadasAgregar] = useState([]);
+  const [incluirRetirados, setIncluirRetirados] = useState(false);
   useEffect(() => { setExtraIds([]); }, [periodoId]);
   const idsBase = new Set(trabajadores.filter((t) => t.tipoNomina === TIPO_POR_DIAS && t.activo !== false).map((t) => t.id));
   const idsManualGuardadas = new Set(liquidaciones.filter((l) => l.periodoId === periodoId && l.agregadaManual).map((l) => l.trabajadorId));
@@ -12347,15 +12351,30 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     setGuardadoOk(false);
   }
   // Agregar / quitar a una persona sin perder los días que ya se corrigieron en las demás filas.
-  function agregarPersona(t) {
-    setExtraIds((ids) => (ids.includes(t.id) ? ids : [...ids, t.id]));
-    if (resultados) {
-      const fila = armarFila(t);
-      setResultados((rs) => [...(rs || []).filter((r) => r.trabajador.id !== t.id), fila].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
-      setGuardadoOk(false);
-    }
+  function cerrarModalAgregar() {
     setModalAgregar(false);
     setBusquedaAgregar("");
+    setAreaAgregar("");
+    setMarcadasAgregar([]);
+  }
+  function abrirModalAgregar() {
+    setBusquedaAgregar("");
+    setAreaAgregar("");
+    setMarcadasAgregar([]);
+    setModalAgregar(true);
+  }
+  function agregarVarias(lista) {
+    if (!lista.length) return;
+    const ids = lista.map((t) => t.id);
+    setExtraIds((prev) => [...prev, ...ids.filter((id) => !prev.includes(id))]);
+    // Si hay un filtro de empresa puesto y alguna de las personas es de la otra empresa, se quita el filtro para que se vean todas.
+    if (empresaFiltro && lista.some((t) => t.empleador !== empresaFiltro)) setEmpresaFiltro("");
+    if (resultados) {
+      const filas = lista.map((t) => armarFila(t));
+      setResultados((rs) => [...(rs || []).filter((r) => !ids.includes(r.trabajador.id)), ...filas].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
+      setGuardadoOk(false);
+    }
+    cerrarModalAgregar();
   }
   async function quitarPersona(trabajadorId) {
     if (idsManualGuardadas.has(trabajadorId)) {
@@ -12366,14 +12385,22 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     setResultados((rs) => (rs ? rs.filter((r) => r.trabajador.id !== trabajadorId) : rs));
   }
   const otraLiquidacionDe = (trabajadorId) => (otrasLiquidaciones || []).find((l) => l.trabajadorId === trabajadorId && l.periodoId === periodoId);
-  const candidatosAgregar = (() => {
+  const yaEstanIds = new Set(personas.map((t) => t.id));
+  const candidatosBase = (() => {
     const q = normalizarNombreParaComparar(busquedaAgregar);
-    const yaEstan = new Set(personas.map((t) => t.id));
-    return trabajadores
-      .filter((t) => !yaEstan.has(t.id) && (!q || normalizarNombreParaComparar(t.nombre).includes(q) || String(t.cedula || "").replace(/\D/g, "").includes(q.replace(/\D/g, "") || "§")))
-      .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
-      .slice(0, 40);
+    return trabajadores.filter((t) => (incluirRetirados || t.activo !== false) && (!q || normalizarNombreParaComparar(t.nombre).includes(q) || String(t.cedula || "").replace(/\D/g, "").includes(q.replace(/\D/g, "") || "§")));
   })();
+  const areasAgregar = (() => {
+    const conteo = new Map();
+    candidatosBase.forEach((t) => { const a = t.area || "Sin asignar"; conteo.set(a, (conteo.get(a) || 0) + 1); });
+    return [...conteo.entries()].sort((a, b) => a[0].localeCompare(b[0], "es"));
+  })();
+  const candidatosAgregar = candidatosBase
+    .filter((t) => !areaAgregar || (t.area || "Sin asignar") === areaAgregar)
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
+    .slice(0, 300);
+  const seleccionables = candidatosAgregar.filter((t) => !yaEstanIds.has(t.id));
+  const todosMarcados = seleccionables.length > 0 && seleccionables.every((t) => marcadasAgregar.includes(t.id));
   // Corregir a mano los días a pagar de una persona: se recalcula solo su fila.
   function cambiarDias(trabajadorId, valor) {
     setResultados((rs) => (rs || []).map((r) => (r.trabajador.id === trabajadorId ? { ...r, calculo: { ...r.calculo, ...calcularLiquidacionPorDias({ ...r.calculo, diasPagados: valor }) } } : r)));
@@ -12461,12 +12488,12 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         <Field label="Quincena">
           <FSel value={quincena} onChange={setQuincena} options={[{ value: "1", label: "1 (días 1-15)" }, { value: "2", label: "2 (16-fin de mes)" }]} />
         </Field>
-        <Btn variant="secondary" onClick={() => setModalAgregar(true)} disabled={bloqueada}>＋ Agregar persona</Btn>
+        <Btn variant="secondary" onClick={abrirModalAgregar} disabled={bloqueada}>＋ Agregar persona</Btn>
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
       {modalAgregar && (
-        <Modal title="Agregar persona a esta quincena" onClose={() => { setModalAgregar(false); setBusquedaAgregar(""); }} width={560}>
-          <div style={{ fontSize: 12, color: C.slate, marginBottom: 10 }}>Sale cualquier trabajador (activo o retirado, de cualquier tipo de nómina). Solo se le liquida por días esta quincena ({periodoId}); su ficha no cambia.</div>
+        <Modal title="Agregar personas a esta quincena" onClose={cerrarModalAgregar} width={640}>
+          <div style={{ fontSize: 12, color: C.slate, marginBottom: 10 }}>Solo se les liquida por días esta quincena ({periodoId}); su ficha no cambia. Filtra por área, marca a quienes quieras y pulsa «Agregar».</div>
           <input
             autoFocus
             value={busquedaAgregar}
@@ -12475,17 +12502,60 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
             aria-label="Buscar persona para agregar"
             style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, fontFamily: "inherit", outline: "none", marginBottom: 10 }}
           />
+          <div role="group" aria-label="Filtrar por área" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+            {[["", candidatosBase.length], ...areasAgregar].map(([nombre, n]) => {
+              const activa = areaAgregar === nombre;
+              return (
+                <button key={nombre || "todas"} type="button" aria-pressed={activa} onClick={() => setAreaAgregar(nombre)} style={{ padding: "5px 11px", borderRadius: 999, border: `1.5px solid ${activa ? C.ink : C.border}`, background: activa ? C.ink : C.white, color: activa ? C.white : C.ink, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                  {nombre || "Todas"} <span style={{ fontWeight: 600, opacity: 0.7 }}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8, fontSize: 12.5 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 700, cursor: seleccionables.length ? "pointer" : "default" }}>
+              <input
+                type="checkbox"
+                checked={todosMarcados}
+                disabled={seleccionables.length === 0}
+                onChange={(e) => setMarcadasAgregar((prev) => (e.target.checked ? [...new Set([...prev, ...seleccionables.map((t) => t.id)])] : prev.filter((id) => !seleccionables.some((t) => t.id === id))))}
+              />
+              {areaAgregar ? `Seleccionar todos los de ${areaAgregar}` : "Seleccionar todos los que se ven"} ({seleccionables.length})
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 7, color: C.slate, fontWeight: 600, cursor: "pointer" }}>
+              <input type="checkbox" checked={incluirRetirados} onChange={(e) => setIncluirRetirados(e.target.checked)} /> Incluir retirados
+            </label>
+          </div>
           <div style={{ maxHeight: 320, overflow: "auto", border: `1px solid ${C.border}`, borderRadius: 10 }}>
             {candidatosAgregar.length === 0 && <div style={{ padding: 12, fontSize: 13, color: C.slate }}>Sin resultados.</div>}
-            {candidatosAgregar.map((t) => (
-              <div key={t.id} onClick={() => agregarPersona(t)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") agregarPersona(t); }} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer" }}>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 13, color: C.ink }}>{t.nombre}</div>
-                  <div style={{ fontSize: 11.5, color: C.slate }}>{t.cedula || "sin cédula"} · {t.tipoNomina || "sin tipo"} · {estadoDeTrabajador(t)}</div>
+            {candidatosAgregar.map((t) => {
+              const ya = yaEstanIds.has(t.id);
+              const marcada = marcadasAgregar.includes(t.id);
+              const otra = otraLiquidacionDe(t.id);
+              const alternar = () => { if (!ya) setMarcadasAgregar((prev) => (prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id])); };
+              const pill = (txt, fondo, color) => <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 9px", borderRadius: 999, background: fondo, color }}>{txt}</span>;
+              return (
+                <div key={t.id} onClick={alternar} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } }} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: `1px solid ${C.border}`, cursor: ya ? "default" : "pointer", opacity: ya ? 0.55 : 1 }}>
+                  <input type="checkbox" checked={marcada} disabled={ya} onChange={alternar} onClick={(e) => e.stopPropagation()} aria-label={`Marcar a ${t.nombre}`} />
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13, color: C.ink }}>{t.nombre}</div>
+                    <div style={{ fontSize: 11.5, color: C.slate }}>{t.cedula || "sin cédula"} · {t.area || "Sin asignar"} · {t.tipoNomina || "sin tipo"} · {estadoDeTrabajador(t)}</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    {ya && pill("ya agregado", C.greenBg, C.green)}
+                    {t.activo === false && pill("retirado", C.redBg, C.red)}
+                    {otra && pill(`ya liquidada en ${otra.tipo}`, C.amberBg, C.amber)}
+                  </div>
                 </div>
-                <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 9px", borderRadius: 999, background: C.violetBg, color: C.violet }}>Agregar</span>
-              </div>
-            ))}
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+            <span style={{ fontSize: 12.5, color: C.slate }}>{marcadasAgregar.length ? `${marcadasAgregar.length} seleccionada${marcadasAgregar.length > 1 ? "s" : ""}` : "Ninguna seleccionada"}</span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Btn variant="secondary" onClick={cerrarModalAgregar}>Cancelar</Btn>
+              <Btn onClick={() => agregarVarias(trabajadores.filter((t) => marcadasAgregar.includes(t.id)))} disabled={marcadasAgregar.length === 0}>{marcadasAgregar.length ? `Agregar ${marcadasAgregar.length} a esta quincena` : "Agregar"}</Btn>
+            </div>
           </div>
         </Modal>
       )}
