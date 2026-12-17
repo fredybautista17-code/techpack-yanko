@@ -87,6 +87,8 @@ const docSaleDe = (d) => String(d.facturacion?.documentoSale || "").trim();
 const tipoSaleDe = (d) => (d.facturacion?.tipoSale === "factura" || d.facturacion?.tipoSale === "remision" ? d.facturacion.tipoSale : tipoDocDe(d));
 const etiquetaDocOriginal = (origenTipo) => (origenTipo === "factura" ? "Número de factura" : "Número de remisión de TNS");
 const MONO = { fontFamily: "ui-monospace, Menlo, Consolas, monospace" };
+// (2026-12-17, a pedido de Fredy) Texto «A BLANCO · S ×3, C VAINILLA · M ×2» para dejar en el Historial QUÉ prendas se fueron a bodega de segundas.
+const textoPrendas = (lineas, infantil) => (lineas || []).flatMap((l) => Object.entries(l.cantidades || {}).filter(([, n]) => Number(n) > 0).map(([t, n]) => `${l.color}${l.colorNombre ? ` ${l.colorNombre}` : ""} · ${etiquetaTalla(t, infantil)} ×${n}`)).join(", ");
 const totalLineas = (lineas) => (lineas || []).reduce((s, l) => s + Object.values(l.cantidades || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0);
 // (2026-11-09, a pedido de Fredy) Lo ya devuelto de un lote, por casilla "color|talla": suma las devoluciones de ese lote
 // (menos la que se está editando y las ya despachadas de nuevo, porque esas unidades volvieron al cliente).
@@ -539,8 +541,9 @@ async function dividirDevolucion(db, d, seg, usuario, traslado = "") {
   // Si ya estaba «Lista para despachar» sigue ahí (con su facturación); desde «Revisada» o «En facturación» queda «En facturación».
   const estadoDespacho = d.estado === "lista" ? "lista" : "facturacion";
   const difs = recalcularDiferencias(r.declaradoDespacho, r.conteoDespacho);
-  const evP = { estado: estadoDespacho, fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${numeroS}${tr ? `, traslado N.º ${tr.numero}` : ""}) y ${nDes} und. a nuevo despacho` };
-  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero}: ${nSeg} und. a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}` };
+  const prendasSeg = textoPrendas(r.segundas, esInfantilDev(d));
+  const evP = { estado: estadoDespacho, fecha: ahora, usuario: usuario || "", nota: `Se dividió: ${nSeg} und. a bodega de segundas (${prendasSeg}) · ${numeroS}${tr ? `, traslado N.º ${tr.numero}` : ""}; ${nDes} und. a nuevo despacho` };
+  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero}: ${nSeg} und. a bodega de segundas (${prendasSeg})${tr ? ` · traslado N.º ${tr.numero}` : ""}` };
   const hija = { ...d };
   ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto", "trasladoSegundas"].forEach((k) => { delete hija[k]; });
   const batch = writeBatch(db);
@@ -617,7 +620,7 @@ async function editarConSegundas(db, d, lista, extra, segMapa, segManual, estado
     por: usuario || "", fecha: ahora,
   };
   const evP = { estado: estadoNuevo, fecha: ahora, usuario: usuario || "", nota: `${notaEd} · la parte de segundas quedó como ${numeroS}` };
-  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero} al editarla: ${nSeg} und. a bodega de segundas (traslado N.º ${tr.numero})` };
+  const evS = { estado: "segundas", fecha: ahora, usuario: usuario || "", nota: `Dividida de ${d.numero} al editarla: ${nSeg} und. a bodega de segundas (${textoPrendas(lineasSeg, esInfantilDev(d))}) · traslado N.º ${tr.numero}` };
   const hija = { ...d };
   ["facturacion", "redespacho", "solicitaDespacho", "division", "envioId", "envioJunto", "trasladoSegundas", "faltantes", "lineasIniciales", "partesManuales"].forEach((k) => { delete hija[k]; });
   const batch = writeBatch(db);
@@ -689,6 +692,8 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
   const nSegQuit = sumaMapa(segQuit);
   const nSegMan = sumaMapa(segMan);
   const nSeg = esCliente ? 0 : nSegQuit + nSegMan;
+  const segTodo = { ...segQuit };
+  Object.entries(segMan).forEach(([k, n]) => { segTodo[k] = (Number(segTodo[k]) || 0) + n; });
   function cambiar(k, v, cap) {
     let n = v === "" ? "" : entero(v);
     if (n !== "" && cap && n > cap) n = cap;
@@ -724,7 +729,7 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     if (transp !== (d.transportadora || "")) cambios.push(`transportadora: ${transp || "—"}`);
     // Si estaba «Reportada» y ahora tiene guía de salida, pasa sola a «En camino».
     if (!esCliente && quitadas.length) cambios.push(`quitó ${quitadas.map((x) => `${x.color}${x.colorNombre ? ` ${x.colorNombre}` : ""} ${x.talla} ×${x.cantidad} (${MOTIVOS_FALTANTE[queHizo[x.k]] || "—"}${notaQuitadas[x.k] ? `: ${String(notaQuitadas[x.k]).trim()}` : ""})`).join(", ")}`);
-    if (nSeg > 0) cambios.push(`${nSeg} und. a bodega de segundas (traslado N.º ${trasladoSeg.trim()})`);
+    if (nSeg > 0) cambios.push(`${nSeg} und. a bodega de segundas (${textoPrendas(lineasDeMapa(d, segTodo), infantil)}) · traslado N.º ${trasladoSeg.trim()}`);
     const pasaEnCamino = d.estado === "reportada" && !!guia.trim() && !String(d.guia || "").trim();
     if (pasaEnCamino) cambios.push("pasa a En camino");
     if (obs.trim() !== (d.observaciones || "")) cambios.push("nota");
@@ -760,7 +765,7 @@ function EditarDevolucionModal({ db, functionsClient, T, d, usuario, lista, esCl
     setGuardando(true);
     try {
       const notaEd = `Editó la devolución${cambios.length ? `: ${cambios.join("; ")}` : ""}`;
-      if (nSeg > 0) await editarConSegundas(db, d, lista, extra, { ...segQuit, ...Object.fromEntries(Object.entries(segMan).map(([k, n]) => [k, (Number(segQuit[k]) || 0) + n])) }, segMan, pasaEnCamino ? "en_camino" : d.estado, trasladoSeg, usuario, notaEd);
+      if (nSeg > 0) await editarConSegundas(db, d, lista, extra, segTodo, segMan, pasaEnCamino ? "en_camino" : d.estado, trasladoSeg, usuario, notaEd);
       else await cambiarEstado(db, d, pasaEnCamino ? "en_camino" : d.estado, extra, usuario, notaEd);
       onClose();
     } catch (e) {
@@ -2063,7 +2068,8 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
       ["redespacho", "solicitaDespacho", "division", "partesManuales", "envioId", "envioJunto", "entrega", "trasladoSegundas", ...(destino === "lista" ? [] : ["facturacion"])].forEach((k) => { delete hermana[k]; });
       const tr = destino === "segundas" ? armarTraslado(traslado, usuario) : null;
       const nombreDestino = destino === "segundas" ? "bodega de segundas" : destino === "lista" ? "lista para despachar" : "despachada de nuevo";
-      const notaH = `Registrada a mano como otra parte de ${d.numero}: ${unidades} und. ${nombreDestino}${tr ? ` (traslado N.º ${tr.numero})` : ""}${nota.trim() ? ` — ${nota.trim()}` : ""}`;
+      const prendasSeg = destino === "segundas" ? ` (${textoPrendas(lineasNuevas, esInfantilDev(d))})` : "";
+      const notaH = `Registrada a mano como otra parte de ${d.numero}: ${unidades} und. ${nombreDestino}${prendasSeg}${tr ? ` · traslado N.º ${tr.numero}` : ""}${nota.trim() ? ` — ${nota.trim()}` : ""}`;
       const batch = writeBatch(db);
       batch.set(doc(db, COL, id), limpio({
         ...hermana, id, numero, estado: destino, destino: destino === "segundas" ? "segundas" : "despacho",
@@ -2074,7 +2080,7 @@ function RegistrarOtraParteDev({ db, T, d, lista, usuario }) {
       }));
       batch.update(doc(db, COL, d.id), limpio({
         partesManuales: [...(d.partesManuales || []), { id, numero, unidades, estado: destino, por: usuario, fecha: ahora, ...(tr ? { traslado: tr.numero } : {}) }],
-        historial: [...(d.historial || []), { estado: d.estado, fecha: ahora, usuario: usuario || "", nota: `Se registró a mano la otra parte: ${numero} (${unidades} und. ${nombreDestino})` }], actualizadoEn: ahora,
+        historial: [...(d.historial || []), { estado: d.estado, fecha: ahora, usuario: usuario || "", nota: `Se registró a mano la otra parte: ${numero} (${unidades} und. ${nombreDestino}${destino === "segundas" ? `: ${textoPrendas(lineasNuevas, esInfantilDev(d))} · traslado N.º ${tr.numero}` : ""})` }], actualizadoEn: ahora,
       }));
       await batch.commit();
       setAbierto(false); setVals({}); setNota(""); setGuia(""); setNuevoDoc(""); setTraslado("");
@@ -2150,7 +2156,8 @@ function CambiarEstadoDev({ T, d, ocupado, onCambiar }) {
     if (nuevo === "segundas" && traslado.trim()) extra.trasladoSegundas = { numero: traslado.trim(), por: "", fecha: new Date().toISOString() };
     if (nuevo === "recibida" && !d.recibidaEn) extra.recibidaEn = new Date().toISOString();
     if (nuevo === "revisada" && !d.revisadoEn) extra.revisadoEn = new Date().toISOString();
-    onCambiar(nuevo, extra, `Cambio de estado: ${de} → ${a}${motivo.trim() ? ` — ${motivo.trim()}` : ""}`);
+    const prendasSeg = nuevo === "segundas" ? ` (${textoPrendas(d.lineas, esInfantilDev(d))}${traslado.trim() ? ` · traslado N.º ${traslado.trim()}` : ""})` : "";
+    onCambiar(nuevo, extra, `Cambio de estado: ${de} → ${a}${prendasSeg}${motivo.trim() ? ` — ${motivo.trim()}` : ""}`);
     setNuevo(""); setMotivo(""); setTraslado("");
   };
   return (
@@ -2325,6 +2332,142 @@ function FilaDevolucion({ T, d, modo, abierto, onAbrir, ocupado, puedeMarcar, ma
   );
 }
 
+// (2026-12-17, a pedido de Fredy) Al abrir «Historial» se ve separado, lado a lado, lo que se fue a bodega de segundas y lo que se volvió a enviar,
+// con las prendas (color · talla × cantidad). `items` ya viene filtrado por el buscador y el cliente.
+function HistorialSeparado({ T, items, onAbrir }) {
+  const [modoSep, setModoSep] = useState("dev"); // dev = por devolución · ct = resumen color × talla
+  const [rango, setRango] = useState("todo");
+  const ROSA = "#B5446E";
+  const ROSA_BG = "#FBEAF1";
+  const lineasDe = (d) => d.lineas || []; // lo vigente de la devolución: igual que las unidades que muestra la lista
+  const unid = (d) => totalLineas(lineasDe(d));
+  const fechaDe = (d) => {
+    if (d.estado === "redespachada" && d.redespacho?.fecha) return `${d.redespacho.fecha}T12:00:00`;
+    const ev = [...(d.historial || [])].reverse().find((h) => h.estado === d.estado);
+    return ev?.fecha || d.actualizadoEn || d.creadoEn || "";
+  };
+  const dm = (iso) => { const x = String(iso || "").slice(0, 10).split("-"); return x.length === 3 ? `${x[2]}/${x[1]}/${x[0]}` : ""; };
+  const enRango = (d) => rango === "todo" || (Date.now() - new Date(fechaDe(d)).getTime()) / 864e5 <= Number(rango);
+  const orden = (a, b) => String(a.cliente || "").localeCompare(String(b.cliente || "")) || String(fechaDe(b)).localeCompare(String(fechaDe(a)));
+  const S = items.filter((d) => d.estado === "segundas" && enRango(d)).sort(orden);
+  const R = items.filter((d) => d.estado === "redespachada" && enRango(d)).sort(orden);
+  const otras = items.filter((d) => !["segundas", "redespachada"].includes(d.estado)).length;
+  const sum = (a) => a.reduce((n, d) => n + unid(d), 0);
+  const conTr = S.filter((d) => trasladoDeDev(d)).length;
+  const plural = (n) => (n === 1 ? "1 devolución" : `${n} devoluciones`);
+  const fila = (d, esS) => {
+    const color = esS ? ROSA : T.denim;
+    const bg = esS ? ROSA_BG : T.denimBg;
+    const inf = esInfantilDev(d);
+    const chips = lineasDe(d).flatMap((l) => Object.entries(l.cantidades || {}).filter(([, n]) => Number(n) > 0).map(([t, n]) => `${l.color}${l.colorNombre ? ` ${l.colorNombre}` : ""} · ${etiquetaTalla(t, inf)} ×${n}`));
+    return (
+      <div key={d.id} role="button" tabIndex={0} onClick={() => onAbrir(d)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onAbrir(d); } }}
+        style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: "8px 10px", marginBottom: 6, cursor: "pointer", background: T.white }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+          <span style={{ fontWeight: 800, color: T.ink }}>
+            {d.numero}
+            {d.divididaDe ? <span style={{ marginLeft: 6 }}><Pill bg={T.violetBg} fg={T.violet}>dividida de {d.divididaDeNumero || "otra"}</Pill></span> : null}
+            {d.division?.devolucionSegundas?.numero ? <span style={{ marginLeft: 6 }}><Pill bg={T.violetBg} fg={T.violet}>se dividió: {d.division.devolucionSegundas.numero}</Pill></span> : null}
+            <span style={{ marginLeft: 6 }}>
+              {esS
+                ? (trasladoDeDev(d) ? <Pill bg={T.jadeBg} fg={T.jade}>Traslado {trasladoDeDev(d)}</Pill> : <Pill bg={T.amberBg} fg={T.amber}>Sin n.º de traslado</Pill>)
+                : <Pill bg={T.jadeBg} fg={T.jade}>{d.redespacho?.guia ? `Guía ${d.redespacho.guia}` : "Sin guía"}{d.redespacho?.fecha ? ` · ${dm(d.redespacho.fecha)}` : ""}</Pill>}
+            </span>
+          </span>
+          <span style={{ fontWeight: 800, fontSize: 16, color: T.ink }}>{unid(d)} und.</span>
+        </div>
+        <div style={{ fontSize: 12, color: T.slate }}>lote {d.lote} · ref {d.ref || "—"} · {dm(fechaDe(d))}</div>
+        <div style={{ marginTop: 3 }}>{chips.map((t, i) => <span key={i} style={{ display: "inline-block", background: bg, color, borderRadius: 6, padding: "0 6px", fontSize: 11.5, fontWeight: 600, margin: "2px 4px 0 0" }}>{t}</span>)}</div>
+      </div>
+    );
+  };
+  const porCliente = (arr, esS) => {
+    if (!arr.length) return <div style={{ fontSize: 12.5, color: T.slate, padding: "10px 4px" }}>Nada en este rango.</div>;
+    const clientes = [...new Set(arr.map((d) => d.cliente || "Sin cliente"))];
+    return clientes.map((c) => {
+      const a = arr.filter((d) => (d.cliente || "Sin cliente") === c);
+      return (
+        <div key={c}>
+          <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 0.3, color: T.slate, margin: "12px 0 6px", textTransform: "uppercase" }}>{c} · {plural(a.length)} · {sum(a)} und.</div>
+          {a.map((d) => fila(d, esS))}
+        </div>
+      );
+    });
+  };
+  const tabla = (arr, esS) => {
+    if (!arr.length) return <div style={{ fontSize: 12.5, color: T.slate, padding: "10px 4px" }}>Nada en este rango.</div>;
+    const m = {};
+    const tallas = [];
+    const inf = arr.every(esInfantilDev);
+    arr.forEach((d) => lineasDe(d).forEach((l) => Object.entries(l.cantidades || {}).forEach(([t, n]) => {
+      const k = `${l.color}${l.colorNombre ? ` ${l.colorNombre}` : ""}`;
+      m[k] = m[k] || {};
+      m[k][t] = (m[k][t] || 0) + (Number(n) || 0);
+      if (!tallas.includes(t)) tallas.push(t);
+    })));
+    const pos = (t) => { const i = TALLAS_ORDEN.indexOf(t); return i < 0 ? 99 : i; };
+    tallas.sort((a, b) => pos(a) - pos(b) || String(a).localeCompare(String(b)));
+    const th = { padding: "6px 8px", fontSize: 11, color: T.slate, textAlign: "center", borderBottom: `1px solid ${T.border}` };
+    const td = { padding: "6px 8px", textAlign: "center", borderBottom: `1px solid ${T.border}`, fontSize: 13 };
+    return (
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr><th style={{ ...th, textAlign: "left" }}>Color</th>{tallas.map((t) => <th key={t} style={th}>{etiquetaTalla(t, inf)}</th>)}<th style={th}>Total</th></tr></thead>
+          <tbody>
+            {Object.keys(m).sort().map((k) => (
+              <tr key={k}>
+                <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>{k}</td>
+                {tallas.map((t) => <td key={t} style={{ ...td, fontWeight: m[k][t] ? 800 : 400, color: m[k][t] ? (esS ? ROSA : T.denim) : T.slate }}>{m[k][t] || "·"}</td>)}
+                <td style={{ ...td, fontWeight: 800 }}>{Object.values(m[k]).reduce((a, n) => a + n, 0)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+  const panel = { background: T.white, border: `1px solid ${T.border}`, borderRadius: 14, padding: 14 };
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+        <div style={{ display: "flex", border: `1.5px solid ${T.jade}`, borderRadius: 10, overflow: "hidden", background: T.white }}>
+          {[["dev", "Por devolución"], ["ct", "Resumen color × talla"]].map(([v, l]) => (
+            <button key={v} aria-pressed={modoSep === v} onClick={() => setModoSep(v)} style={{ border: "none", padding: "0 14px", height: 35, fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", background: modoSep === v ? T.ink : "transparent", color: modoSep === v ? T.white : T.slate }}>{l}</button>
+          ))}
+        </div>
+        <select value={rango} onChange={(e) => setRango(e.target.value)} aria-label="Rango del historial" style={{ ...campo(T), height: 38 }}>
+          <option value="todo">Todo el historial</option>
+          <option value="30">Últimos 30 días</option>
+          <option value="7">Últimos 7 días</option>
+        </select>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginBottom: 12 }}>
+        <div style={{ borderRadius: 14, padding: "12px 16px", border: `1.5px solid ${ROSA}`, background: ROSA_BG }}>
+          <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1, color: ROSA }}>{sum(S)}</div>
+          <div style={{ fontWeight: 700, color: ROSA, marginTop: 4 }}>Se fueron a bodega de segundas</div>
+          <div style={{ fontSize: 12, color: T.slate }}>{plural(S.length)} · {conTr} con n.º de traslado</div>
+        </div>
+        <div style={{ borderRadius: 14, padding: "12px 16px", border: `1.5px solid ${T.denim}`, background: T.denimBg }}>
+          <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1, color: T.denim }}>{sum(R)}</div>
+          <div style={{ fontWeight: 700, color: T.denim, marginTop: 4 }}>Se volvieron a enviar</div>
+          <div style={{ fontSize: 12, color: T.slate }}>{plural(R.length)} · despachadas de nuevo</div>
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14, alignItems: "start" }}>
+        <section style={panel}>
+          <div style={{ fontWeight: 800, fontSize: 14, color: ROSA, marginBottom: 2 }}>🏷️ {modoSep === "dev" ? "Bodega de segundas" : "Segundas · color × talla"} <span style={{ fontWeight: 600, fontSize: 12, color: T.slate }}>{S.length}</span></div>
+          {modoSep === "dev" ? porCliente(S, true) : tabla(S, true)}
+        </section>
+        <section style={panel}>
+          <div style={{ fontWeight: 800, fontSize: 14, color: T.denim, marginBottom: 2 }}>✔️ {modoSep === "dev" ? "Despachadas de nuevo" : "Reenviadas · color × talla"} <span style={{ fontWeight: 600, fontSize: 12, color: T.slate }}>{R.length}</span></div>
+          {modoSep === "dev" ? porCliente(R, false) : tabla(R, false)}
+        </section>
+      </div>
+      {otras > 0 && <div style={{ fontSize: 12, color: T.slate, marginTop: 10 }}>Además hay {otras} {otras === 1 ? "devolución" : "devoluciones"} en facturación o lista para despachar: se ven con «Lista» o «Por cliente».</div>}
+    </div>
+  );
+}
+
 function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFacturar, tipo, onVolverHub }) {
   const T = Tp || TEMA_DEFECTO;
   const { lista, error } = useDevoluciones(db, null);
@@ -2335,6 +2478,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const [q, setQ] = useState("");
   const [abierto, setAbierto] = useState(null);
   const [vista, setVista] = useState("cli"); // «cli» = agrupado por cliente · «lis» = lista simple
+  const [vistaHist, setVistaHist] = useState("sep"); // (2026-12-17) en «Historial» se abre «Separado» (segundas | reenviadas)
+  const vistaAct = filtro === "historial" ? vistaHist : vista;
   const [fCli, setFCli] = useState("");
   const [trabajando, setTrabajando] = useState("");
   const [msg, setMsg] = useState("");
@@ -2374,7 +2519,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const visibles = filtro === "historial" ? [...visiblesBase].sort((a, b) => String(b.actualizadoEn || b.creadoEn || "").localeCompare(String(a.actualizadoEn || a.creadoEn || "")))
     : filtro === "todas" || filtro === "piden" ? visiblesBase : [...visiblesBase].sort((a, b) => (a.creadoEn || "").localeCompare(b.creadoEn || ""));
   // Agrupado por cliente (orden estable: dentro de cada cliente se conserva el orden de arriba).
-  const visiblesOrden = vista === "cli" ? [...visibles].sort((x, y) => String(x.cliente || "").localeCompare(String(y.cliente || ""))) : visibles;
+  const visiblesOrden = vistaAct === "cli" ? [...visibles].sort((x, y) => String(x.cliente || "").localeCompare(String(y.cliente || ""))) : visibles;
   const clientesBase = [...new Set(base.map((d) => d.cliente).filter(Boolean))].sort();
   const cuantasListas = base.filter((d) => !esHistorial(d) && d.estado === "lista" && docSaleDe(d)).length;
   const unidadesPend = base.filter((d) => !esHistorial(d) && pendiente(d)).reduce((n, d) => n + (Number(d.total) || 0), 0);
@@ -2504,7 +2649,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
             <div style={{ marginTop: 10, background: "#FBE8EF", color: "#7D2347", borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span>¿Seguro? Esta devolución ya no se reenviará a la cliente.</span>
               <input value={trasladoDirecto} onChange={(e) => setTrasladoDirecto(e.target.value)} placeholder="N.º de traslado (obligatorio)" aria-label="Número de traslado a segundas" style={{ ...campo(T), width: 210 }} />
-              <button disabled={ocupado || !trasladoDirecto.trim()} onClick={() => { const tr = armarTraslado(trasladoDirecto, usuario); setConfirmaSegundas(""); setTrasladoDirecto(""); accion(d, "segundas", { destino: "segundas", ...(tr ? { trasladoSegundas: tr } : {}) }, `Va a bodega de segundas${tr ? ` (traslado N.º ${tr.numero})` : ""}`); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
+              <button disabled={ocupado || !trasladoDirecto.trim()} onClick={() => { const tr = armarTraslado(trasladoDirecto, usuario); setConfirmaSegundas(""); setTrasladoDirecto(""); accion(d, "segundas", { destino: "segundas", ...(tr ? { trasladoSegundas: tr } : {}) }, `Va a bodega de segundas (${textoPrendas(d.lineas, esInfantilDev(d))})${tr ? ` · traslado N.º ${tr.numero}` : ""}`); }} style={{ ...btn(T, "primario"), background: "#B5446E" }}>Sí, a segundas</button>
               <button onClick={() => setConfirmaSegundas("")} style={btn(T)}>No</button>
             </div>
           )}
@@ -2549,8 +2694,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           </select>
         )}
         <div style={{ display: "flex", border: `1.5px solid ${T.border}`, borderRadius: 10, overflow: "hidden", background: T.white }}>
-          {[["cli", "Por cliente"], ["lis", "Lista"]].map(([v, l]) => (
-            <button key={v} onClick={() => setVista(v)} style={{ border: "none", padding: "0 14px", height: 35, fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", background: vista === v ? T.ink : "transparent", color: vista === v ? T.white : T.slate }}>{l}</button>
+          {(filtro === "historial" ? [["sep", "Separado"], ["cli", "Por cliente"], ["lis", "Lista"]] : [["cli", "Por cliente"], ["lis", "Lista"]]).map(([v, l]) => (
+            <button key={v} onClick={() => (filtro === "historial" ? setVistaHist(v) : setVista(v))} style={{ border: "none", padding: "0 14px", height: 35, fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", background: vistaAct === v ? T.ink : "transparent", color: vistaAct === v ? T.white : T.slate }}>{l}</button>
           ))}
         </div>
       </div>
@@ -2597,9 +2742,10 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
       })()}
       {lista === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div>
         : !visibles.length ? <div style={{ ...tarjeta, fontSize: 13, color: T.slate }}>{filtro === "pendientes" ? "No hay devoluciones pendientes." : filtro === "piden" ? "Ningún cliente tiene un despacho de nuevo por atender." : filtro === "faltantes" ? "No hay faltantes por resolver. ✅" : filtro === "historial" ? "Todavía no hay devoluciones en el historial." : "No hay devoluciones en proceso."}</div>
+        : filtro === "historial" && vistaHist === "sep" ? <HistorialSeparado T={T} items={visibles} onAbrir={(d) => { setVistaHist("lis"); setQ(d.numero); setAbierto(d.id); }} />
         : visiblesOrden.map((d, idx) => (
           <React.Fragment key={d.id}>
-          {vista === "cli" && (idx === 0 || visiblesOrden[idx - 1].cliente !== d.cliente) && (() => {
+          {vistaAct === "cli" && (idx === 0 || visiblesOrden[idx - 1].cliente !== d.cliente) && (() => {
             const delCli = visiblesOrden.filter((x) => x.cliente === d.cliente);
             const listasCli = delCli.filter((x) => x.estado === "lista" && docSaleDe(x));
             const und = delCli.reduce((n, x) => n + (Number(x.total) || 0), 0);
