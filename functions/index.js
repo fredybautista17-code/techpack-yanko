@@ -14491,7 +14491,9 @@ exports.getCuentasPorPagarTNS = onCallAuth(
       let motivoAcumulado = "";
       if (acumuladoPedido) {
         try {
-          resultados = await pedirTodo(`${Number(fechaFinal.slice(0, 4)) - 5}-01-01`);
+          // (2026-12-17) Desde el 1 de enero del año anterior y no 5 años: con 5 años TNS sumaba $1.017.636 más que la cartera y Busint (Arte Impreso);
+          // desde el año anterior el saldo coincide y sigue incluyendo lo que ya se debía al empezar el año.
+          resultados = await pedirTodo(`${Number(fechaFinal.slice(0, 4)) - 1}-01-01`);
           acumulado = true;
         } catch (errAcum) {
           motivoAcumulado = String(errAcum?.message || errAcum).slice(0, 200);
@@ -14966,7 +14968,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           const d0 = new Date(`${fechaInicial}T00:00:00Z`);
           d0.setUTCDate(d0.getUTCDate() - 1);
           const cierreFin = d0.toISOString().slice(0, 10);
-          const cierreIni = `${Number(cierreFin.slice(0, 4)) - 5}-01-01`;
+          const cierreIni = `${cierreFin.slice(0, 4)}-01-01`; // (2026-12-17) mismo criterio que la lista de proveedores: desde el 1 de enero del año anterior al corte (con 5 años TNS sumaba de más)
           const cierre = new Map();
           const consultados = new Set();
           const tareasCierre = [];
@@ -14994,7 +14996,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
             if (larga && (!es2205 || hallaNit(larga))) { if (es2205) halladoNit2205 = true; return { t, hojas: larga, usado: `${cierreIni} a ${cierreFin}` }; }
             let corta = null;
             try {
-              corta = await pedirCierre(t, cierreIniCorto);
+              corta = cierreIniCorto === cierreIni ? larga : await pedirCierre(t, cierreIniCorto);
             } catch (e2) {
               erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIniCorto} a ${cierreFin}: ${String(e2?.message || e2).slice(0, 160)}`);
             }
@@ -15004,7 +15006,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
             if (alguna) erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS devolvió el balance del cierre vacío`);
             return { t, hojas: null };
           }));
-          const VERSION_SALDO_INICIAL = "2026-12-17c";
+          const VERSION_SALDO_INICIAL = "2026-12-17d";
           const diagCierre = [];
           const esperadas = new Map();
           const okPorClave = new Map();
