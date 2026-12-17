@@ -6142,13 +6142,18 @@ function CuadreCxpView({ proveedoresBusint: proveedoresBusintProp, corteActivo, 
                 if (si && si.disponible) {
                   return (
                     <div style={{ marginTop: 10, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontSize: 12, color: C.ink }}>
-                      {filaCuadre("Saldo al 1 de enero (lo que ya se debía)", fmtCOP(si.seDebe))}
+                      {filaCuadre(si.sinHallazgo ? "Saldo al 1 de enero (TNS no trajo a este proveedor)" : "Saldo al 1 de enero (lo que ya se debía)", fmtCOP(si.seDebe), si.sinHallazgo ? { background: C.amberBg, color: C.amber } : undefined)}
                       {filaCuadre("+ Créditos del año (facturas)", fmtCOP(creditos))}
                       {filaCuadre("− Débitos del año (pagos)", `−${fmtCOP(debitos)}`)}
                       {filaCuadre("Se debe hoy según TNS", fmtCOP(seDebeTns), { background: C.canvas, fontWeight: 800 })}
                       {hayBusint && (cuadra
                         ? filaCuadre(`✓ Cuadra con Busint (${fmtCOP(busint)})`, "Diferencia $0", { background: C.greenBg, color: C.green, borderBottom: "none", fontWeight: 800 })
                         : filaCuadre(`Busint dice ${fmtCOP(busint)}`, `Diferencia ${fmtCOP(Math.abs(dif))}`, { background: C.amberBg, color: C.amber, borderBottom: "none", fontWeight: 800 }))}
+                      {si.sinHallazgo && (
+                        <div style={{ padding: "6px 12px", fontSize: 11, color: C.slate, lineHeight: 1.5, borderTop: `1px solid ${C.border}` }}>
+                          <b>Ojo:</b> TNS respondió el balance del año anterior pero sin este proveedor (se probó con 5 años y con solo el año anterior). Si de verdad se le debía algo al empezar el año, ese saldo no llegó y el $0 de arriba no es real: compáralo con el Libro Auxiliar de TNS.
+                        </div>
+                      )}
                     </div>
                   );
                 }

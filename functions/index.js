@@ -14975,18 +14975,32 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           const cierreIniCorto = `${cierreFin.slice(0, 4)}-01-01`;
           const erroresCierre = [];
           const pedirCierre = (t, ini) => ingresosTnsCuentasBalance({ empresa, sucursal: t.sucursal, fechaInicial: ini, fechaFinal: cierreFin, cuentaInicial: t.rg.ini, cuentaFinal: t.rg.fin });
+          // (2026-12-17) Si la consulta larga responde pero SIN este proveedor (caso Arte Impreso: el saldo inicial salía en $0), se repite con solo
+          // el año anterior; si tampoco aparece se avisa en pantalla (sinHallazgo) en vez de dar el $0 por bueno.
+          const codigoOk = (c) => /^(2205|2335|1330)/.test(String(c.codigo || "").replace(/\D/g, ""));
+          const hallaNit = (hojas) => hojas.some((c) => codigoOk(c) && (Array.isArray(c.terceros) ? c.terceros : []).some((tt) => baseNitTNS(tt).startsWith(nit)));
+          const hayTerceros = (hojas) => hojas.some((c) => Array.isArray(c.terceros) && c.terceros.length > 0);
+          let halladoNit2205 = false;
           const resCierre = await Promise.all(tareasCierre.map(async (t) => {
+            const es2205 = t.rg.ini === "2205";
+            let larga = null;
             try {
-              return { t, hojas: await pedirCierre(t, cierreIni) };
+              larga = await pedirCierre(t, cierreIni);
             } catch (e1) {
               erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIni} a ${cierreFin}: ${String(e1?.message || e1).slice(0, 160)}`);
-              try {
-                return { t, hojas: await pedirCierre(t, cierreIniCorto) };
-              } catch (e2) {
-                erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIniCorto} a ${cierreFin}: ${String(e2?.message || e2).slice(0, 160)}`);
-                return { t, hojas: null };
-              }
             }
+            if (larga && (!es2205 || hallaNit(larga))) { if (es2205) halladoNit2205 = true; return { t, hojas: larga }; }
+            let corta = null;
+            try {
+              corta = await pedirCierre(t, cierreIniCorto);
+            } catch (e2) {
+              erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}, rango ${cierreIniCorto} a ${cierreFin}: ${String(e2?.message || e2).slice(0, 160)}`);
+            }
+            if (corta && (!es2205 || hallaNit(corta))) { if (es2205) halladoNit2205 = true; return { t, hojas: corta }; }
+            const alguna = corta || larga;
+            if (alguna && hayTerceros(alguna)) return { t, hojas: alguna };
+            if (alguna) erroresCierre.push(`suc. ${t.sucursal} cuentas ${t.rg.ini}: TNS devolvió el balance del cierre vacío`);
+            return { t, hojas: null };
           }));
           resCierre.forEach(({ t, hojas }) => {
             if (!hojas) return;
@@ -15002,7 +15016,7 @@ exports.getMovimientosProveedorTNS = onCallAuth(
           });
           const r = aplicarSaldoInicialResumenTNS({ filas, cierre, consultados, fechaInicial });
           r.nuevas.forEach((x) => filas.push(x));
-          saldoInicialInfo = { ...r.info, motivos: r.info.disponible ? [] : erroresCierre.slice(0, 4) };
+          saldoInicialInfo = { ...r.info, motivos: r.info.disponible ? [] : erroresCierre.slice(0, 4), sinHallazgo: !!r.info.disponible && !halladoNit2205 };
         }
       }
       filas.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
