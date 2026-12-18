@@ -42,16 +42,16 @@ export function agregarSilueta(lista, nombre) {
   return { lista: [...(lista || []), n], nombre: n };
 }
 
-export function nuevaBase({ categoria, silueta, usuario, copiarDe, ahora }) {
+export function nuevaBase({ categoria, silueta, usuario, copiarDe, ahora, fotosMedidas }) {
   const f = ahora || new Date().toISOString();
   const base = {
     id: idBase(categoria, silueta), categoria, silueta, activa: true,
     tallas: copiarDe?.tallas?.length ? [...copiarDe.tallas] : [...TALLAS_BASE],
     puntos: (copiarDe?.puntos || []).map((p) => ({ id: nuevoId(), nombre: p.nombre, tol: p.tol ?? 1, valores: { ...(p.valores || {}) } })),
     notas: copiarDe?.notas || "",
-    fotosSilueta: [], fotosMedidas: [],
+    fotosSilueta: [], fotosMedidas: [...(fotosMedidas || [])],
     creadoPor: usuario || "", creadoEn: f, actualizadoPor: usuario || "", actualizadoEn: f,
-    historial: [{ fecha: f, por: usuario || "", accion: copiarDe ? `Creada copiando las medidas de ${nombreBase(copiarDe)}` : "Creada" }],
+    historial: [{ fecha: f, por: usuario || "", accion: (copiarDe ? `Creada copiando las medidas de ${nombreBase(copiarDe)}` : "Creada") + ((fotosMedidas || []).length ? ` con ${fotosMedidas.length} ${fotosMedidas.length === 1 ? "imagen" : "imágenes"} de medidas` : "") }],
   };
   return base;
 }

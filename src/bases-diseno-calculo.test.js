@@ -52,3 +52,11 @@ test("resumen y agrupación", () => {
   expect(resumenBase(a)).toEqual({ puntos: 1, tallas: 4, llenas: 1, total: 4 });
   expect(agruparPorCategoria([b, a]).map(([c]) => c)).toEqual(["Buso", "Camiseta"]);
 });
+test("nuevaBase guarda las imágenes de medidas y lo anota en el historial", () => {
+  const b = nuevaBase({ categoria: "Camiseta", silueta: "Regularfit", usuario: "Fredy", fotosMedidas: ["u1", "u2"] });
+  expect(b.fotosMedidas).toEqual(["u1", "u2"]);
+  expect(b.historial[0].accion).toBe("Creada con 2 imágenes de medidas");
+  const sin = nuevaBase({ categoria: "Camiseta", silueta: "Slimfit", usuario: "Fredy" });
+  expect(sin.fotosMedidas).toEqual([]);
+  expect(sin.historial[0].accion).toBe("Creada");
+});

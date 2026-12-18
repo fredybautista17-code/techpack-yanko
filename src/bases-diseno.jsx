@@ -7,7 +7,7 @@ import {
 } from "./bases-diseno-calculo";
 
 // (2026-12-18, a pedido de Fredy) Diseño → «Bases»: una base por categoría + silueta (ej. Camiseta · Regularfit) con medidas base por talla,
-// tolerancias y fotos de la silueta y de las medidas. Las siluetas son las de config.siluetas (las mismas del prototipo); aquí se pueden crear más.
+// tolerancias y fotos de la silueta y de las medidas. (2026-12-18, simplificado) Lo principal: categoría + silueta + imagen con las medidas; la tabla por talla es opcional y va plegada. Las siluetas son las de config.siluetas (las mismas del prototipo); aquí se pueden crear más.
 const limpio = (o) => JSON.parse(JSON.stringify(o));
 const nowISO = () => new Date().toISOString();
 const fmtFecha = (iso) => {
@@ -39,7 +39,7 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
   const [bases, setBases] = useState(null);
   const [error, setError] = useState("");
   const [abierta, setAbierta] = useState(null);
-  const [modalNueva, setModalNueva] = useState(null); // { copiarDe }
+  const [modalNueva, setModalNueva] = useState(null); // { copiarDe, inicial }
   const [q, setQ] = useState("");
   const [fCat, setFCat] = useState("");
   const [fSil, setFSil] = useState("");
@@ -61,12 +61,12 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
     const nuevo = limpio({ ...base, ...cambios, actualizadoPor: usuario || "", actualizadoEn: f, historial: [...(base.historial || []), { fecha: f, por: usuario || "", accion }].slice(-200) });
     await setDoc(doc(db, COL_BASES, base.id), nuevo, { merge: true });
   }
-  async function crear({ categoria, silueta, siluetaNueva, copiarDe }) {
+  async function crear({ categoria, silueta, siluetaNueva, copiarDe, fotosMedidas }) {
     if (siluetaNueva) {
       const r = agregarSilueta(config?.siluetas || [], siluetaNueva);
       if (r.lista) await onUpdateConfig({ siluetas: r.lista });
     }
-    const base = nuevaBase({ categoria, silueta, usuario, copiarDe });
+    const base = nuevaBase({ categoria, silueta, usuario, copiarDe, fotosMedidas });
     await setDoc(doc(db, COL_BASES, base.id), limpio(base));
     setModalNueva(null);
     setAbierta(base.id);
@@ -85,11 +85,13 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
     return true;
   }), [lista, verOff, fCat, fSil, q]);
   const grupos = agruparPorCategoria(visibles);
-  const sinMedidas = lista.filter((b) => b.activa !== false && !(b.puntos || []).length).length;
+  const sinImagen = lista.filter((b) => b.activa !== false && !(b.fotosMedidas || []).length).length;
+  const hayFiltro = !!(fCat || fSil || q.trim());
+  const limpiarFiltros = () => { setFCat(""); setFSil(""); setQ(""); };
 
   const visorEl = visor ? <VisorFoto fotos={visor.fotos} indice={visor.i} titulo={visor.titulo} onCambiar={(i) => setVisor({ ...visor, i })} onCerrar={() => setVisor(null)} /> : null;
   const modalEl = modalNueva ? (
-    <ModalNuevaBase T={T} B={B} campo={campo} btn={btn} bases={lista} categorias={categorias} siluetas={siluetas} copiarDe={modalNueva.copiarDe}
+    <ModalNuevaBase T={T} B={B} campo={campo} btn={btn} bases={lista} categorias={categorias} siluetas={siluetas} copiarDe={modalNueva.copiarDe} inicial={modalNueva.inicial} subirImagen={subirImagen}
       onCrear={crear} onAbrirExistente={(id) => { setModalNueva(null); setAbierta(id); }} onCerrar={() => setModalNueva(null)} />
   ) : null;
 
@@ -101,7 +103,7 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
           onGuardar={(draft) => guardar(baseAbierta, prepararParaGuardar(draft), "Guardó las medidas y notas")}
           onFotos={(campoFotos, fotos, accion) => guardar(baseAbierta, { [campoFotos]: fotos }, accion)}
           onActivar={(activa) => guardar(baseAbierta, { activa }, activa ? "Reactivó la base" : "Desactivó la base")}
-          onDuplicar={() => setModalNueva({ copiarDe: baseAbierta })}
+          onDuplicar={() => setModalNueva({ copiarDe: baseAbierta, inicial: null })}
           onAmpliar={(fotos, i, titulo) => setVisor({ fotos, i, titulo })} />
         {visorEl}{modalEl}
       </div>
@@ -113,15 +115,15 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
         <div style={{ fontSize: 20, fontWeight: 800, color: T.ink }}>📐 Bases</div>
         <span style={{ flex: 1 }} />
-        {puedeEditar && <button onClick={() => setModalNueva({ copiarDe: null })} style={btn("p")}>＋ Nueva base</button>}
+        {puedeEditar && <button onClick={() => setModalNueva({ copiarDe: null, inicial: null })} style={btn("p")}>＋ Nueva base</button>}
       </div>
-      <div style={{ fontSize: 13, color: T.slate, marginBottom: 12 }}>Una base por categoría y silueta (ej. Camiseta · Regularfit), con sus medidas por talla, tolerancias y fotos. Sirve de referencia para diseñar, cortar y revisar la muestra.</div>
+      <div style={{ fontSize: 13, color: T.slate, marginBottom: 12 }}>Una base por categoría y silueta (ej. Camiseta · Regularfit), con la imagen de sus medidas. Sirve de referencia para diseñar, cortar y revisar la muestra.</div>
       {error && <div style={{ color: T.coral, fontSize: 13, marginBottom: 8 }}>{error}</div>}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12, alignItems: "center" }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔎 Buscar por categoría, silueta o medida" style={{ ...campo, flex: "1 1 240px", height: 38 }} />
         <select value={fCat} onChange={(e) => setFCat(e.target.value)} aria-label="Filtrar por categoría" style={{ ...campo, height: 38 }}>
           <option value="">Todas las categorías</option>
-          {[...new Set(lista.map((b) => b.categoria))].sort().map((c) => <option key={c} value={c}>{c}</option>)}
+          {[...new Set([...categorias, ...lista.map((b) => b.categoria)])].sort().map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <select value={fSil} onChange={(e) => setFSil(e.target.value)} aria-label="Filtrar por silueta" style={{ ...campo, height: 38 }}>
           <option value="">Todas las siluetas</option>
@@ -130,37 +132,51 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
         <label style={{ fontSize: 12.5, color: T.slate, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={verOff} onChange={(e) => setVerOff(e.target.checked)} /> Ver desactivadas</label>
       </div>
       {bases === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div>
-        : !lista.length ? (
+        : !lista.length && !hayFiltro ? (
           <div style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "18px 20px", fontSize: 13.5, color: T.slate }}>
-            Aún no hay bases. {puedeEditar ? "Crea la primera con «＋ Nueva base»." : "Quien tenga permiso de edición puede crearlas."}
+            Aún no hay bases. {puedeEditar ? "Crea la primera con «＋ Nueva base»: escoges la categoría, la silueta y subes la imagen con las medidas." : "Quien tenga permiso de edición puede crearlas."}
             <div style={{ marginTop: 8 }}>Siluetas disponibles: {siluetas.join(" · ") || "—"}</div>
           </div>
         ) : (
           <>
-            <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 10 }}>{lista.filter((b) => b.activa !== false).length} bases{sinMedidas ? ` · ${sinMedidas} sin medidas todavía` : ""}</div>
-            {!visibles.length && <div style={{ fontSize: 13, color: T.slate }}>Ninguna base coincide con la búsqueda.</div>}
+            {lista.length > 0 && <div style={{ fontSize: 12.5, color: T.slate, marginBottom: 10 }}>{lista.filter((b) => b.activa !== false).length === 1 ? "1 base" : `${lista.filter((b) => b.activa !== false).length} bases`}{sinImagen ? ` · ${sinImagen} sin imagen de medidas todavía` : ""}</div>}
+            {!visibles.length && (
+              <div style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "18px 20px", fontSize: 13.5, color: T.slate }}>
+                <b style={{ color: T.ink }}>No hay bases con ese filtro.</b> Puedes limpiar los filtros{puedeEditar ? " o crear la base que falta" : ""}.
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+                  <button onClick={limpiarFiltros} style={btn()}>Limpiar filtros</button>
+                  {puedeEditar && <button onClick={() => setModalNueva({ copiarDe: null, inicial: { categoria: fCat, silueta: fSil } })} style={btn("p")}>＋ Crear una base</button>}
+                </div>
+              </div>
+            )}
             {grupos.map(([cat, items]) => (
               <div key={cat} style={{ marginBottom: 16 }}>
                 <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.05em", color: T.slate, textTransform: "uppercase", marginBottom: 6 }}>{cat} <span style={{ fontWeight: 600 }}>· {items.length}</span></div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
                   {items.map((b) => {
                     const r = resumenBase(b);
+                    const imgs = b.fotosMedidas || [];
                     return (
-                      <button key={b.id} id={`base-${b.id}`} onClick={() => setAbierta(b.id)} aria-label={`Abrir base ${nombreBase(b)}`}
-                        style={{ textAlign: "left", fontFamily: "inherit", cursor: "pointer", background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: 0, overflow: "hidden", opacity: b.activa === false ? 0.6 : 1 }}>
-                        <div style={{ height: 120, background: T.canvas, display: "flex", alignItems: "center", justifyContent: "center", color: T.slate, fontSize: 12 }}>
-                          {(b.fotosSilueta || [])[0] ? <img src={b.fotosSilueta[0]} alt="" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} /> : "Sin foto de la silueta"}
-                        </div>
-                        <div style={{ padding: "10px 12px" }}>
+                      <div key={b.id} id={`base-${b.id}`} style={{ display: "flex", flexDirection: "column", background: T.white, border: `1px solid ${B}`, borderRadius: 14, overflow: "hidden", opacity: b.activa === false ? 0.6 : 1 }}>
+                        {imgs[0] ? (
+                          <button onClick={() => setVisor({ fotos: imgs, i: 0, titulo: nombreBase(b) })} aria-label={`Ampliar la imagen de medidas de ${nombreBase(b)}`}
+                            style={{ position: "relative", height: 150, border: "none", padding: 0, background: T.canvas, cursor: "zoom-in" }}>
+                            <img src={imgs[0]} alt="" style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }} />
+                            <span style={{ position: "absolute", right: 8, bottom: 8, background: "rgba(26,26,46,0.85)", color: "#fff", borderRadius: 999, fontSize: 11.5, fontWeight: 700, padding: "2px 9px" }}>🔍 {imgs.length} {imgs.length === 1 ? "imagen" : "imágenes"}</span>
+                          </button>
+                        ) : (
+                          <div style={{ height: 150, background: T.canvas, display: "flex", alignItems: "center", justifyContent: "center", color: T.slate, fontSize: 12 }}>Sin imagen de medidas</div>
+                        )}
+                        <button onClick={() => setAbierta(b.id)} aria-label={`Abrir base ${nombreBase(b)}`} style={{ textAlign: "left", fontFamily: "inherit", cursor: "pointer", border: "none", background: "transparent", padding: "10px 12px" }}>
                           <div style={{ fontWeight: 800, fontSize: 14, color: T.ink }}>{b.silueta}</div>
                           <div style={{ fontSize: 12, color: T.slate }}>{b.categoria}</div>
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, fontSize: 11.5 }}>
-                            {r.puntos ? <span style={{ background: T.denimBg, color: T.denim, borderRadius: 999, padding: "2px 8px", fontWeight: 700 }}>{r.puntos} medidas · {(b.tallas || []).join(", ")}</span>
-                              : <span style={{ background: T.amberBg, color: T.amber, borderRadius: 999, padding: "2px 8px", fontWeight: 700 }}>Sin medidas</span>}
+                            {!imgs.length && <span style={{ background: T.amberBg, color: T.amber, borderRadius: 999, padding: "2px 8px", fontWeight: 700 }}>Sin imagen de medidas</span>}
+                            {r.puntos > 0 && <span style={{ background: T.denimBg, color: T.denim, borderRadius: 999, padding: "2px 8px", fontWeight: 700 }}>{r.puntos} medidas escritas</span>}
                             {b.activa === false && <span style={{ background: T.canvas, color: T.slate, borderRadius: 999, padding: "2px 8px", fontWeight: 700 }}>Desactivada</span>}
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -173,28 +189,28 @@ export function BasesDisenoView({ db, T, config, onUpdateConfig, usuario, puedeE
   );
 }
 
-function FotosBase({ T, B, btn, titulo, ayuda, fotos, puedeEditar, subiendo, onSubir, onQuitar, onAmpliar }) {
+function FotosBase({ T, B, btn, titulo, ayuda, fotos, puedeEditar, subiendo, onSubir, onQuitar, onAmpliar, grande, textoBoton }) {
   const inputRef = useRef(null);
   const [quitando, setQuitando] = useState(-1);
   return (
     <div style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "14px 18px", marginTop: 12 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <div style={{ fontWeight: 800, fontSize: 14, color: T.ink }}>{titulo}</div>
-        <span style={{ fontSize: 12, color: T.slate }}>{fotos.length ? `${fotos.length} foto${fotos.length === 1 ? "" : "s"}` : "Sin fotos"}</span>
+        <span style={{ fontSize: 12, color: T.slate }}>{fotos.length ? `${fotos.length} ${fotos.length === 1 ? "imagen" : "imágenes"}` : "Sin imágenes"}</span>
         <span style={{ flex: 1 }} />
         {puedeEditar && (
           <>
             <input ref={inputRef} type="file" accept="image/*" multiple style={{ display: "none" }} aria-label={`Elegir fotos: ${titulo}`}
               onChange={(e) => { const fs = Array.from(e.target.files || []); e.target.value = ""; if (fs.length) onSubir(fs); }} />
-            <button disabled={!!subiendo} onClick={() => inputRef.current && inputRef.current.click()} style={btn()}>{subiendo ? "Subiendo…" : "📷 Agregar fotos"}</button>
+            <button disabled={!!subiendo} onClick={() => inputRef.current && inputRef.current.click()} style={btn()}>{subiendo ? "Subiendo…" : (textoBoton || "📷 Agregar fotos")}</button>
           </>
         )}
       </div>
-      <div style={{ fontSize: 12, color: T.slate, margin: "4px 0 8px" }}>{ayuda} Toca una foto para verla grande.</div>
+      <div style={{ fontSize: 12, color: T.slate, margin: "4px 0 8px" }}>{ayuda} Toca una imagen para verla grande.</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         {fotos.map((u, i) => (
           <div key={u + i} style={{ position: "relative" }}>
-            <img src={u} alt={`${titulo} ${i + 1}`} onClick={() => onAmpliar(fotos, i, titulo)} style={{ width: 120, height: 120, objectFit: "cover", borderRadius: 10, border: `1px solid ${B}`, cursor: "zoom-in", background: T.canvas }} />
+            <img src={u} alt={`${titulo} ${i + 1}`} onClick={() => onAmpliar(fotos, i, titulo)} style={{ width: grande ? 220 : 120, height: grande ? 165 : 120, objectFit: grande ? "contain" : "cover", borderRadius: 10, border: `1px solid ${B}`, cursor: "zoom-in", background: T.canvas }} />
             {puedeEditar && (quitando === i ? (
               <div style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.94)", borderRadius: 10, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 12, fontWeight: 700 }}>
                 ¿Quitar?
@@ -222,6 +238,7 @@ function BaseDetalle({ T, B, campo, btn, base, puedeEditar, subirImagen, onVolve
   const [pideSalir, setPideSalir] = useState(false);
   const [confirmaOff, setConfirmaOff] = useState(false);
   const [nuevaTalla, setNuevaTalla] = useState("");
+  const [abiertoMed, setAbiertoMed] = useState(false);
   const sucio = hayCambios(draft, base);
   const r = resumenBase(base);
   const th = { padding: "6px 8px", fontSize: 12, color: T.slate, textAlign: "center", fontWeight: 800, borderBottom: `1px solid ${B}`, whiteSpace: "nowrap" };
@@ -243,7 +260,7 @@ function BaseDetalle({ T, B, campo, btn, base, puedeEditar, subirImagen, onVolve
   }
   async function guardar() {
     const errs = validarBase(draft);
-    if (errs.length) { setErrores(errs); return false; }
+    if (errs.length) { setErrores(errs); setAbiertoMed(true); return false; }
     setGuardando(true); setMsg("");
     try { await onGuardar(draft); setErrores([]); return true; } catch (e) { setMsg(`No se pudo guardar: ${e?.message || e}`); return false; } finally { setGuardando(false); }
   }
@@ -285,14 +302,17 @@ function BaseDetalle({ T, B, campo, btn, base, puedeEditar, subirImagen, onVolve
       <div style={{ fontSize: 12.5, color: T.slate, margin: "4px 0 0" }}>Creada por {base.creadoPor || "—"} el {fmtFecha(base.creadoEn)} · última edición: {base.actualizadoPor || "—"}, {fmtFecha(base.actualizadoEn)}</div>
       {msg && <div style={{ color: T.coral, fontSize: 13, marginTop: 8 }}>{msg}</div>}
 
-      <FotosBase T={T} B={B} btn={btn} titulo="Fotos de la silueta" ayuda="Cómo se ve esta silueta (frente, espalda, perfil)." fotos={base.fotosSilueta || []} puedeEditar={puedeEditar} subiendo={subiendo === "fotosSilueta"}
+      <FotosBase T={T} B={B} btn={btn} titulo="🖼️ Imágenes con las medidas" textoBoton="＋ Agregar imagen" grande ayuda="La imagen o captura con las medidas de esta base (tabla, patrón medido o cómo se toma cada medida)." fotos={base.fotosMedidas || []} puedeEditar={puedeEditar} subiendo={subiendo === "fotosMedidas"}
+        onSubir={(fs) => subir("fotosMedidas", fs)} onQuitar={(i) => onFotos("fotosMedidas", (base.fotosMedidas || []).filter((_, k) => k !== i), "Quitó una foto (medidas)")} onAmpliar={onAmpliar} />
+
+      <FotosBase T={T} B={B} btn={btn} titulo="Foto de la silueta (opcional)" ayuda="Cómo se ve la silueta puesta (frente, espalda, perfil)." fotos={base.fotosSilueta || []} puedeEditar={puedeEditar} subiendo={subiendo === "fotosSilueta"}
         onSubir={(fs) => subir("fotosSilueta", fs)} onQuitar={(i) => onFotos("fotosSilueta", (base.fotosSilueta || []).filter((_, k) => k !== i), "Quitó una foto (silueta)")} onAmpliar={onAmpliar} />
 
-      <div style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "14px 18px", marginTop: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 6 }}>
-          <div style={{ fontWeight: 800, fontSize: 14, color: T.ink }}>Medidas base (cm)</div>
-          <span style={{ fontSize: 12, color: T.slate }}>{r.puntos ? `${r.llenas} de ${r.total} medidas escritas` : "Aún sin medidas"}</span>
-        </div>
+      <details open={abiertoMed} onToggle={(e) => setAbiertoMed(e.currentTarget.open)} style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "14px 18px", marginTop: 12 }}>
+        <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: abiertoMed ? 6 : 0 }}>
+          <span style={{ fontWeight: 800, fontSize: 14, color: T.ink }}>📏 Medidas por talla y notas (opcional)</span>
+          <span style={{ fontSize: 12, color: T.slate }}>{r.puntos ? `${r.llenas} de ${r.total} medidas escritas` : "Solo si quieres dejarlas escritas además de la imagen"}</span>
+        </summary>
         <div style={{ overflowX: "auto" }}>
           <table style={{ borderCollapse: "collapse", minWidth: 480, width: "100%" }}>
             <thead>
@@ -340,10 +360,7 @@ function BaseDetalle({ T, B, campo, btn, base, puedeEditar, subirImagen, onVolve
             <button disabled={!sucio || guardando} onClick={() => { setDraft(limpio({ tallas: base.tallas || [], puntos: base.puntos || [], notas: base.notas || "" })); setErrores([]); }} style={{ ...btn(), opacity: !sucio ? 0.45 : 1 }}>Descartar cambios</button>
           </div>
         )}
-      </div>
-
-      <FotosBase T={T} B={B} btn={btn} titulo="Fotos de las medidas" ayuda="Foto de la tabla de medidas, del patrón medido o de cómo se toma cada medida." fotos={base.fotosMedidas || []} puedeEditar={puedeEditar} subiendo={subiendo === "fotosMedidas"}
-        onSubir={(fs) => subir("fotosMedidas", fs)} onQuitar={(i) => onFotos("fotosMedidas", (base.fotosMedidas || []).filter((_, k) => k !== i), "Quitó una foto (medidas)")} onAmpliar={onAmpliar} />
+      </details>
 
       <details style={{ background: T.white, border: `1px solid ${B}`, borderRadius: 14, padding: "12px 18px", marginTop: 12 }}>
         <summary style={{ cursor: "pointer", fontWeight: 800, fontSize: 14, color: T.ink }}>Historial de la base</summary>
@@ -355,60 +372,110 @@ function BaseDetalle({ T, B, campo, btn, base, puedeEditar, subirImagen, onVolve
   );
 }
 
-function ModalNuevaBase({ T, B, campo, btn, bases, categorias, siluetas, copiarDe, onCrear, onAbrirExistente, onCerrar }) {
-  const [cat, setCat] = useState(copiarDe?.categoria || "");
-  const [sil, setSil] = useState("");
+function ModalNuevaBase({ T, B, campo, btn, bases, categorias, siluetas, copiarDe, inicial, subirImagen, onCrear, onAbrirExistente, onCerrar }) {
+  const [cat, setCat] = useState(copiarDe?.categoria || inicial?.categoria || "");
+  const [sil, setSil] = useState(inicial?.silueta || "");
   const [silNueva, setSilNueva] = useState("");
-  const [origen, setOrigen] = useState(copiarDe?.id || "");
+  const [imgs, setImgs] = useState([]); // vistas previas ya comprimidas; se suben al guardar
+  const [leyendo, setLeyendo] = useState(false);
+  const [arrastrando, setArrastrando] = useState(false);
   const [error, setError] = useState("");
-  const [existente, setExistente] = useState(null);
   const [trabajando, setTrabajando] = useState(false);
+  const inputRef = useRef(null);
   const esNueva = sil === "__nueva__";
+  const silElegida = esNueva ? silNueva.trim() : sil;
+  const yaExiste = cat && silElegida ? existeBase(bases, cat, silElegida) : null;
+  const completo = !!(cat && silElegida && (copiarDe || imgs.length) && !yaExiste);
+
+  async function agregar(files) {
+    const fs = Array.from(files || []).filter((f) => f && /^image\//.test(f.type));
+    if (!fs.length) { setError("Solo se pueden subir imágenes."); return; }
+    setError(""); setLeyendo(true);
+    try {
+      const urls = [];
+      for (const f of fs) urls.push(await comprimirFoto(f));
+      setImgs((a) => [...a, ...urls]);
+    } catch (e) { setError("No se pudo leer una de las imágenes. Prueba con otra."); }
+    finally { setLeyendo(false); }
+  }
+  // Pegar una captura (Ctrl+V) mientras la ventana está abierta.
+  useEffect(() => {
+    const alPegar = (e) => { const fs = Array.from(e.clipboardData?.files || []); if (fs.length) { e.preventDefault(); agregar(fs); } };
+    document.addEventListener("paste", alPegar);
+    return () => document.removeEventListener("paste", alPegar);
+  });
+
   async function crear() {
-    setError(""); setExistente(null);
+    setError("");
     if (!cat) { setError("Elige la categoría."); return; }
+    if (!sil) { setError("Elige la silueta."); return; }
     let silueta = sil;
     let siluetaNueva = "";
-    if (!sil) { setError("Elige la silueta."); return; }
     if (esNueva) {
       const r = agregarSilueta(siluetas, silNueva);
       if (r.error) { setError(r.error); return; }
       silueta = r.nombre; siluetaNueva = r.nombre;
     }
-    const ya = existeBase(bases, cat, silueta);
-    if (ya) { setExistente(ya); setError(`Ya existe la base ${nombreBase(ya)}.`); return; }
+    if (existeBase(bases, cat, silueta)) { setError(`Ya existe la base ${cat} · ${silueta}.`); return; }
+    if (!copiarDe && !imgs.length) { setError("Sube al menos una imagen con las medidas."); return; }
     setTrabajando(true);
-    try { await onCrear({ categoria: cat, silueta, siluetaNueva, copiarDe: bases.find((b) => b.id === origen) || null }); }
-    catch (e) { setError(`No se pudo crear: ${e?.message || e}`); setTrabajando(false); }
+    try {
+      const urls = [];
+      for (const d of imgs) urls.push(await subirImagen(d));
+      await onCrear({ categoria: cat, silueta, siluetaNueva, copiarDe: copiarDe || null, fotosMedidas: urls });
+    } catch (e) { setError(`No se pudo crear la base. Revisa tu conexión e inténtalo de nuevo. (${e?.message || e})`); setTrabajando(false); }
   }
   const campoW = { ...campo, width: "100%" };
-  const rot = { fontSize: 12, fontWeight: 700, color: T.slate, margin: "10px 0 4px" };
+  const rot = { fontSize: 12, fontWeight: 700, color: T.slate, margin: "12px 0 4px" };
   return (
-    <div role="dialog" aria-label="Nueva base" onClick={(e) => { if (e.target === e.currentTarget) onCerrar(); }} style={{ position: "fixed", inset: 0, zIndex: 1500, background: "rgba(26,26,46,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div style={{ background: T.white, borderRadius: 14, padding: 22, width: "100%", maxWidth: 460, boxShadow: "0 24px 80px rgba(26,26,46,0.25)" }}>
+    <div role="dialog" aria-label="Nueva base" onClick={(e) => { if (e.target === e.currentTarget && !trabajando) onCerrar(); }} style={{ position: "fixed", inset: 0, zIndex: 1500, background: "rgba(26,26,46,0.55)", display: "flex", alignItems: "flex-start", justifyContent: "center", padding: 16, overflowY: "auto" }}>
+      <div style={{ background: T.white, borderRadius: 14, padding: 22, width: "100%", maxWidth: 520, boxShadow: "0 24px 80px rgba(26,26,46,0.25)", margin: "auto 0" }}>
         <div style={{ fontWeight: 800, fontSize: 17, color: T.ink }}>{copiarDe ? `Duplicar ${nombreBase(copiarDe)}` : "Nueva base"}</div>
-        <div style={rot}>CATEGORÍA</div>
+        {copiarDe && <div style={{ fontSize: 12.5, color: T.slate, marginTop: 2 }}>Se copian las medidas escritas y las notas. Las imágenes de esta base nueva las puedes subir ahora o después.</div>}
+        <div style={rot}>1. CATEGORÍA</div>
         <select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Categoría de la base" style={campoW}>
-          <option value="">— Seleccionar —</option>
+          <option value="">— Escoge la categoría —</option>
           {categorias.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         {!categorias.length && <div style={{ fontSize: 12, color: T.amber, marginTop: 4 }}>No hay categorías. Créalas en Administración → Categorías.</div>}
-        <div style={rot}>SILUETA</div>
+        <div style={rot}>2. SILUETA</div>
         <select value={sil} onChange={(e) => setSil(e.target.value)} aria-label="Silueta de la base" style={campoW}>
-          <option value="">— Seleccionar —</option>
+          <option value="">— Escoge la silueta —</option>
           {siluetas.map((s) => <option key={s} value={s}>{s}</option>)}
           <option value="__nueva__">＋ Crear una silueta nueva…</option>
         </select>
         {esNueva && <input value={silNueva} onChange={(e) => setSilNueva(e.target.value)} placeholder="Nombre de la silueta nueva (ej. Boxy)" aria-label="Nombre de la silueta nueva" style={{ ...campoW, marginTop: 8 }} />}
-        <div style={rot}>COPIAR LAS MEDIDAS DE (opcional)</div>
-        <select value={origen} onChange={(e) => setOrigen(e.target.value)} aria-label="Copiar medidas de otra base" style={campoW}>
-          <option value="">No copiar: empezar vacía</option>
-          {bases.map((b) => <option key={b.id} value={b.id}>{nombreBase(b)}</option>)}
-        </select>
-        {error && <div style={{ marginTop: 10, background: T.coralBg, color: T.coral, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 600 }}>{error}{existente && <> <button onClick={() => onAbrirExistente(existente.id)} style={{ ...btn(), marginLeft: 6, padding: "3px 10px" }}>Abrirla</button></>}</div>}
+        {yaExiste && (
+          <div style={{ marginTop: 10, background: T.amberBg, color: T.amber, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 600 }}>
+            Ya existe la base {nombreBase(yaExiste)}. Ábrela para agregarle imágenes. <button onClick={() => onAbrirExistente(yaExiste.id)} style={{ ...btn(), marginLeft: 6, padding: "3px 10px" }}>Abrirla</button>
+          </div>
+        )}
+        <div style={rot}>3. IMAGEN CON LAS MEDIDAS{copiarDe ? " (opcional)" : ""}</div>
+        <input ref={inputRef} type="file" accept="image/*" multiple style={{ display: "none" }} aria-label="Elegir imágenes con las medidas"
+          onChange={(e) => { const fs = Array.from(e.target.files || []); e.target.value = ""; if (fs.length) agregar(fs); }} />
+        <div role="button" tabIndex={0} aria-label="Subir imagen con las medidas"
+          onClick={() => inputRef.current && inputRef.current.click()}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputRef.current && inputRef.current.click(); } }}
+          onDragOver={(e) => { e.preventDefault(); setArrastrando(true); }} onDragLeave={() => setArrastrando(false)}
+          onDrop={(e) => { e.preventDefault(); setArrastrando(false); agregar(e.dataTransfer.files); }}
+          style={{ border: `2px dashed ${arrastrando ? T.ink : "#b9b2a6"}`, background: arrastrando ? T.canvas : "#faf8f4", borderRadius: 12, padding: "20px 12px", textAlign: "center", color: T.slate, cursor: "pointer", fontSize: 13 }}>
+          <div style={{ fontSize: 26 }}>{leyendo ? "⏳" : "📤"}</div>
+          {leyendo ? "Preparando la imagen…" : <><b style={{ color: T.ink }}>Toca para subir</b>, arrastra o pega la imagen<br /><span style={{ fontSize: 12 }}>Puedes subir varias</span></>}
+        </div>
+        {imgs.length > 0 && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            {imgs.map((u, i) => (
+              <div key={i} style={{ position: "relative" }}>
+                <img src={u} alt={`Imagen ${i + 1}`} style={{ width: 100, height: 100, objectFit: "cover", borderRadius: 10, border: `1px solid ${B}`, background: T.canvas }} />
+                <button aria-label={`Quitar imagen ${i + 1}`} onClick={() => setImgs((a) => a.filter((_, k) => k !== i))} style={{ position: "absolute", top: 4, right: 4, width: 24, height: 24, borderRadius: "50%", border: "none", background: "rgba(26,26,46,0.75)", color: "#fff", fontWeight: 800, cursor: "pointer" }}>×</button>
+              </div>
+            ))}
+          </div>
+        )}
+        {error && <div style={{ marginTop: 10, background: T.coralBg, color: T.coral, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 600 }}>{error}</div>}
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
-          <button onClick={onCerrar} style={btn()}>Cancelar</button>
-          <button disabled={trabajando} onClick={crear} style={{ ...btn("p"), opacity: trabajando ? 0.5 : 1 }}>{trabajando ? "Creando…" : "Crear base"}</button>
+          <button onClick={onCerrar} disabled={trabajando} style={btn()}>Cancelar</button>
+          <button disabled={!completo || trabajando || leyendo} onClick={crear} style={{ ...btn("p"), opacity: !completo || trabajando || leyendo ? 0.4 : 1 }}>{trabajando ? "Guardando…" : "Guardar base"}</button>
         </div>
       </div>
     </div>
