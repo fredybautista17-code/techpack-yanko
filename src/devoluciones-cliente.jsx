@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { getApps } from "firebase/app";
 import { getAuth } from "firebase/auth";
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch } from "firebase/firestore";
@@ -380,7 +380,7 @@ function CuadroEnviadoRecibido({ T, d }) {
   );
 }
 
-function Detalle({ T, d, mostrarConteo }) {
+function Detalle({ T, d, mostrarConteo, sinLinea }) {
   const tallas = tallasDeLineas(d.lineas, d.tallas);
   const valores = valoresDeLineas(d.lineas);
   const conteoVal = valoresDeLineas(d.conteo);
@@ -388,7 +388,7 @@ function Detalle({ T, d, mostrarConteo }) {
   const verCuadro = !mostrarConteo && d.estado === "redespachada" && !!d.conteo?.length;
   return (
     <div style={{ paddingTop: 10 }}>
-      <Linea T={T} estado={d.estado} d={d} cliente={!mostrarConteo} />
+      {!sinLinea && <Linea T={T} estado={d.estado} d={d} cliente={!mostrarConteo} />}
       <div style={{ fontSize: 12, color: T.slate, marginBottom: 8 }}>
         Lote <b style={{ color: T.ink }}>{d.lote}</b> · Ref {d.ref || "—"}{d.pedido ? ` · Pedido ${d.pedido}` : ""} · Motivo: {d.motivo || "—"} · Guía: {d.guia || "—"}{d.transportadora ? ` · ${d.transportadora}` : ""}{d.fechaSalida ? ` · salió el ${fmtFecha(d.fechaSalida)}` : ""}
       </div>
@@ -2262,6 +2262,15 @@ function BarraPasosDev({ T, estado }) {
     </span>
   );
 }
+// (2026-12-18, a pedido de Fredy) Sección plegable de la pantalla de una devolución.
+function SeccionDev({ T, titulo, sub, abierta, children }) {
+  return (
+    <details open={!!abierta} style={{ background: T.white, border: `1px solid ${T.border}`, borderRadius: 12, padding: "10px 14px", marginTop: 10 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 800, fontSize: 14, color: T.ink }}>{titulo}{sub ? <span style={{ fontWeight: 600, fontSize: 12, color: T.slate, marginLeft: 8 }}>{sub}</span> : null}</summary>
+      <div style={{ paddingTop: 6 }}>{children}</div>
+    </details>
+  );
+}
 function LineaTiempoDev({ T, d }) {
   const h = idxPasoDev(d.estado);
   const fin = d.estado === "redespachada" || d.estado === "segundas";
@@ -2477,6 +2486,19 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const [filtro, setFiltro] = useState(tipo === "clasificar" || tipo === "despachar" ? "todas" : "pendientes");
   const [q, setQ] = useState("");
   const [abierto, setAbierto] = useState(null);
+  // (2026-12-18, a pedido de Fredy) Al abrir una devolución se ve en pantalla aparte; al volver, la lista queda donde estaba (misma devolución centrada).
+  const ultimaAbierta = useRef(null);
+  useEffect(() => {
+    if (abierto) {
+      ultimaAbierta.current = abierto;
+      const el = document.getElementById("dev-pantalla");
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+    } else if (ultimaAbierta.current) {
+      const el = document.getElementById(`dev-${ultimaAbierta.current}`);
+      ultimaAbierta.current = null;
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: "center" });
+    }
+  }, [abierto]);
   const [vista, setVista] = useState("cli"); // «cli» = agrupado por cliente · «lis» = lista simple
   const [vistaHist, setVistaHist] = useState("sep"); // (2026-12-17) en «Historial» se abre «Separado» (segundas | reenviadas)
   const vistaAct = filtro === "historial" ? vistaHist : vista;
@@ -2552,7 +2574,6 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
 
   function abrir(d) {
     setMsg("");
-    if (abierto === d.id) { setAbierto(null); return; }
     setAbierto(d.id);
     if (modo === "calidad" && d.estado === "recibida") setConteo(valoresDeLineas(d.lineas));
   }
@@ -2660,6 +2681,93 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   };
 
   const tarjeta = { background: T.white, border: `1px solid ${T.border}`, borderRadius: 14, padding: "14px 18px" };
+  // (2026-12-18, a pedido de Fredy) Pantalla aparte: al abrir una devolución se ve SOLA (con «Volver a la lista»), con una sola línea de tiempo, la acción del
+  // momento arriba y lo demás en secciones. Se busca en `lista` (no en lo visible) para que siga abierta aunque al cambiar de estado salga del filtro.
+  const dAbierta = abierto ? (lista || []).find((x) => x.id === abierto) : null;
+  if (dAbierta) {
+    const d = dAbierta;
+    const e = estadoInfo(T, d.estado);
+    const tt = tiempoDevolucion(d);
+    const colT = tt.cerrada ? T.slate : tt.nivel === "rojo" ? T.coral : tt.nivel === "ambar" ? T.amber : T.jade;
+    const guiaD = String(d.guia || "").trim();
+    const permiso = !!(puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin);
+    const TITULOS_ACC = modo === "bodega"
+      ? { reportada: "📥 Recibir la devolución", en_camino: "📥 Recibir la devolución", facturacion: "🧾 Toca facturar", lista: "📦 Toca despachar" }
+      : { recibida: "📋 Contar lo que llegó", revisada: "⚖️ Decidir qué hacer" };
+    const tituloAcc = TITULOS_ACC[d.estado] || (estaCerrada(d) ? "✅ Devolución cerrada" : "Estado actual");
+    const hayAccion = !!TITULOS_ACC[d.estado];
+    return (
+      <div id="dev-pantalla" style={{ maxWidth: 1000, paddingBottom: 40 }}>
+        <div style={{ position: "sticky", top: 0, zIndex: 5, background: T.canvas, padding: "8px 0" }}>
+          <button onClick={() => { setMsg(""); setAbierto(null); }} style={btn(T)}>← Volver a la lista</button>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+          <span style={{ fontSize: 20, fontWeight: 800, color: T.ink }}>{d.numero}</span>
+          <Pill bg={e.bg} fg={e.fg}>{ICONO_ESTADO[d.estado] ? `${ICONO_ESTADO[d.estado]} ` : ""}{e.txt}</Pill>
+          {d.resultado === "diferencias" && <Pill bg={T.coralBg} fg={T.coral}>Con diferencias</Pill>}
+          {d.resultado === "completa" && <Pill bg={T.jadeBg} fg={T.jade}>Completa</Pill>}
+          {faltantesPend(d).length > 0 && <Pill bg={T.coralBg} fg={T.coral}>{undFaltantes(faltantesPend(d))} und. faltante{undFaltantes(faltantesPend(d)) === 1 ? "" : "s"}</Pill>}
+          {d.solicitaDespacho && !estaCerrada(d) && <Pill bg={T.violetBg} fg={T.violet}>Pide despacho</Pill>}
+          <span style={{ marginLeft: "auto", fontWeight: 800, fontSize: 13, color: colT }}>{textoTiempo(tt)}</span>
+        </div>
+        <div style={{ fontSize: 13, color: T.slate, margin: "6px 0 10px", lineHeight: 1.5 }}>
+          <b style={{ color: T.ink }}>{d.cliente || "Sin cliente"}</b> · lote <b style={{ color: T.ink }}>{d.lote}</b> · ref {d.ref || "—"}{String(d.documentoOriginal || "").trim() ? ` · ${d.documentoOriginal}` : ""}
+          {guiaD ? ` · Guía ${guiaD}` : ""} · <b style={{ color: T.ink }}>{d.total} und</b>{d.origen?.tipo ? ` · ${d.origen.tipo === "factura" ? "🧾 " : d.origen.tipo === "sin_dato" ? "" : "🚚 "}${etiquetaOrigen(d.origen)}` : ""}
+        </div>
+        <LineaTiempoDev T={T} d={d} />
+        <div style={{ background: T.white, border: `2px solid ${hayAccion ? "#1D8A8A" : T.border}`, borderRadius: 14, padding: "14px 18px" }}>
+          <div style={{ fontSize: 17, fontWeight: 800, color: T.ink }}>{tituloAcc}</div>
+          {!hayAccion && !estaCerrada(d) && <div style={{ fontSize: 12.5, color: T.slate, marginTop: 4 }}>En este estado no hay una acción pendiente para esta área.</div>}
+          {estaCerrada(d) && <div style={{ fontSize: 12.5, color: T.slate, marginTop: 4 }}>Esta devolución ya terminó su recorrido. Lo que puedes hacer está en «Más opciones».</div>}
+                {modo === "bodega" && ["revisada", "facturacion", "lista"].includes(d.estado) && d.conteo?.length ? <ResumenBodega T={T} d={d} /> : null}
+                {msg && <div style={{ color: T.coral, fontSize: 13, marginTop: 8 }}>{msg}</div>}
+                {modo === "calidad" && d.estado === "recibida" && (
+                  <div style={{ marginTop: 14, borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, marginBottom: 6 }}>CUENTA LO QUE LLEGÓ (por color y talla)</div>
+                    <GrillaColorTalla
+                      T={T} colores={coloresDeLineas(d.lineas).concat([])} tallas={tallasDeLineas(d.lineas, d.tallas)}
+                      valores={conteo} comparar={valoresDeLineas(d.lineas)} infantil={esInfantilDev(d)}
+                      onCambiar={(k, v) => setConteo((c) => ({ ...c, [k]: v === "" ? "" : entero(v) }))}
+                    />
+                    <BloqueEmpacadoras key={d.id} db={db} T={T} lote={d.lote} devueltas={Object.values(conteo).reduce((a, v) => a + (Number(v) || 0), 0)} onCambio={setEmpaque} />
+                    <div style={{ marginTop: 10 }}><button disabled={trabajando === d.id || empaque.cargando} onClick={() => guardarConteo(d)} style={btn(T, "primario")}>Guardar conteo y marcar como revisada</button></div>
+                  </div>
+                )}
+                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "facturacion" && <FilaFacturacion db={db} T={T} d={d} usuario={usuario} otras={lista} embebida />}
+                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "lista" && !d.redespacho && d.facturacion?.documentoSale && <FilaFacturacion key={`c-${d.id}-${d.facturacion.documentoSale}`} db={db} T={T} d={d} usuario={usuario} otras={lista} corregir embebida />}
+                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "lista" && !d.redespacho && !d.facturacion?.documentoSale && (
+                  <div>
+                    <div style={{ marginTop: 12, background: T.amberBg, color: T.amber, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                      <span>Llegó a «Lista» sin pasar por facturación (cambio de estado manual). Diego puede definirla en su lista, o la defines tú aquí abajo.</span>
+                      <button disabled={trabajando === d.id} onClick={() => accion(d, "facturacion", { destino: "despacho" }, "Devuelta a facturación")} style={btn(T)}>↩ Devolver a facturación (Diego)</button>
+                    </div>
+                    <FilaFacturacion key={`d-${d.id}`} db={db} T={T} d={d} usuario={usuario} otras={lista} corregir definir embebida />
+                  </div>
+                )}
+                <div style={{ marginTop: 12 }}>{botones(d)}</div>
+                {d.estado === "segundas" && (
+                  <TrasladoSegundasDev key={`tr-${d.id}-${trasladoDeDev(d)}`} db={db} T={T} d={d} usuario={usuario} />
+                )}
+        </div>
+        <SeccionDev T={T} titulo="Detalle y historial" abierta><Detalle T={T} d={d} mostrarConteo sinLinea /></SeccionDev>
+        <SeccionDev T={T} titulo="Empaque y faltantes" sub={faltantesPend(d).length ? `${faltantesPend(d).length} por resolver` : ""} abierta={faltantesPend(d).length > 0}>
+                <LineaEmpacadoras T={T} d={d} />
+                <FaltantesDev key={`fal-${d.id}-${(d.faltantes || []).map((f) => f.estado).join("")}`} db={db} T={T} d={d} usuario={usuario} />
+        </SeccionDev>
+        <SeccionDev T={T} titulo="Más opciones" sub="cambiar estado, dividir, editar, borrar">
+                {["facturacion", "lista"].includes(d.estado) && !d.redespacho && !d.facturacion?.grupoId && totalLineas(d.conteo) >= 2 && (modo === "calidad" || puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && bloqueDividir(d, trabajando === d.id)}
+                {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && (
+                  <CambiarEstadoDev key={`${d.id}-${d.estado}`} T={T} d={d} ocupado={trabajando === d.id}
+                    onCambiar={(estado, extra, nota) => accion(d, estado, estado === "redespachada" ? { redespacho: { ...extra.redespacho, por: usuario } } : estado === "segundas" && extra.trasladoSegundas ? { ...extra, trasladoSegundas: { ...extra.trasladoSegundas, por: usuario } } : extra, nota)} />
+                )}
+                {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && estaCerrada(d) && (
+                  <RegistrarOtraParteDev key={`otra-${d.id}-${(d.partesManuales || []).length}`} db={db} T={T} d={d} lista={lista} usuario={usuario} />
+                )}
+                <AccionesDevolucion db={db} T={T} d={d} lista={lista} currentUser={currentUser} esCliente={false} onBorrado={() => setAbierto(null)} />
+        </SeccionDev>
+      </div>
+    );
+  }
   return (
     <div style={{ maxWidth: 1000, paddingBottom: selValidas.length ? 300 : 0 }}>
       {onVolverHub && <button onClick={onVolverHub} style={{ background: "none", border: "none", color: T.slate, fontSize: 12, cursor: "pointer", fontFamily: "inherit", padding: 0, marginBottom: 10 }}>← Volver a Devoluciones</button>}
@@ -2742,7 +2850,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
       })()}
       {lista === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div>
         : !visibles.length ? <div style={{ ...tarjeta, fontSize: 13, color: T.slate }}>{filtro === "pendientes" ? "No hay devoluciones pendientes." : filtro === "piden" ? "Ningún cliente tiene un despacho de nuevo por atender." : filtro === "faltantes" ? "No hay faltantes por resolver. ✅" : filtro === "historial" ? "Todavía no hay devoluciones en el historial." : "No hay devoluciones en proceso."}</div>
-        : filtro === "historial" && vistaHist === "sep" ? <HistorialSeparado T={T} items={visibles} onAbrir={(d) => { setVistaHist("lis"); setQ(d.numero); setAbierto(d.id); }} />
+        : filtro === "historial" && vistaHist === "sep" ? <HistorialSeparado T={T} items={visibles} onAbrir={(d) => { setAbierto(d.id); if (modo === "calidad" && d.estado === "recibida") setConteo(valoresDeLineas(d.lineas)); }} />
         : visiblesOrden.map((d, idx) => (
           <React.Fragment key={d.id}>
           {vistaAct === "cli" && (idx === 0 || visiblesOrden[idx - 1].cliente !== d.cliente) && (() => {
@@ -2759,8 +2867,8 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
               </div>
             );
           })()}
-          <div style={{ ...tarjeta, padding: "10px 16px", borderRadius: 12, marginBottom: 8, borderColor: abierto === d.id ? T.denim : selValidas.includes(d.id) ? T.denim : T.border, background: selValidas.includes(d.id) ? T.denimBg : T.white }}>
-            <FilaDevolucion T={T} d={d} modo={modo} abierto={abierto === d.id} onAbrir={() => abrir(d)} ocupado={trabajando === d.id}
+          <div id={`dev-${d.id}`} style={{ ...tarjeta, padding: "10px 16px", borderRadius: 12, marginBottom: 8, borderColor: selValidas.includes(d.id) ? T.denim : T.border, background: selValidas.includes(d.id) ? T.denimBg : T.white }}>
+            <FilaDevolucion T={T} d={d} modo={modo} abierto={false} onAbrir={() => abrir(d)} ocupado={trabajando === d.id}
               puedeMarcar={d.estado === "lista" && modo === "bodega" && !!docSaleDe(d)} marcado={selValidas.includes(d.id)}
               nJuntas={d.facturacion?.grupoId ? (lista || []).filter((x) => x.facturacion?.grupoId === d.facturacion.grupoId && x.estado === "lista").length : 0}
               deshabilitarMarca={!selValidas.includes(d.id) && selValidas.length > 0 && clienteSel !== d.cliente}
@@ -2771,52 +2879,6 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
               }}
               puedeFacturar={!!(puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin)}
               onRecibida={() => accion(d, "recibida", { recibidaPor: usuario, recibidaEn: nowISO() })} />
-            {abierto === d.id && (
-              <>
-                <LineaTiempoDev T={T} d={d} />
-                <Detalle T={T} d={d} mostrarConteo />
-                <LineaEmpacadoras T={T} d={d} />
-                {modo === "bodega" && ["revisada", "facturacion", "lista"].includes(d.estado) && d.conteo?.length ? <ResumenBodega T={T} d={d} /> : null}
-                {msg && <div style={{ color: T.coral, fontSize: 13, marginTop: 8 }}>{msg}</div>}
-                {modo === "calidad" && d.estado === "recibida" && (
-                  <div style={{ marginTop: 14, borderTop: `1px solid ${T.border}`, paddingTop: 10 }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, marginBottom: 6 }}>CUENTA LO QUE LLEGÓ (por color y talla)</div>
-                    <GrillaColorTalla
-                      T={T} colores={coloresDeLineas(d.lineas).concat([])} tallas={tallasDeLineas(d.lineas, d.tallas)}
-                      valores={conteo} comparar={valoresDeLineas(d.lineas)} infantil={esInfantilDev(d)}
-                      onCambiar={(k, v) => setConteo((c) => ({ ...c, [k]: v === "" ? "" : entero(v) }))}
-                    />
-                    <BloqueEmpacadoras key={d.id} db={db} T={T} lote={d.lote} devueltas={Object.values(conteo).reduce((a, v) => a + (Number(v) || 0), 0)} onCambio={setEmpaque} />
-                    <div style={{ marginTop: 10 }}><button disabled={trabajando === d.id || empaque.cargando} onClick={() => guardarConteo(d)} style={btn(T, "primario")}>Guardar conteo y marcar como revisada</button></div>
-                  </div>
-                )}
-                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "facturacion" && <FilaFacturacion db={db} T={T} d={d} usuario={usuario} otras={lista} embebida />}
-                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "lista" && !d.redespacho && d.facturacion?.documentoSale && <FilaFacturacion key={`c-${d.id}-${d.facturacion.documentoSale}`} db={db} T={T} d={d} usuario={usuario} otras={lista} corregir embebida />}
-                {modo === "bodega" && (puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && d.estado === "lista" && !d.redespacho && !d.facturacion?.documentoSale && (
-                  <div>
-                    <div style={{ marginTop: 12, background: T.amberBg, color: T.amber, borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 600, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                      <span>Llegó a «Lista» sin pasar por facturación (cambio de estado manual). Diego puede definirla en su lista, o la defines tú aquí abajo.</span>
-                      <button disabled={trabajando === d.id} onClick={() => accion(d, "facturacion", { destino: "despacho" }, "Devuelta a facturación")} style={btn(T)}>↩ Devolver a facturación (Diego)</button>
-                    </div>
-                    <FilaFacturacion key={`d-${d.id}`} db={db} T={T} d={d} usuario={usuario} otras={lista} corregir definir embebida />
-                  </div>
-                )}
-                <div style={{ marginTop: 12 }}>{botones(d)}</div>
-                {["facturacion", "lista"].includes(d.estado) && !d.redespacho && !d.facturacion?.grupoId && totalLineas(d.conteo) >= 2 && (modo === "calidad" || puedeFacturar || puedeCambiarEstado || currentUser?.isAdmin) && bloqueDividir(d, trabajando === d.id)}
-                <FaltantesDev key={`fal-${d.id}-${(d.faltantes || []).map((f) => f.estado).join("")}`} db={db} T={T} d={d} usuario={usuario} />
-                {d.estado === "segundas" && (
-                  <TrasladoSegundasDev key={`tr-${d.id}-${trasladoDeDev(d)}`} db={db} T={T} d={d} usuario={usuario} />
-                )}
-                {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && (
-                  <CambiarEstadoDev key={`${d.id}-${d.estado}`} T={T} d={d} ocupado={trabajando === d.id}
-                    onCambiar={(estado, extra, nota) => accion(d, estado, estado === "redespachada" ? { redespacho: { ...extra.redespacho, por: usuario } } : estado === "segundas" && extra.trasladoSegundas ? { ...extra, trasladoSegundas: { ...extra.trasladoSegundas, por: usuario } } : extra, nota)} />
-                )}
-                {modo === "bodega" && (puedeCambiarEstado || currentUser?.isAdmin) && estaCerrada(d) && (
-                  <RegistrarOtraParteDev key={`otra-${d.id}-${(d.partesManuales || []).length}`} db={db} T={T} d={d} lista={lista} usuario={usuario} />
-                )}
-                <AccionesDevolucion db={db} T={T} d={d} lista={lista} currentUser={currentUser} esCliente={false} onBorrado={() => setAbierto(null)} />
-              </>
-            )}
           </div>
           </React.Fragment>
         ))}
