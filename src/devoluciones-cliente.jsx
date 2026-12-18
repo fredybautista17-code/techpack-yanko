@@ -2477,13 +2477,15 @@ function HistorialSeparado({ T, items, onAbrir }) {
   );
 }
 
-function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFacturar, tipo, onVolverHub }) {
+function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFacturar, onVolverHub }) {
   const T = Tp || TEMA_DEFECTO;
   const { lista, error } = useDevoluciones(db, null);
-  // `tipo` (solo Bodega): la tarjeta elegida en el menú de Devoluciones. null = todas, como antes.
-  const enTipo = (d) => !tipo || (tipo === "despachar" ? d.estado === "lista" : tipo === "clasificar" ? !estaCerrada(d) && grupoOrigen(d) === "clasificar" : grupoOrigen(d) === tipo);
-  const base = (lista || []).filter(enTipo);
-  const [filtro, setFiltro] = useState(tipo === "clasificar" || tipo === "despachar" ? "todas" : "pendientes");
+  // (2026-12-18, a pedido de Fredy) Bodega entra a UNA sola lista de Devoluciones y arriba filtra por origen: Todas · Facturadas · Remisionadas · Por clasificar.
+  const [origen, setOrigen] = useState("todas");
+  const base = (lista || []).filter((d) => origen === "todas" || grupoOrigen(d) === origen);
+  const abiertas = (lista || []).filter((d) => !estaCerrada(d));
+  const nOrigen = (g) => (g === "todas" ? abiertas.length : abiertas.filter((d) => grupoOrigen(d) === g).length);
+  const [filtro, setFiltro] = useState("pendientes");
   const [q, setQ] = useState("");
   const [abierto, setAbierto] = useState(null);
   // (2026-12-18, a pedido de Fredy) Al abrir una devolución se ve en pantalla aparte; al volver, la lista queda donde estaba (misma devolución centrada).
@@ -2771,7 +2773,7 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   return (
     <div style={{ maxWidth: 1000, paddingBottom: selValidas.length ? 300 : 0 }}>
       {onVolverHub && <button onClick={onVolverHub} style={{ background: "none", border: "none", color: T.slate, fontSize: 12, cursor: "pointer", fontFamily: "inherit", padding: 0, marginBottom: 10 }}>← Volver a Devoluciones</button>}
-      <div style={{ fontSize: 18, fontWeight: 800, color: T.ink, marginBottom: 4 }}>{(tipo && TITULOS_TIPO[tipo]) || "Devoluciones de clientes"}</div>
+      <div style={{ fontSize: 18, fontWeight: 800, color: T.ink, marginBottom: 4 }}>Devoluciones de clientes</div>
       <div style={{ fontSize: 13, color: T.slate, marginBottom: 12 }}>
         {modo === "bodega" ? "Marca cada devolución como recibida cuando llega la mercancía, y como despachada de nuevo cuando vuelve a salir." : "Cuenta por color y talla lo que llegó; ATLAS lo compara con lo que declaró el cliente."}
       </div>
@@ -2793,6 +2795,21 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
           </button>
         ))}
       </div>
+      {modo === "bodega" && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+          <span style={{ fontSize: 12, fontWeight: 800, color: T.slate }}>Origen:</span>
+          {[["todas", "Todas", null], ["factura", "🧾 Facturadas", T.denim], ["remision", "🚚 Remisionadas", T.violet], ["clasificar", "⚠️ Por clasificar", T.amber]].map(([k, t, col]) => {
+            const on = origen === k;
+            const amb = k === "clasificar";
+            return (
+              <button key={k} onClick={() => setOrigen(k)} aria-pressed={on} style={{ fontFamily: "inherit", cursor: "pointer", display: "inline-flex", gap: 7, alignItems: "center", borderRadius: 999, padding: "6px 13px", fontWeight: 800, fontSize: 13, border: `1.5px solid ${on ? (col || T.ink) : amb ? "#F0DDB8" : T.border}`, background: on ? (col || T.ink) : amb ? T.amberBg : T.white, color: on ? "#fff" : amb ? T.amber : T.ink }}>
+                {t}
+                <span style={{ borderRadius: 999, padding: "0 8px", fontSize: 12, background: on ? "rgba(255,255,255,0.25)" : amb ? T.amber : T.canvas, color: on || amb ? "#fff" : T.slate }}>{nOrigen(k)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12, alignItems: "center" }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔎 Buscar por número, lote, ref, cliente o guía" style={{ ...campo(T), flex: "1 1 260px", minWidth: 0, height: 38 }} />
         {clientesBase.length > 1 && (
@@ -2892,71 +2909,41 @@ export function DevolucionesClienteView(props) {
   return <FormularioDevolucionesCliente {...props} />;
 }
 
-const TITULOS_TIPO = { factura: "🧾 Facturadas", remision: "🚚 Remisionadas", clasificar: "⚠️ Por clasificar", despachar: "📦 Todas las listas para despachar" };
-
-// (2026-11-10, a pedido de Fredy) Entrada de Bodega → Devoluciones: dos tarjetas grandes, Facturadas y Remisionadas (según el origen en Busint),
-// más «Por clasificar» (sin origen o mixtas) y el enlace «Todas las listas para despachar» para juntar de ambos tipos en un solo envío.
-function HubDevolucionesBodega({ db, T: Tp, onElegir }) {
+// (2026-12-18, a pedido de Fredy) Entrada de Bodega → Devoluciones: UNA sola tarjeta grande «Devoluciones» que se toca para entrar a la lista con todas;
+// adentro se filtra por origen (Todas · Facturadas · Remisionadas · Por clasificar). Antes eran dos tarjetas (Facturadas y Remisionadas) más «Por clasificar».
+function HubDevolucionesBodega({ db, T: Tp, onEntrar }) {
   const T = Tp || TEMA_DEFECTO;
   const { lista, error } = useDevoluciones(db, null);
-  const conteo = (g) => {
-    const l = (lista || []).filter((d) => grupoOrigen(d) === g);
-    return {
-      atender: l.filter((d) => ["reportada", "en_camino", "lista"].includes(d.estado)).length,
-      atrasadas: l.filter((d) => tiempoDevolucion(d).atrasada).length,
-      piden: l.filter((d) => d.solicitaDespacho && !estaCerrada(d)).length,
-    };
-  };
-  const porClasificar = (lista || []).filter((d) => !estaCerrada(d) && grupoOrigen(d) === "clasificar").length;
-  const listasParaDespachar = (lista || []).filter((d) => d.estado === "lista").length;
-  const tarjetas = [
-    { k: "factura", icono: "🧾", titulo: "Facturadas", txt: "Lotes que salieron con factura en Busint. Se re-despachan por factura.", color: T.denim, bg: T.denimBg, deco: "#F3F6FA" },
-    { k: "remision", icono: "🚚", titulo: "Remisionadas", txt: "Lotes que salieron como traslado externo en Busint. Se re-despachan por traslado.", color: T.violet, bg: T.violetBg, deco: "#F7F4FB" },
-  ];
+  const l = lista || [];
+  const atender = l.filter((d) => ["reportada", "en_camino", "lista"].includes(d.estado)).length;
+  const atrasadas = l.filter((d) => tiempoDevolucion(d).atrasada).length;
+  const piden = l.filter((d) => d.solicitaDespacho && !estaCerrada(d)).length;
   const tile = (n, etiqueta, color, bg) => (
-    <div style={{ borderRadius: 12, padding: "10px 12px", background: n > 0 ? bg : "#F5F2EE" }}>
-      <div style={{ fontSize: 24, lineHeight: 1.1, fontWeight: 800, color: n > 0 ? color : T.ink }}>{n}</div>
-      <div style={{ fontSize: 11, fontWeight: 700, color: T.slate }}>{etiqueta}</div>
+    <div style={{ borderRadius: 14, padding: "12px 16px", background: n > 0 ? bg : "#F5F2EE" }}>
+      <div style={{ fontSize: 30, lineHeight: 1.1, fontWeight: 800, color: n > 0 ? color : T.ink }}>{n}</div>
+      <div style={{ fontSize: 12, fontWeight: 800, color: T.ink }}>{etiqueta}</div>
     </div>
   );
   return (
     <div style={{ maxWidth: 940 }}>
       <div style={{ fontSize: 26, fontWeight: 800, color: T.ink, marginBottom: 4 }}>↩️ Devoluciones</div>
-      <div style={{ fontSize: 14, color: T.slate, marginBottom: 20 }}>Elige qué tipo de devolución vas a atender</div>
+      <div style={{ fontSize: 14, color: T.slate, marginBottom: 20 }}>Entra para atender las devoluciones de los clientes</div>
       {error && <div style={{ color: T.coral, fontSize: 13, marginBottom: 8 }}>{error}</div>}
       {lista === null ? <div style={{ fontSize: 13, color: T.slate }}>Cargando…</div> : (
-        <>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18 }}>
-            {tarjetas.map((t) => {
-              const c = conteo(t.k);
-              return (
-                <button key={t.k} onClick={() => onElegir(t.k)} style={{ position: "relative", overflow: "hidden", background: T.white, border: `1px solid ${T.border}`, borderRadius: 20, padding: "26px 28px 22px", cursor: "pointer", textAlign: "left", fontFamily: "inherit", color: T.ink }}>
-                  <span style={{ position: "absolute", top: -60, right: -50, width: 150, height: 150, borderRadius: "50%", background: t.deco }} />
-                  <div style={{ position: "relative", width: 58, height: 58, borderRadius: 16, background: t.bg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 28, marginBottom: 18 }}>{t.icono}</div>
-                  <div style={{ position: "relative", fontSize: 21, fontWeight: 800, marginBottom: 6 }}>{t.titulo}</div>
-                  <div style={{ position: "relative", fontSize: 14, color: T.slate, marginBottom: 16, lineHeight: 1.45 }}>{t.txt}</div>
-                  <div style={{ position: "relative", display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 16 }}>
-                    <div style={{ borderRadius: 12, padding: "10px 12px", background: "#F5F2EE" }}><div style={{ fontSize: 24, lineHeight: 1.1, fontWeight: 800, color: T.ink }}>{c.atender}</div><div style={{ fontSize: 11, fontWeight: 700, color: T.slate }}>Por atender</div></div>
-                    {tile(c.atrasadas, "Atrasadas", T.coral, T.coralBg)}
-                    {tile(c.piden, "Piden despacho", T.jade, T.jadeBg)}
-                  </div>
-                  <div style={{ position: "relative", textAlign: "right", fontSize: 14, fontWeight: 800, color: t.color }}>Entrar →</div>
-                </button>
-              );
-            })}
-          </div>
-          <div style={{ marginTop: 18, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-            {porClasificar > 0 && (
-              <button onClick={() => onElegir("clasificar")} style={{ display: "flex", alignItems: "center", gap: 10, background: T.amberBg, border: "1px solid #F0DDB8", color: T.amber, borderRadius: 14, padding: "10px 16px", fontFamily: "inherit", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
-                ⚠️ Por clasificar <span style={{ background: T.amber, color: "#fff", borderRadius: 20, padding: "1px 9px", fontSize: 12 }}>{porClasificar}</span>
-                <span style={{ fontWeight: 600 }}>sin origen o mixtas</span>
-              </button>
-            )}
-            <button onClick={() => onElegir("despachar")} style={{ background: "none", border: "none", color: T.denim, fontFamily: "inherit", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: "6px 2px", textDecoration: "underline", textUnderlineOffset: 3 }}>
-              Todas las listas para despachar ({listasParaDespachar})
-            </button>
-          </div>
-        </>
+        <button onClick={onEntrar} aria-label="Entrar a Devoluciones" style={{ position: "relative", overflow: "hidden", display: "flex", gap: 22, alignItems: "flex-start", width: "100%", maxWidth: 760, background: T.white, border: `1px solid ${T.border}`, borderRadius: 22, padding: "30px 34px", cursor: "pointer", textAlign: "left", fontFamily: "inherit", color: T.ink }}>
+          <span style={{ position: "absolute", top: -60, right: -60, width: 200, height: 200, borderRadius: "50%", background: "#F1F3F8" }} />
+          <span style={{ position: "relative", flex: "none", width: 84, height: 84, borderRadius: 22, background: T.denimBg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 42 }}>↩️</span>
+          <span style={{ position: "relative", flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 34, fontWeight: 900, marginBottom: 6 }}>Devoluciones</span>
+            <span style={{ display: "block", fontSize: 14, color: T.slate, lineHeight: 1.45, marginBottom: 16 }}>Todas las devoluciones de clientes en una sola lista. Dentro escoges si ves las facturadas, las remisionadas o las que faltan por clasificar.</span>
+            <span style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>
+              <div style={{ borderRadius: 14, padding: "12px 16px", background: "#F5F2EE" }}><div style={{ fontSize: 30, lineHeight: 1.1, fontWeight: 800, color: T.ink }}>{atender}</div><div style={{ fontSize: 12, fontWeight: 800, color: T.ink }}>Por atender</div></div>
+              {tile(atrasadas, "Atrasadas", T.coral, T.coralBg)}
+              {tile(piden, "Piden despacho", T.jade, T.jadeBg)}
+            </span>
+            <span style={{ display: "block", textAlign: "right", marginTop: 16, fontSize: 16, fontWeight: 900, color: T.denim }}>Entrar →</span>
+          </span>
+        </button>
       )}
     </div>
   );
@@ -3215,9 +3202,9 @@ export function DevolucionesFacturacionView({ db, T: Tp, currentUser }) {
 }
 
 export function DevolucionesBodegaView(props) {
-  const [tipo, setTipo] = useState(null);
-  if (!tipo) return <HubDevolucionesBodega db={props.db} T={props.T} onElegir={setTipo} />;
-  return <ListaEquipo {...props} modo="bodega" tipo={tipo} onVolverHub={() => setTipo(null)} />;
+  const [dentro, setDentro] = useState(false);
+  if (!dentro) return <HubDevolucionesBodega db={props.db} T={props.T} onEntrar={() => setDentro(true)} />;
+  return <ListaEquipo {...props} modo="bodega" onVolverHub={() => setDentro(false)} />;
 }
 export function DevolucionesCalidadView(props) {
   return <ListaEquipo {...props} modo="calidad" />;
