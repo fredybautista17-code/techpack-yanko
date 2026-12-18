@@ -17,6 +17,7 @@ export const PERMISOS_FLUJO = [
   ["editar_kpis", "Editar KPIs", "Edita puestos, funciones y el catálogo de KPIs."],
   ["marcar_observaciones", "Marcar observaciones", "Marca como hechas las observaciones de Diseño."],
   ["revision_diseno", "Revisión de diseño", "Hace la revisión de diseño de las muestras que vuelven de taller."],
+  ["control_muestra", "Control de muestra (Corte)", "Registra en la Ruta crítica del prototipo los controles de la muestra: medidas al cortar, muestra aprobada y medidas finales."],
 ];
 // Módulos con una «puerta de entrada» (switch principal) y switches secundarios que solo funcionan DENTRO del módulo: sin la entrada el usuario no ve nada.
 // Si un rol tiene secundarios encendidos sin la entrada, se avisa; y al encender un secundario se enciende la entrada sola.

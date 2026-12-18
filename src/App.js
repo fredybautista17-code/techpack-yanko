@@ -15,6 +15,9 @@ import RolesAdmin from "./roles-admin";
 import FormularioUsuario from "./usuarios-form";
 import { DISENO_SUBMODULOS, AREAS_SUBMODULOS, modulosDeRol, datosRolDeUsuario } from "./modulos-rol";
 import { BasesDisenoView } from "./bases-diseno";
+import { VisorFoto, ImagenAmpliable } from "./visor-foto";
+import { ControlMuestraPanel } from "./control-muestra";
+import { controlFaltante, mensajeControlFaltante } from "./control-muestra-calculo";
 import { EstadisticasMuestrasView } from "./muestras-estadisticas";
 import { BloqueSolicitudesTela } from "./diseno-muestras";
 import PatronCodigosReferencia, { buscarPorPatron, PrefijosDeCliente } from "./codigos-patron";
@@ -1596,15 +1599,11 @@ function ImageUploader({ image, onImage, readonly, compact }) {
       <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleFile} />
       {image ? (
         <div style={{ position: "relative", display: "inline-block" }}>
-          <img
-            src={image}
-            alt="ref"
-            onClick={() => !readonly && fileRef.current.click()}
-            title={readonly ? "" : "Toca para cambiar la imagen"}
-            style={{ width: "100%", maxWidth: 300, height: 180, objectFit: "cover", borderRadius: 10, border: `1px solid ${T.border}`, display: "block", cursor: readonly ? "default" : "pointer" }}
-          />
-          {!readonly && <button onClick={() => onImage(null)} style={{ position: "absolute", top: 8, right: 8, background: "rgba(26,26,46,0.75)", border: "none", borderRadius: "50%", width: 28, height: 28, color: "white", cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>}
-          {!readonly && <div style={{ fontSize: 11, color: T.slate, marginTop: 6 }}>Toca la imagen para cambiarla, o la × para quitarla.</div>}
+          {/* (2026-12-18, a pedido de Fredy) Tocar la imagen la amplía; para ponerle otra hay un botón «✎ Cambiar» aparte (antes tocarla abría el selector por error). */}
+          <ImagenAmpliable src={image} alt="ref" titulo="Imagen" style={{ width: "100%", maxWidth: 300, height: 180, objectFit: "cover", borderRadius: 10, border: `1px solid ${T.border}`, display: "block" }} />
+          {!readonly && <button onClick={() => onImage(null)} aria-label="Quitar la imagen" title="Quitar la imagen" style={{ position: "absolute", top: 8, right: 8, background: "rgba(26,26,46,0.75)", border: "none", borderRadius: "50%", width: 28, height: 28, color: "white", cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>}
+          {!readonly && <button onClick={() => fileRef.current.click()} style={{ position: "absolute", top: 8, left: 8, background: "rgba(255,255,255,0.95)", border: `1px solid ${T.border}`, borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 700, color: T.ink, cursor: "pointer" }}>✎ Cambiar</button>}
+          <div style={{ fontSize: 11, color: T.slate, marginTop: 6 }}>🔍 Toca la imagen para ampliarla.{!readonly ? " «✎ Cambiar» para poner otra, o la × para quitarla." : ""}</div>
         </div>
       ) : (
         !readonly && (
@@ -2844,6 +2843,7 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
   const [showRevisarTaller, setShowRevisarTaller] = useState(false);
   const [showRevision, setShowRevision] = useState(false);
   const [showPrecioCotizacion, setShowPrecioCotizacion] = useState(false);
+  const [visorFoto, setVisorFoto] = useState(null); // { fotos, i, titulo }
   // Registro más reciente de este ítem en el Cronograma de Muestras (si
   // existe). Se usa para mostrar su estado aquí mismo y para que el botón
   // "Enviar a Taller de Muestra" edite ese registro en vez de duplicarlo.
@@ -3017,7 +3017,8 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
         ? "La muestra se devolvió al taller para modificar. Cuando vuelva, hay que repetir la Revisión de diseño y dejarla aprobada."
         : "La muestra del taller falta por Revisión de diseño. Usa el botón «🔍 Revisión de diseño» (checklist) y apruébala para poder avanzar.";
     }
-    return "";
+    // (2026-12-18) Control de la muestra: medidas OK al cortar (para salir de Corte) y muestra aprobada + medidas finales (para llegar a Cotización).
+    return mensajeControlFaltante(controlFaltante({ item, stageIdx, iNext, iCorte, iCot }));
   }
   const ultimaRevAprobada = (e) => { const r = e?.revisiones || []; return r.length > 0 && r[r.length - 1].resultado === "aprobada"; };
   // Una muestra de PROTOTIPO solo se cierra como terminada si ya pasó la Revisión de diseño (o si lo hace un administrador).
@@ -3095,6 +3096,7 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
       {showRevisarTaller && tallerMasReciente && <RevisionDisenoModal nombre={`${item.name} — ${item.reference}`} taller={tallerMasReciente.taller} puntos={puntosRevision(config)} onSave={guardarRevisionTaller} onClose={() => setShowRevisarTaller(false)} />}
       {showRevision && <NotaRevisionModal onSave={handleMarcarRevision} onClose={() => setShowRevision(false)} />}
       {showPrecioCotizacion && <PrecioCotizacionModal item={item} onSave={(precio) => { patch({ precioCotizacion: precio }); setShowPrecioCotizacion(false); }} onClose={() => setShowPrecioCotizacion(false)} />}
+      {visorFoto && <VisorFoto fotos={visorFoto.fotos} indice={visorFoto.i} titulo={visorFoto.titulo} onCambiar={(i) => setVisorFoto({ ...visorFoto, i })} onCerrar={() => setVisorFoto(null)} />}
       <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 16 }}>
         <button onClick={onBack} style={{ background: T.canvas, border: `1px solid ${T.border}`, borderRadius: 8, padding: "6px 14px", cursor: "pointer", fontWeight: 600, fontSize: 13, color: T.ink }}>← Volver</button>
         <div style={{ flex: 1 }}>
@@ -3142,6 +3144,13 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
             {(() => { const bl = mensajeBloqueoEtapa(stages[stageIdx + 1]?.id); return bl ? <div style={{ marginTop: 10, padding: "8px 12px", background: T.coralBg, border: `1.5px solid ${T.coral}`, borderRadius: 6, fontSize: 12, color: T.coral, fontWeight: 700 }}>⛔ No puede avanzar todavía: {bl}</div> : null; })()}
             {overdue && <div style={{ marginTop: 10, padding: "8px 12px", background: T.coralBg, borderRadius: 6, fontSize: 12, color: T.coral, fontWeight: 600 }}>⚑ Vencida — {daysAgo(item.stageStartedAt)}d (límite {stages.find((s) => s.id === item.currentStage)?.days}d)</div>}
           </div>
+          {kind === "proto" && (
+            <ControlMuestraPanel T={T} item={item} stageIdx={stageIdx} iCorte={stages.findIndex((s) => s.id === "corte")}
+              puedeRegistrar={!!(canAdmin || perms.controlMuestra)} usuario={typeof currentUser === "string" ? currentUser : (currentUser && currentUser.name) || ""}
+              subirFoto={subirImagenControlMuestra}
+              onGuardar={(controlMuestra, texto) => patch({ controlMuestra, observations: [...item.observations, { id: uid(), user: currentUser, role, text: texto, date: nowISO(), type: "info", done: false }] })}
+              onAmpliar={(fotos, i, titulo) => setVisorFoto({ fotos, i, titulo })} />
+          )}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {noFinalState && canAprobar && <Btn variant="success" onClick={() => changeStatus("aprobado")}>✓ Aprobar</Btn>}
             {noFinalState && canDeclinar && <Btn variant="danger" onClick={() => changeStatus("declinado")}>✕ Declinar</Btn>}
@@ -3336,7 +3345,7 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
             {item.image && (
               <div style={{ marginBottom: 20 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: T.slate, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 8 }}>Imagen de Referencia</div>
-                <img src={item.image} alt="ref" style={{ width: 220, height: 160, objectFit: "cover", borderRadius: 10, border: `1px solid ${T.border}` }} />
+                <ImagenAmpliable src={item.image} alt="ref" titulo="Imagen de referencia" style={{ width: 220, height: 160, objectFit: "cover", borderRadius: 10, border: `1px solid ${T.border}` }} />
               </div>
             )}
             {(() => {
@@ -6146,7 +6155,7 @@ function ImageListUploader({ images, onChange, readonly }) {
       <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={handleFiles} />
       {lista.map((src, idx) => (
         <div key={idx} style={{ position: "relative", display: "inline-block" }}>
-          <img src={src} alt="" style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 5, border: `1px solid ${T.border}` }} />
+          <ImagenAmpliable src={src} alt="" titulo="Carta de colores" style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 5, border: `1px solid ${T.border}`, display: "block" }} />
           {!readonly && (
             <button
               onClick={() => quitar(idx)}
@@ -6181,6 +6190,12 @@ async function subirImagenExcelACartaColores(dataUrl) {
 // (2026-12-18, a pedido de Fredy) Sube una foto de «Bases» (silueta o medidas) a Firebase Storage y devuelve el link; mismo método que las demás fotos.
 async function subirImagenBases(dataUrl) {
   const ref = storageRef(storage, `bases_diseno/${uid()}.jpg`);
+  await uploadString(ref, dataUrl, "data_url");
+  return await getDownloadURL(ref);
+}
+// (2026-12-18, a pedido de Fredy) Sube la foto de evidencia de un control de la muestra (Ruta crítica del prototipo) a Firebase Storage y devuelve el link.
+async function subirImagenControlMuestra(dataUrl) {
+  const ref = storageRef(storage, `controles_muestra/${uid()}.jpg`);
   await uploadString(ref, dataUrl, "data_url");
   return await getDownloadURL(ref);
 }
@@ -21416,6 +21431,8 @@ function AppInner() {
     // Revisión de diseño de las muestras que vuelven de taller (Dayana y
     // Juliana). Administrador también puede.
     revisionDiseno: !esClienteSoloLectura && (userRoleData?.perms?.includes("revision_diseno") ?? false),
+    // Permiso dedicado control_muestra (2026-12-18): quien revisa desde Corte y registra los controles de la muestra en la Ruta crítica del prototipo.
+    controlMuestra: !esClienteSoloLectura && (userRoleData?.perms?.includes("control_muestra") ?? false),
     // Permiso dedicado para aprobar la Programación de Mesones en Corte (el
     // "analista" que revisa lo que el cortador ingresó como datos teóricos
     // antes de que cuente como confirmado) — separado de "aprobar" genérico

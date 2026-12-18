@@ -7,6 +7,7 @@
 //     color de cada material; de ahí salen los colores de la ficha y el paso «Combinaciones» del semáforo.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getApps } from "firebase/app";
+import { ImagenAmpliable } from "./visor-foto";
 import { collection, doc, getFirestore, onSnapshot, setDoc } from "firebase/firestore";
 import { COL_FICHA, COL_COLORES, idFicha, completarFicha, esHex, normHex, snapshotColor, plano } from "./ficha-inicio-calculo";
 import { COL_PRENDAS, idPrenda, MATERIALES, telasSugeridas, detectarZonas, verificarDibujo, pintarZonas, zonaEnPunto, recortarContenido, filaVacia, filaCompleta, nombreFila, coloresDeFilas } from "./combinaciones-prenda";
@@ -90,7 +91,7 @@ export function ImagenesReferencia({ referencia, prenda, puedeEditar, usuario, c
               <div style={{ fontWeight: 800, fontSize: 13, color: C.ink }}>{r.titulo}{r.obligatorio && !src ? <span style={{ color: C.red }}> · obligatorio</span> : null}</div>
               {!compacto && <div style={{ fontSize: 11.5, color: C.slate, fontWeight: 600, margin: "2px 0 8px" }}>{r.ayuda}</div>}
               <div style={{ background: C.canvas, borderRadius: 10, minHeight: compacto ? 90 : 130, display: "grid", placeItems: "center", overflow: "hidden", margin: compacto ? "6px 0" : 0 }}>
-                {src ? <img src={src} alt={r.titulo} style={{ width: "100%", maxHeight: compacto ? 140 : 220, objectFit: "contain", display: "block" }} /> : <span style={{ fontSize: 12, color: C.slate, fontWeight: 700 }}>{subiendo === r.campo ? "Subiendo…" : "Sin imagen"}</span>}
+                {src ? <ImagenAmpliable src={src} alt={r.titulo} titulo={r.titulo} style={{ width: "100%", maxHeight: compacto ? 140 : 220, objectFit: "contain", display: "block" }} /> : <span style={{ fontSize: 12, color: C.slate, fontWeight: 700 }}>{subiendo === r.campo ? "Subiendo…" : "Sin imagen"}</span>}
               </div>
               {puedeEditar && (
                 <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "center" }}>
