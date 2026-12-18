@@ -33,7 +33,7 @@ function armarAreas(disenoItems, grupos) {
   const diseno = {
     id: "diseno", area: "🎨 Diseño",
     items: [
-      ["protos", etiqueta("protos", "Prototipos")], ["capsulas", etiqueta("capsulas", "Cápsulas")], ["stats", etiqueta("stats", "Estadísticas")], ["observaciones", etiqueta("observaciones", "Observaciones")],
+      ["bases_diseno", etiqueta("bases_diseno", "Bases")], ["protos", etiqueta("protos", "Prototipos")], ["capsulas", etiqueta("capsulas", "Cápsulas")], ["stats", etiqueta("stats", "Estadísticas")], ["observaciones", etiqueta("observaciones", "Observaciones")],
       ["historial", etiqueta("historial", "Historial de Diseño")], ["bitacora", etiqueta("bitacora", "Bitácoras")], ["cronograma_muestras", etiqueta("cronograma_muestras", "Cronograma de Muestras")],
       ["admin_diseno", "⚙ Admin Diseño", "Acceso al panel de Administración de Diseño, independiente de ser administrador general"],
     ],

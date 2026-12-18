@@ -5,7 +5,7 @@
 // se siguen definiendo en el rol.
 
 // Claves granulares de sección dentro de Diseño (Corte y Contabilidad siempre se gestionan como llaves independientes, nunca implícitas en "diseno").
-export const DISENO_SUBMODULOS = ["protos", "capsulas", "pedidos", "pedidos_clientes", "stats", "historial", "cronograma_muestras", "bitacora", "observaciones"];
+export const DISENO_SUBMODULOS = ["bases_diseno", "protos", "capsulas", "pedidos", "pedidos_clientes", "stats", "historial", "cronograma_muestras", "bitacora", "observaciones"];
 // Claves granulares de pestaña dentro del módulo "Áreas" ("areas_internas" queda como llave de compatibilidad: habilita las 4).
 export const AREAS_SUBMODULOS = ["areas_centro_costo", "areas_estadisticas", "areas_reclamos", "areas_programador"];
 

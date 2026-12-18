@@ -14,6 +14,7 @@ import { Insignia, InsigniaNoPueden } from "./ficha-candado";
 import RolesAdmin from "./roles-admin";
 import FormularioUsuario from "./usuarios-form";
 import { DISENO_SUBMODULOS, AREAS_SUBMODULOS, modulosDeRol, datosRolDeUsuario } from "./modulos-rol";
+import { BasesDisenoView } from "./bases-diseno";
 import { EstadisticasMuestrasView } from "./muestras-estadisticas";
 import { BloqueSolicitudesTela } from "./diseno-muestras";
 import PatronCodigosReferencia, { buscarPorPatron, PrefijosDeCliente } from "./codigos-patron";
@@ -6174,6 +6175,12 @@ function ImageListUploader({ images, onChange, readonly }) {
 // un Excel.
 async function subirImagenExcelACartaColores(dataUrl) {
   const ref = storageRef(storage, `carta_colores/${uid()}.jpg`);
+  await uploadString(ref, dataUrl, "data_url");
+  return await getDownloadURL(ref);
+}
+// (2026-12-18, a pedido de Fredy) Sube una foto de «Bases» (silueta o medidas) a Firebase Storage y devuelve el link; mismo método que las demás fotos.
+async function subirImagenBases(dataUrl) {
+  const ref = storageRef(storage, `bases_diseno/${uid()}.jpg`);
   await uploadString(ref, dataUrl, "data_url");
   return await getDownloadURL(ref);
 }
@@ -14762,6 +14769,7 @@ function AdminView({ config, onUpdateConfig, users, onUpdateUsers, protos, capsu
     return base;
   }
   const DISENO_ITEMS_DEF = [
+    ["bases_diseno", "📐 Bases (medidas y fotos por silueta)"],
     ["protos", "⬡ Prototipos"],
     ["capsulas", "⬢ Cápsulas"],
     ["pedidos", "📦 Pedidos"],
@@ -21456,6 +21464,8 @@ function AppInner() {
   const canAccessObservaciones = moduloVisible(userRoleData, "observaciones", currentUser?.isAdmin);
   const canAccessHistorial = moduloVisible(userRoleData, "historial", currentUser?.isAdmin);
   const canAccessCronograma = moduloVisible(userRoleData, "cronograma_muestras", currentUser?.isAdmin) && moduloVisibleParaCliente(currentUser, "cronograma_muestras");
+  // (2026-12-18, a pedido de Fredy) Diseño → «Bases» (medidas y fotos base por categoría y silueta). Se asigna por rol (Roles → Diseño → Bases).
+  const canAccessBases = moduloVisible(userRoleData, "bases_diseno", currentUser?.isAdmin) && moduloVisibleParaCliente(currentUser, "bases_diseno");
   // (2026-10-06, a pedido de Fredy) Cotizador: llave propia, no implícita en "diseno".
   // Un usuario de rol Cliente solo entra si el rol lo permite Y además se le marcó "Cotizaciones" en su usuario (no vale el "sin marcar = todos") y tiene clientes asociados.
   const esClienteCot = currentUser?.role === "Cliente" && !currentUser?.isAdmin;
@@ -21635,7 +21645,7 @@ function AppInner() {
   // KPIs ya NO cuenta para canAccessDiseno — es su propia área de nivel
   // superior en el menú (ver AREAS abajo), porque cubre toda la compañía
   // (Corte, Ventas, Contabilidad, Planeación...), no solo Diseño.
-  const canAccessDiseno = canAccessProtos || canAccessCapsulas || canAccessStats || canAccessHistorial || canAccessCronograma || canAccessBitacora || canAccessAdminDiseno || !!currentUser?.isAdmin;
+  const canAccessDiseno = canAccessBases || canAccessProtos || canAccessCapsulas || canAccessStats || canAccessHistorial || canAccessCronograma || canAccessBitacora || canAccessAdminDiseno || !!currentUser?.isAdmin;
   // Pedidos (Pedidos, Clientes, Admin Pedidos) tenía sus 3 secciones
   // dispersas dentro del menú de Diseño, mezcladas con Prototipos/Historial/
   // Bitácoras/Corte — quedaba desordenado. Ahora es su propia área de nivel
@@ -21719,6 +21729,7 @@ function AppInner() {
       ? [{
           id: "diseno", icon: "🎨", label: "Diseño",
           items: [
+            ...(canAccessBases ? [{ id: "bases_diseno", icon: "📐", label: "Bases" }] : []),
             ...(canAccessProtos ? [{ id: "protos", icon: "⬡", label: "Prototipos" }] : []),
             ...(canAccessCapsulas ? [{ id: "capsulas", icon: "⬢", label: "Cápsulas" }] : []),
             ...(canAccessStats ? [{ id: "stats", icon: "📊", label: "Estadísticas Diseño" }] : []),
@@ -22149,6 +22160,10 @@ function AppInner() {
                 }}
                 protos={protosVisibles} capsulas={capsulasVisibles} pedidos={pedidosVisibles}
               />
+            )}
+            {view === "bases_diseno" && canAccessBases && (
+              <BasesDisenoView db={db} T={T} config={config} onUpdateConfig={saveConfig} usuario={currentUser?.name}
+                puedeEditar={!!(currentUser?.isAdmin || perms.admin || perms.editar)} subirImagen={subirImagenBases} />
             )}
             {view === "protos" && (
               <ProtosView protos={protosVisibles} role={role} perms={perms} capsulas={capsulasVisibles}
