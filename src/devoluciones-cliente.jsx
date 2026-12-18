@@ -2523,7 +2523,6 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   // Calidad: todo lo que ya decidió (en facturación, listas, despachadas y segundas). Sin botones nuevos: se cierran solas al cambiar de estado.
   const esHistorial = (d) => (modo === "bodega" ? estaCerrada(d) : ["facturacion", "lista", "redespachada", "segundas"].includes(d.estado));
   const cuantosPiden = base.filter((d) => !esHistorial(d) && pideDespacho(d)).length;
-  const atrasadas = base.filter((d) => !esHistorial(d) && tiempoDevolucion(d).atrasada).length;
   const cuantosPendientes = base.filter((d) => !esHistorial(d) && pendiente(d)).length;
   const cuantosHistorial = base.filter(esHistorial).length;
   const conFaltantes = base.filter((d) => faltantesPend(d).length > 0);
@@ -2531,7 +2530,6 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
   const visiblesBase = base.filter((d) => {
     if (filtro === "faltantes") { if (!faltantesPend(d).length) return false; } else if (filtro === "historial" ? !esHistorial(d) : esHistorial(d)) return false;
     if (filtro === "pendientes" && !pendiente(d)) return false;
-    if (filtro === "atrasadas" && !tiempoDevolucion(d).atrasada) return false;
     if (filtro === "piden" && !pideDespacho(d)) return false;
     if (filtro === "listas" && d.estado !== "lista") return false;
     if (fCli && d.cliente !== fCli) return false;
@@ -2780,16 +2778,15 @@ function ListaEquipo({ db, T: Tp, currentUser, modo, puedeCambiarEstado, puedeFa
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 12 }}>
         {[
           ["pendientes", modo === "bodega" ? "Por atender" : "Por revisar", cuantosPendientes, T.denim, T.denimBg, "📥", `${unidadesPend} und`],
-          ["atrasadas", "Atrasadas", atrasadas, T.coral, T.coralBg, "⏰", "más de 4 días hábiles"],
           ["piden", "Piden despacho", cuantosPiden, T.violet, T.violetBg, "🚚", "el cliente lo solicitó"],
           ...(modo === "bodega" ? [["listas", "Listas para despachar", cuantasListas, T.jade, T.jadeBg, "📦", "con documento definido"]] : []),
-          ["todas", "En proceso", base.filter((d) => !esHistorial(d)).length, T.ink, T.canvas, "⚙️", "todas las abiertas"],
+          ["todas", "En proceso", base.filter((d) => !esHistorial(d)).length, T.coral, T.coralBg, "⚙️", "todas las abiertas"],
           ["faltantes", "Faltantes", conFaltantes.length, T.coral, T.coralBg, "🔎", `${unidadesFaltantes} und por resolver`],
           ["historial", "Historial", cuantosHistorial, T.slate, T.canvas, "🗂", "ya resueltas"],
         ].map(([k, t, n, fg, bg, ic, sub]) => (
           <button key={k} onClick={() => setFiltro(k)} style={{ textAlign: "left", fontFamily: "inherit", cursor: "pointer", background: T.white, border: `1.5px solid ${filtro === k ? T.ink : T.border}`, borderRadius: 14, padding: "10px 14px", color: T.ink }}>
             <span style={{ float: "right", width: 28, height: 28, borderRadius: 8, background: bg, display: "grid", placeItems: "center", fontSize: 14 }}>{ic}</span>
-            <span style={{ display: "block", fontSize: 26, fontWeight: 800, lineHeight: 1.1, color: n && (k === "atrasadas" || k === "piden" || k === "pendientes" || k === "listas" || k === "faltantes") ? fg : T.ink }}>{n}</span>
+            <span style={{ display: "block", fontSize: 26, fontWeight: 800, lineHeight: 1.1, color: n && (k === "todas" || k === "piden" || k === "pendientes" || k === "listas" || k === "faltantes") ? fg : T.ink }}>{n}</span>
             <span style={{ display: "block", fontSize: 12, fontWeight: 800, color: T.ink }}>{t}</span>
             <span style={{ display: "block", fontSize: 11, color: T.slate }}>{sub}</span>
           </button>
