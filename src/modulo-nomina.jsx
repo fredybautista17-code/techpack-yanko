@@ -19662,6 +19662,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [agregadasPD, setAgregadasPD] = useState([]); // (2026-12-17) personas agregadas a «Por días» por quincena (lista compartida)
   const [liquidacionesRetiro, setLiquidacionesRetiro] = useState([]);
   const [cartasRetiro, setCartasRetiro] = useState([]);
+  const [retirosPendientes, setRetirosPendientes] = useState([]); // (2026-12-21) Retiro en lote en 2 pasos: pendientes de montar
   const [prestamos, setPrestamos] = useState([]);
   // (2026-09-18, a pedido de Fredy) Deducciones de seguros/funeraria/etc.
   // -- un catálogo de "Conceptos de Deducción" (ConceptosDeduccionView) y,
@@ -19739,6 +19740,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_por_dias_agregadas"), (snap) => setAgregadasPD(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (snap) => setLiquidacionesRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_cartas_retiro"), (snap) => setCartasRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
+      onSnapshot(collection(db, "nomina_retiros_pendientes"), (snap) => setRetirosPendientes(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_prestamos"), (snap) => setPrestamos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_conceptos_deduccion"), (snap) => setConceptosDeduccion(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_deducciones_trabajador"), (snap) => setDeduccionesTrabajador(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -20439,6 +20441,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   async function eliminarLiquidacionPD(id) { await fsDelete("nomina_por_dias_liquidaciones", id); }
   async function guardarLiquidacionRetiro(l) { await fsSave("nomina_liquidaciones_retiro", l.id, l); }
   async function guardarCartaRetiro(c) { await fsSave("nomina_cartas_retiro", c.id, c); }
+  async function guardarRetiroPendiente(r) { await fsSave("nomina_retiros_pendientes", r.id, r); }
   // (2026-09-26, a pedido de Fredy) Borrar una liquidacion de retiro del
   // Historial -- pensado para corregir duplicados (por ejemplo si se guardo
   // la misma liquidacion dos veces por error).
@@ -20845,7 +20848,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "novedades_quincena" && !areaLider && !soloNovedades && <NovedadesQuincenaView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} motivosDisponibles={nombresMotivosDisponibles} currentUser={currentUser} onGuardarAusencia={guardarAusencia} onGuardarPrestamo={guardarPrestamo} />}
           {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}
-          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} areasNomina={areasNomina} turnos={turnos} cartasRetiro={cartasRetiro} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarCarta={guardarCartaRetiro} currentUser={currentUser} />}
+          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} areasNomina={areasNomina} turnos={turnos} cartasRetiro={cartasRetiro} retirosPendientes={retirosPendientes} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarCarta={guardarCartaRetiro} onGuardarPendiente={guardarRetiroPendiente} currentUser={currentUser} />}
           {subView === "provision_liquidaciones" && !areaLider && (!soloNovedades || soloLiquidaciones) && <ProvisionLiquidacionesView trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "prestamos" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestamosView trabajadores={trabajadores} prestamos={prestamos} onGuardar={guardarPrestamo} onBorrar={borrarPrestamo} currentUser={currentUser} />}
           {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} areasNomina={areasNomina} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}
