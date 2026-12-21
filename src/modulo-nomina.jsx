@@ -12375,9 +12375,11 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     // Días con marca en el huellero dentro de la quincena (se pueden corregir a mano en la tabla).
     const nombreNorm = normalizarNombreHuellero(t.nombre);
     const llegadas = (diasTrabajados || []).filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).map((d) => d.fecha).sort();
-    // Destajo retirado que sigue viniendo: solo cuentan los días DESPUÉS de su fecha de retiro.
+    // (2026-12-21, a pedido de Fredy) Cualquier persona RETIRADA (entró sola como Destajo retirado o la agregaron a mano, de cualquier tipo
+    // de nómina): solo cuentan los días DESPUÉS de su fecha de retiro (lo anterior ya se paga en su nómina o en su liquidación).
     const retiradoDestajo = idsAutoRetirados.has(t.id) && !extraIds.includes(t.id);
-    const desdeRetiro = retiradoDestajo ? (t.fechaRetiro || "") : "";
+    const retirado = t.activo === false;
+    const desdeRetiro = retirado ? (t.fechaRetiro || "") : "";
     const llegadasQueCuentan = llegadas.filter((f) => f > desdeRetiro);
     const diasHuellero = llegadasQueCuentan.length;
     const diasAntesRetiro = llegadas.length - llegadasQueCuentan.length;
@@ -12396,7 +12398,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
     const agregadaManual = !idsBase.has(t.id);
-    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retiradoDestajo ? { retiradoDestajoPorDias: true, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
+    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? { retiradoDestajoPorDias: true } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
   }
   function calcular() {
     setResultados(personas.map(armarFila));
@@ -12853,9 +12855,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
                 <span>
                   <span style={{ fontWeight: 700, color: C.green }}>{f.calculo.diasHuellero == null ? "—" : f.calculo.diasHuellero}</span>
                   {(f.calculo.fechasLlegada || []).length > 0 && (
-                    <button type="button" onClick={() => setVerLlegadas({ nombre: f.trabajador.nombre, fechas: f.calculo.fechasLlegada, fechaRetiro: f.calculo.retiradoDestajoPorDias ? (f.calculo.fechaRetiro || "") : "" })} style={{ marginLeft: 8, border: 0, background: "none", color: C.blue, fontWeight: 700, fontSize: 11.5, cursor: "pointer", textDecoration: "underline", padding: 0, fontFamily: "inherit" }}>ver llegadas</button>
+                    <button type="button" onClick={() => setVerLlegadas({ nombre: f.trabajador.nombre, fechas: f.calculo.fechasLlegada, fechaRetiro: f.calculo.fechaRetiro || "" })} style={{ marginLeft: 8, border: 0, background: "none", color: C.blue, fontWeight: 700, fontSize: 11.5, cursor: "pointer", textDecoration: "underline", padding: 0, fontFamily: "inherit" }}>ver llegadas</button>
                   )}
-                  {f.calculo.retiradoDestajoPorDias && f.calculo.diasAntesRetiro > 0 && <span style={{ display: "block", fontSize: 11, color: C.slate, fontWeight: 400 }}>{f.calculo.diasAntesRetiro} antes del retiro, no cuentan</span>}
+                  {f.calculo.diasAntesRetiro > 0 && <span style={{ display: "block", fontSize: 11, color: C.slate, fontWeight: 400 }}>{f.calculo.diasAntesRetiro} antes del retiro, no cuentan</span>}
                 </span>
               ) },
               { key: "diasPagados", label: "Días a pagar", align: "right", render: (f) => (
