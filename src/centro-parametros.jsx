@@ -167,6 +167,11 @@ export function construirParametros({ config, users, datos }) {
     reglas.push(fila("rp_minimo", "Salario mínimo garantizado (Destajo)", "info",
       `Salario mínimo 2026: ${pesos(NOM_SMMLV)}; mínimo de la quincena: ${pesos(minQuincena)} más el auxilio de la ficha ÷ 2. De ${plural(destajo.length, "Destajo activo", "Destajo activos")}: ${conMin.length} con mínimo garantizado, ${porDia.length} con «Pagar por día» y ${destajo.length - conMin.length - porDia.length} pagados por lo que producen. La ayuda de salario mínimo es la diferencia entre el mínimo y lo producido.`,
       "Nómina → Administrativo → Trabajadores → ficha del trabajador"));
+    // (2026-12-21, a pedido de Fredy) Destajo retirados que siguen por operación.
+    const retirados = dTr.data.filter((t) => t.activo === false && t.tipoNomina === "Destajo");
+    reglas.push(fila("rp_destajo_retirados", "Destajo retirados que siguen por operación", "info",
+      `Todo trabajador de Destajo que se retira sigue disponible en Registrar Producción (aparece como «retirado · por operación») para causarle producción. En Nómina Destajo entra a la quincena solo si tiene producción registrada en ese periodo y se le paga como a cualquier Destajo. Hoy hay ${plural(retirados.length, "Destajo retirado", "Destajo retirados")}. No cambia su ficha ni su liquidación de retiro, y los retirados de otras nóminas no aparecen.`,
+      "Nómina → Registrar Producción y Nómina Destajo. Regla fija"));
   } else reglas.push(noLeido(dTr, "Salario mínimo garantizado (Destajo)", "Nómina → Administrativo → Trabajadores"));
   if (dCl) {
     reglas.push(!dCl.ok
