@@ -129,9 +129,34 @@ export function estadisticasMuestras(muestras, opts) {
   const vencida = (c) => ["pendiente", "asignado"].includes(c.estado || "pendiente") && c.fechaEntrega && f10(c.fechaEntrega) < hoy;
   const atrasadas = base.filter(vencida).map((c) => ({
     id: c.id, nombre: c.nombre || "", referencia: c.referencia || "", taller: tallerDe(c), cliente: c.cliente || "", estado: c.estado || "pendiente",
-    disenadora: responsablePorItem[c.itemId] || c.disenador || "", dias: difDias(f10(c.fechaEntrega), hoy),
+    disenadora: responsablePorItem[c.itemId] || c.disenador || "", dias: difDias(f10(c.fechaEntrega), hoy), esperada: f10(c.fechaEntrega),
   })).sort((a, b) => b.dias - a.dias);
   const enCurso = base.filter((c) => ESTADOS_EN_CURSO.includes(c.estado || "pendiente")).length;
+
+  // (2026-12-21, a pedido de Fredy) Las referencias detrás de cada tarjeta, con las MISMAS reglas que `resumenPeriodo`
+  // (así la lista siempre tiene tantas filas como dice el número de la tarjeta).
+  const itemTarjeta = (c) => {
+    const r1 = primeraRevision(c);
+    const entregada = fechaTerminadaTaller(c);
+    const esperada = f10(c.fechaEntrega);
+    return {
+      id: c.id, nombre: c.nombre || "", referencia: c.referencia || "", taller: tallerDe(c), cliente: c.cliente || "", estado: c.estado || "pendiente",
+      disenadora: responsablePorItem[c.itemId] || c.disenador || "", creada: f10(c.createdAt), esperada, entregada,
+      diasTaller: c.createdAt && entregada ? difDias(f10(c.createdAt), entregada) : null,
+      atraso: esperada && entregada ? difDias(esperada, entregada) : null, // >0 = entregada tarde
+      rev1: r1 ? r1.resultado || "" : "", fecha1: r1 ? f10(r1.fecha) : "",
+    };
+  };
+  const lEnviadas = base.filter((c) => enRango(f10(c.createdAt), desde, hasta)).map(itemTarjeta).sort((a, b) => b.creada.localeCompare(a.creada));
+  const lEntregadas = base.filter((c) => enRango(fechaTerminadaTaller(c), desde, hasta)).map(itemTarjeta);
+  const listas = {
+    enviadas: lEnviadas,
+    entregadas: lEntregadas.slice().sort((a, b) => b.entregada.localeCompare(a.entregada)),
+    primera: base.filter((c) => primeraRevision(c) && enRango(f10(primeraRevision(c).fecha), desde, hasta)).map(itemTarjeta).sort((a, b) => b.fecha1.localeCompare(a.fecha1)),
+    aTiempo: lEntregadas.filter((x) => x.esperada).sort((a, b) => b.atraso - a.atraso),
+    tarde: lEntregadas.filter((x) => x.esperada && x.atraso > 0).sort((a, b) => b.atraso - a.atraso),
+    vencidas: atrasadas,
+  };
 
   // Por mes
   const meses = mesesEntre(desde, hasta).map((mes) => ({
@@ -180,7 +205,7 @@ export function estadisticasMuestras(muestras, opts) {
 
   const clientes = [...new Set(todas.map((c) => String(c.cliente || "")).filter(Boolean))].sort();
   const talleres = [...new Set(todas.map(tallerDe))].sort();
-  return { desde, hasta, actual, anterior, atrasadas, enCurso, meses, filasTaller, mejor, grupos, clientes, talleres };
+  return { desde, hasta, actual, anterior, atrasadas, enCurso, meses, filasTaller, mejor, grupos, clientes, talleres, listas };
 }
 
 // ─── COSTOS ───────────────────────────────────────────────────────────────────────────────────────────────────────

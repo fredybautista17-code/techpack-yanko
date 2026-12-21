@@ -4481,7 +4481,7 @@ function CronogramaMuestrasView({ cronogramaMuestras, config, isAdmin, usuarioNo
           <button onClick={() => (vista === "semana" ? setWeekOffset((o) => o + 1) : setMonthOffset((o) => o + 1))} style={{ padding: "6px 12px", background: T.white, border: `1px solid ${T.border}`, borderRadius: 8, cursor: "pointer", fontWeight: 700, fontSize: 13, color: T.ink }}>Siguiente →</button>
         </div>
       )}
-      {vista === "agenda" ? renderAgenda() : vista === "talleres" ? <FichaTalleresView cronogramaMuestras={cronogramaMuestras} /> : vista === "estadisticas" && puedeEstadisticas ? <EstadisticasMuestrasView muestras={cronogramaMuestras} responsablePorItem={responsablePorItem} /> : vista === "tablero" ? renderTablero() : vista === "semana" ? renderWeekRow(semanaMonday, "w") : semanasDelMes.map((m, i) => renderWeekRow(m, i))}
+      {vista === "agenda" ? renderAgenda() : vista === "talleres" ? <FichaTalleresView cronogramaMuestras={cronogramaMuestras} /> : vista === "estadisticas" && puedeEstadisticas ? <EstadisticasMuestrasView muestras={cronogramaMuestras} responsablePorItem={responsablePorItem} onAbrir={(id) => { const m = (cronogramaMuestras || []).find((x) => x.id === id); if (m) setDetalle(m); }} /> : vista === "tablero" ? renderTablero() : vista === "semana" ? renderWeekRow(semanaMonday, "w") : semanasDelMes.map((m, i) => renderWeekRow(m, i))}
       {vistaCalendario && sinFecha.length > 0 && (
         <div style={{ marginTop: 20 }}>
           <div style={{ fontWeight: 800, fontSize: 13, color: T.slate, marginBottom: 10 }}>🗓 Sin fecha de entrega asignada ({sinFecha.length})</div>

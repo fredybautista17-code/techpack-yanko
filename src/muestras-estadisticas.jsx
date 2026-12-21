@@ -44,9 +44,18 @@ function Barra({ valor, bueno = 60, medio = 0 }) {
     </div>
   );
 }
-function Kpi({ label, valor, pie, colorPie, colorValor }) {
+function Kpi({ label, valor, pie, colorPie, colorValor, onClick }) {
+  const clicable = typeof onClick === "function";
   return (
-    <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 14px" }}>
+    <div
+      onClick={clicable ? onClick : undefined}
+      onKeyDown={clicable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
+      role={clicable ? "button" : undefined}
+      tabIndex={clicable ? 0 : undefined}
+      title={clicable ? "Ver las referencias de esta tarjeta" : undefined}
+      style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 14px", position: "relative", cursor: clicable ? "pointer" : "default" }}
+    >
+      {clicable && <span style={{ position: "absolute", right: 10, top: 10, fontSize: 11, fontWeight: 700, color: C.blue }}>Ver ›</span>}
       <div style={{ fontSize: 11, fontWeight: 800, color: C.slate, letterSpacing: "0.03em" }}>{label}</div>
       <div style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.15, color: colorValor || C.ink, fontVariantNumeric: "tabular-nums" }}>{valor}</div>
       {pie && <div style={{ fontSize: 11, fontWeight: 700, marginTop: 3, color: colorPie || C.slate }}>{pie}</div>}
@@ -90,12 +99,100 @@ function GraficaMeses({ meses }) {
   );
 }
 
-export function EstadisticasMuestrasView({ muestras, responsablePorItem }) {
+// (2026-12-21, a pedido de Fredy) Ventana con las referencias que forman el número de una tarjeta de Estadísticas.
+const TARJETAS_LISTA = {
+  enviadas: {
+    titulo: "Muestras enviadas", sub: (n) => `Todas las muestras enviadas a taller en el período (${n}). Las más recientes primero.`,
+    cols: ["Referencia", "Taller", "Cliente", "Enviada", "Estado"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.creada), ESTADO_TXT[x.estado] || x.estado], datos: (l) => l.enviadas,
+  },
+  entregadas: {
+    titulo: "Entregadas por el taller", sub: (n) => `Muestras que el taller ya devolvió (${n}): cuenta la fecha «Recibida del taller».`,
+    cols: ["Referencia", "Taller", "Cliente", "Enviada", "Entregada", "Días en taller"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.creada), fechaCorta(x.entregada), x.diasTaller === null ? "—" : `${x.diasTaller} d`], datos: (l) => l.entregadas,
+  },
+  primera: {
+    titulo: "Revisión de diseño · 1.ª revisión", sub: (n) => `Las ${n} muestras con primera revisión en el período. Filtra para ver cuáles hubo que modificar.`,
+    cols: ["Referencia", "Taller", "Cliente", "1.ª revisión", "Resultado"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.fecha1), x.rev1 === "aprobada" ? "Aprobada a la 1.ª" : "A modificar"], datos: (l) => l.primera,
+    filtros: [["Todas", () => true], ["Aprobadas a la 1.ª", (x) => x.rev1 === "aprobada"], ["A modificar", (x) => x.rev1 !== "aprobada"]],
+  },
+  aTiempo: {
+    titulo: "Entregadas a tiempo", sub: (n) => `Las ${n} muestras entregadas que tenían fecha de entrega esperada. «Tarde» = el taller la entregó después de esa fecha.`,
+    cols: ["Referencia", "Taller", "Cliente", "Esperada", "Entregada", "Resultado"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.esperada), fechaCorta(x.entregada), x.atraso > 0 ? `Tarde ${x.atraso} d` : "A tiempo"], datos: (l) => l.aTiempo,
+    filtros: [["Todas", () => true], ["A tiempo", (x) => x.atraso <= 0], ["Tarde", (x) => x.atraso > 0]],
+  },
+  tarde: {
+    titulo: "Entregadas tarde", sub: (n) => `Solo las muestras entregadas después de su fecha esperada (${n}); de ahí sale el atraso promedio. Las más atrasadas primero.`,
+    cols: ["Referencia", "Taller", "Cliente", "Esperada", "Entregada", "Días de atraso"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.esperada), fechaCorta(x.entregada), `${x.atraso} d`], datos: (l) => l.tarde,
+  },
+  vencidas: {
+    titulo: "Vencidas ahora", sub: (n) => `Siguen en el taller y ya pasó su fecha de entrega (${n}). Las más vencidas primero.`,
+    cols: ["Referencia", "Taller", "Cliente", "Esperada", "Días vencida", "Estado"],
+    fila: (x) => [null, x.taller, x.cliente || "—", fechaCorta(x.esperada), `${x.dias} d`, x.estado === "asignado" ? "Asignado" : "Sin asignar"], datos: (l) => l.vencidas,
+  },
+};
+const ESTADO_TXT = { pendiente: "Sin asignar", asignado: "Asignado", recibida: "Recibida · por revisar", modificar: "A modificar", aprobado: "Aprobada", enviado: "Enviada", terminada: "Terminada" };
+
+function ListaTarjetaModal({ tipo, listas, onClose, onAbrir }) {
+  const cfg = TARJETAS_LISTA[tipo];
+  const [q, setQ] = useState("");
+  const [f, setF] = useState(0);
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  const todas = cfg.datos(listas);
+  const qq = claveTexto(q);
+  const filas = todas
+    .filter((x) => (cfg.filtros ? cfg.filtros[f][1](x) : true))
+    .filter((x) => !qq || claveTexto(`${x.nombre} ${x.referencia} ${x.taller} ${x.cliente}`).includes(qq));
+  const textoFila = (x) => cfg.fila(x).map((v, i) => (i === 0 ? `${x.nombre}${x.referencia ? ` · ${x.referencia}` : ""}` : v));
+  return (
+    <div onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} style={{ position: "fixed", inset: 0, background: "rgba(20,20,40,.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, zIndex: 1000 }}>
+      <div role="dialog" aria-modal="true" style={{ background: C.white, borderRadius: 16, width: "min(980px,100%)", maxHeight: "88vh", display: "flex", flexDirection: "column", boxShadow: "0 20px 60px rgba(0,0,0,.3)" }}>
+        <div style={{ padding: "16px 20px 10px", display: "flex", gap: 12, justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18, color: C.ink }}>{cfg.titulo}</h2>
+            <div style={{ color: C.slate, fontSize: 12.5, marginTop: 2, maxWidth: 640 }}>{cfg.sub(todas.length)}</div>
+          </div>
+          <button style={btnG} onClick={onClose}>✕ Cerrar</button>
+        </div>
+        <div style={{ padding: "0 20px 10px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar referencia, taller o cliente…" style={{ ...sel, minWidth: 240 }} autoFocus />
+          {cfg.filtros && cfg.filtros.map(([nombre], i) => <button key={nombre} style={btnS(f === i)} onClick={() => setF(i)}>{nombre}</button>)}
+          <span style={{ flex: 1 }} />
+          {filas.length > 0 && <button style={btnG} onClick={() => exportarCSV(`muestras-${tipo}.csv`, [cfg.cols, ...filas.map(textoFila)])}>⬇ Exportar CSV</button>}
+        </div>
+        <div style={{ overflow: "auto", padding: "0 20px 8px", flex: 1 }}>
+          {!filas.length ? <div style={{ color: C.slate, fontSize: 13, padding: "14px 0" }}>{todas.length ? "Ninguna referencia coincide con la búsqueda." : "No hay referencias para esta tarjeta en el período."}</div> : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr>{cfg.cols.map((h) => <th key={h} style={{ ...th, position: "sticky", top: 0, background: "#FAF8F4" }}>{h}</th>)}</tr></thead>
+              <tbody>{filas.map((x) => (
+                <tr key={x.id} onClick={onAbrir ? () => onAbrir(x.id) : undefined} style={{ cursor: onAbrir ? "pointer" : "default" }}>
+                  {textoFila(x).map((v, i) => <td key={i} style={{ ...td, fontWeight: i === 0 ? 800 : 400, fontVariantNumeric: "tabular-nums" }}>{v}</td>)}
+                </tr>))}</tbody>
+            </table>)}
+        </div>
+        <div style={{ padding: "10px 20px 14px", color: C.slate, fontSize: 12.5, borderTop: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <span>{filas.length === todas.length ? `${todas.length} referencia${todas.length === 1 ? "" : "s"}` : `${filas.length} de ${todas.length} referencias`}</span>
+          {onAbrir && <span>Clic en una fila para abrir la muestra.</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function EstadisticasMuestrasView({ muestras, responsablePorItem, onAbrir }) {
   const hoy = isoLocal(new Date());
   const [periodo, setPeriodo] = useState("6");
   const [taller, setTaller] = useState("");
   const [cliente, setCliente] = useState("");
   const [agrupar, setAgrupar] = useState("disenadora");
+  const [tarjeta, setTarjeta] = useState(null); // tipo de tarjeta cuya lista está abierta
   const rango = rangoPeriodo(periodo, hoy);
   const r = useMemo(
     () => estadisticasMuestras(muestras, { desde: periodo === "todo" ? "" : rango.desde, hasta: rango.hasta, taller, cliente, hoy, responsablePorItem }),
@@ -117,13 +214,14 @@ export function EstadisticasMuestrasView({ muestras, responsablePorItem }) {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, marginBottom: 18 }}>
-        <Kpi label="ENVIADAS" valor={a.enviadas} pie={dEnv === null ? null : dEnv === 0 ? "igual que el período anterior" : `${dEnv > 0 ? "▲" : "▼"} ${Math.abs(dEnv)} vs. anterior`} colorPie={dEnv > 0 ? C.green : dEnv < 0 ? C.red : C.slate} />
-        <Kpi label="ENTREGADAS POR EL TALLER" valor={a.terminadas} pie={a.enviadas ? `${Math.round((a.terminadas / a.enviadas) * 100)}% de las enviadas` : null} />
-        <Kpi label="APROBADAS A LA 1.ª" valor={pctTxt(a.primeraPct)} pie={dPrim ? dPrim.t : `de ${a.primeraN} revisadas`} colorPie={dPrim ? dPrim.c : undefined} />
-        <Kpi label="ENTREGADAS A TIEMPO" valor={pctTxt(a.aTiempoPct)} pie={`de ${a.conFechaEsperada} con fecha esperada`} />
-        <Kpi label="ATRASO PROMEDIO" valor={dias(a.atrasoProm)} pie="solo las entregadas tarde" />
-        <Kpi label="VENCIDAS AHORA" valor={r.atrasadas.length} colorValor={r.atrasadas.length ? C.red : C.ink} pie={`${r.enCurso} en curso`} />
+        <Kpi onClick={() => setTarjeta("enviadas")} label="ENVIADAS" valor={a.enviadas} pie={dEnv === null ? null : dEnv === 0 ? "igual que el período anterior" : `${dEnv > 0 ? "▲" : "▼"} ${Math.abs(dEnv)} vs. anterior`} colorPie={dEnv > 0 ? C.green : dEnv < 0 ? C.red : C.slate} />
+        <Kpi onClick={() => setTarjeta("entregadas")} label="ENTREGADAS POR EL TALLER" valor={a.terminadas} pie={a.enviadas ? `${Math.round((a.terminadas / a.enviadas) * 100)}% de las enviadas` : null} />
+        <Kpi onClick={() => setTarjeta("primera")} label="APROBADAS A LA 1.ª" valor={pctTxt(a.primeraPct)} pie={dPrim ? dPrim.t : `de ${a.primeraN} revisadas`} colorPie={dPrim ? dPrim.c : undefined} />
+        <Kpi onClick={() => setTarjeta("aTiempo")} label="ENTREGADAS A TIEMPO" valor={pctTxt(a.aTiempoPct)} pie={`de ${a.conFechaEsperada} con fecha esperada`} />
+        <Kpi onClick={() => setTarjeta("tarde")} label="ATRASO PROMEDIO" valor={dias(a.atrasoProm)} pie="solo las entregadas tarde" />
+        <Kpi onClick={() => setTarjeta("vencidas")} label="VENCIDAS AHORA" valor={r.atrasadas.length} colorValor={r.atrasadas.length ? C.red : C.ink} pie={`${r.enCurso} en curso`} />
       </div>
+      {tarjeta && <ListaTarjetaModal tipo={tarjeta} listas={r.listas} onClose={() => setTarjeta(null)} onAbrir={onAbrir ? (id) => { setTarjeta(null); onAbrir(id); } : null} />}
 
       <div style={card}>
         <h3 style={h2}>Por taller</h3>
