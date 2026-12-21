@@ -13055,7 +13055,11 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   const [areaFiltro, setAreaFiltro] = useState("");
   const [empresaFiltro, setEmpresaFiltro] = useState("");
   const [busqueda, setBusqueda] = useState("");
-  const personas = trabajadores.filter((t) => t.tipoNomina === "Destajo" && t.activo !== false && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const { inicio, fin } = rangoQuincena(anio, mes, quincena);
+  // (2026-12-21, a pedido de Fredy) Un Destajo retirado sigue por operación: entra a la
+  // quincena solo si tiene producción registrada en ese periodo (así no salen los retirados en cero).
+  const idsConProduccionQuincena = new Set(produccion.filter((p) => p.fecha >= inicio && p.fecha <= fin).map((p) => p.trabajadorId));
+  const personas = trabajadores.filter((t) => t.tipoNomina === "Destajo" && (t.activo !== false || idsConProduccionQuincena.has(t.id)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   const periodoId = `${anio}-${mes}-Q${quincena}`;
   // (2026-09-22, a pedido de Fredy) yaLiquidado y la recarga de "lo ya
   // guardado" deben respetar los mismos filtros (Área/Empresa) que
@@ -13085,7 +13089,6 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   const [periodoAbierto, setPeriodoAbierto] = usePeriodoAbierto("destajo");
   const [autAbrir, setAutAbrir] = useState(false);
   const estaAbierta = periodoAbierto === periodoId;
-  const { inicio, fin } = rangoQuincena(anio, mes, quincena);
   // (2026-12-04, a pedido de RR.HH.) Vacaciones de la quincena: no están en el neto guardado (se pagan con el desprendible de vacaciones),
   // pero la tabla las muestra y suma el «Total a pagar» real. Solo visual: netoAPagar no cambia.
   const vacAparte = (f) => { const v = calcularVacacionesPeriodo(f.trabajador, inicio, fin); const a = vacacionesAparteDeNeto(v); return { ...a, total: totalAPagarConVacaciones(f.calculo.netoAPagar, v) }; };
@@ -15443,7 +15446,13 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
     const t = setTimeout(() => { buscarCostosProcesoBusint(); }, 700);
     return () => clearTimeout(t);
   }, [referencia]);
-  const trabajadoresActivos = trabajadores.filter((t) => t.activo);
+  // (2026-12-21, a pedido de Fredy) Los trabajadores de Destajo que se retiraron
+  // siguen trabajando por operación: se ofrecen igual en el selector (marcados
+  // «retirado · por operación») para poder causarles producción. Los retirados
+  // de otros tipos de nómina NO salen.
+  const trabajadoresActivos = trabajadores
+    .filter((t) => t.activo || (t.activo === false && t.tipoNomina === "Destajo"))
+    .map((t) => (t.activo ? t : { ...t, nombre: `${t.nombre} (retirado · por operación)` }));
   const total = (Number(cantidad) || 0) * (Number(precioReal) || 0);
   // El lote encontrado solo cuenta si sigue siendo el de la referencia
   // actual (mismo resguardo que costoAplicaA, por si cambian la referencia a
