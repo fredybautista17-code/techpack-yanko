@@ -39,6 +39,10 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   const [busqueda, setBusqueda] = useState("");
   const [guardando, setGuardando] = useState("");
   const [mensaje, setMensaje] = useState("");
+  // (2026-12-21, a pedido de Fredy) Qué conceptos se van a pagar: lo desmarcado no suma ni sale en la tabla ni en el Excel. Cesantías viene
+  // desmarcada porque se consigna al fondo (no se paga con esta cuenta).
+  const [incluir, setIncluir] = useState({ prima: true, intereses: true, cesantias: false, vacaciones: true });
+  const conceptosVisibles = useMemo(() => CONCEPTOS.filter(({ k }) => incluir[k]), [incluir]);
 
   const aniosOpc = Array.from({ length: 4 }, (_, i) => String(Number(anioActual) - i));
   const iniPrima = semestre === "1" ? `${anio}-01-01` : `${anio}-07-01`;
@@ -84,18 +88,19 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   }, [filasCalculo, tipo, area, empresa, busqueda]);
 
   const esPagada = (clave) => !!pagadasMap.get(clave)?.pagado;
+  // porPagar muestra cada concepto (para las tarjetas); total y pagado cuentan solo los conceptos marcados.
   const totales = useMemo(() => {
     const porPagar = { prima: 0, intereses: 0, cesantias: 0, vacaciones: 0 };
     let pagado = 0;
     filas.forEach((f) => {
       CONCEPTOS.forEach(({ k }) => {
         const doc = pagadasMap.get(f.claves[k]);
-        if (doc?.pagado) pagado += Number(doc.monto) || 0;
-        else porPagar[k] += f.valores[k];
+        if (doc?.pagado) { if (incluir[k]) pagado += Number(doc.monto) || 0; } else porPagar[k] += f.valores[k];
       });
     });
-    return { porPagar, pagado, total: Object.values(porPagar).reduce((s, v) => s + v, 0) };
-  }, [filas, pagadasMap]);
+    const total = CONCEPTOS.reduce((s, { k }) => s + (incluir[k] ? porPagar[k] : 0), 0);
+    return { porPagar, pagado, total };
+  }, [filas, pagadasMap, incluir]);
 
   async function alternar(f, k) {
     const clave = f.claves[k];
@@ -124,21 +129,23 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   async function descargarExcel() {
     const XLSX = await import("xlsx");
     const estado = (f, k) => (esPagada(f.claves[k]) ? "Pagado" : f.valores[k] ? "Por pagar" : "");
+    const etiqueta = { prima: "Prima", intereses: "Intereses cesantías", cesantias: "Cesantías", vacaciones: "Vacaciones" };
+    const encConceptos = conceptosVisibles.flatMap(({ k }) => [etiqueta[k], `Estado ${etiqueta[k].toLowerCase()}`]);
     const aoa = [
       ["Prestaciones a pagar"],
-      [`Prima ${semestre === "1" ? "1er" : "2do"} semestre ${anio} · Intereses y cesantías ${anio} · Vacaciones a ${fmtFechaISO(corte)}`],
+      [`Prima ${semestre === "1" ? "1er" : "2do"} semestre ${anio} · Intereses y cesantías ${anio} · Vacaciones a ${fmtFechaISO(corte)} · Incluye: ${conceptosVisibles.map(({ label }) => label).join(", ") || "nada"}`],
       [],
-      ["Trabajador", "Cédula", "Área", "Tipo nómina", "Empresa", "Ingreso", "Prima", "Estado prima", "Intereses cesantías", "Estado intereses", "Cesantías", "Estado cesantías", "Vacaciones", "Estado vacaciones", "Total por pagar"],
+      ["Trabajador", "Cédula", "Área", "Tipo nómina", "Empresa", "Ingreso", ...encConceptos, "Total por pagar"],
       ...filas.map((f) => [
         f.t.nombre, f.t.cedula || "", f.t.area || "Sin asignar", f.t.tipoNomina, f.t.empleador || "", f.t.fechaIngreso,
-        f.valores.prima, estado(f, "prima"), f.valores.intereses, estado(f, "intereses"), f.valores.cesantias, estado(f, "cesantias"), f.valores.vacaciones, estado(f, "vacaciones"),
-        CONCEPTOS.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0),
+        ...conceptosVisibles.flatMap(({ k }) => [f.valores[k], estado(f, k)]),
+        conceptosVisibles.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0),
       ]),
-      ["TOTAL POR PAGAR", "", "", "", "", "", totales.porPagar.prima, "", totales.porPagar.intereses, "", totales.porPagar.cesantias, "", totales.porPagar.vacaciones, "", totales.total],
+      ["TOTAL POR PAGAR", "", "", "", "", "", ...conceptosVisibles.flatMap(({ k }) => [totales.porPagar[k], ""]), totales.total],
     ];
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = [{ wch: 38 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 11 }, { wch: 16 }, { wch: 11 }, { wch: 14 }, { wch: 11 }, { wch: 14 }, { wch: 11 }, { wch: 16 }];
+    ws["!cols"] = [{ wch: 38 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, ...conceptosVisibles.flatMap(() => [{ wch: 16 }, { wch: 11 }]), { wch: 16 }];
     XLSX.utils.book_append_sheet(wb, ws, "Prestaciones");
     XLSX.writeFile(wb, `prestaciones-a-pagar_${anio}-S${semestre}.xlsx`);
   }
@@ -197,6 +204,16 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
         <Field label="Empresa"><FSel value={empresa} onChange={setEmpresa} options={[{ value: "YANKO", label: "Yanko" }, { value: "INDUTEX", label: "Indutex" }]} placeholder="Todas" /></Field>
         <Field label="Buscar"><FInput icon="🔍" value={busqueda} onChange={setBusqueda} placeholder="Nombre…" /></Field>
       </div>
+      <div role="group" aria-label="Qué se va a pagar" style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginBottom: 12, padding: "8px 12px", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white, maxWidth: 820 }}>
+        <span style={{ fontSize: 12, fontWeight: 800, color: C.slate }}>Incluir en el pago:</span>
+        {CONCEPTOS.map(({ k, label }) => (
+          <label key={k} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, fontWeight: 700, cursor: "pointer", color: incluir[k] ? C.ink : C.slate }}>
+            <input type="checkbox" checked={!!incluir[k]} onChange={(e) => setIncluir((p) => ({ ...p, [k]: e.target.checked }))} />
+            {label}
+          </label>
+        ))}
+        {!incluir.cesantias && <span style={{ fontSize: 11.5, color: C.slate }}>Las cesantías se consignan al fondo; no cuentan en «Por pagar».</span>}
+      </div>
       {hayCorteParcial && (
         <div style={{ fontSize: 12, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px", marginBottom: 12, maxWidth: 820 }}>
           La fecha de corte ({fmtFechaISO(corte)}) es anterior al fin del periodo: los valores cuentan solo hasta esa fecha. Para el valor completo, pon el 31 de diciembre (o el fin del semestre).
@@ -223,24 +240,24 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr style={{ background: C.ink }}>
-              {["Trabajador", "Área", "Tipo", "Ingreso", `Prima ${semestre === "1" ? "1.er" : "2.º"} sem.`, "Intereses cesantías", "Cesantías", "Vacaciones", "Por pagar"].map((h, i) => (
+              {["Trabajador", "Área", "Tipo", "Ingreso", ...conceptosVisibles.map(({ k, label }) => (k === "prima" ? `Prima ${semestre === "1" ? "1.er" : "2.º"} sem.` : label)), "Por pagar"].map((h, i) => (
                 <th key={h} style={{ padding: "9px 12px", color: "#fff", textAlign: i >= 4 ? "right" : "left", fontWeight: 700, fontSize: 10, whiteSpace: "nowrap" }}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {filas.length === 0 && (
-              <tr><td colSpan={9} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
+              <tr><td colSpan={5 + conceptosVisibles.length} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
             )}
             {filas.map((f, i) => {
-              const porPagar = CONCEPTOS.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0);
+              const porPagar = conceptosVisibles.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0);
               return (
                 <tr key={f.t.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
                   <td style={{ padding: "7px 12px", whiteSpace: "nowrap", fontWeight: 600 }}>{f.t.nombre}</td>
                   <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{f.t.area || "Sin asignar"}</td>
                   <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{f.t.tipoNomina}</td>
                   <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{fmtFechaISO(f.t.fechaIngreso)}</td>
-                  {CONCEPTOS.map(({ k }) => <td key={k} style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap" }}>{celda(f, k)}</td>)}
+                  {conceptosVisibles.map(({ k }) => <td key={k} style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap" }}>{celda(f, k)}</td>)}
                   <td style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 800, color: porPagar ? C.red : C.green }}>{porPagar ? fmtMoney(porPagar) : "✓ al día"}</td>
                 </tr>
               );
