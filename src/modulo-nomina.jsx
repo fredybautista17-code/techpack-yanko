@@ -18825,18 +18825,38 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   const pendientesLiqTodos = (retirosLote || [])
     .filter((r) => !r.liquidacion && r.estado !== "reversado")
     .filter((r) => trabajadores.find((t) => t.id === r.trabajadorId)?.activo === false);
-  const pendientesLiq = pendientesLiqTodos
+  // (2026-12-21, a pedido de Fredy) Monto ESTIMADO de cada retirado sin liquidación, con la misma fórmula de Liquidación de Trabajador (no se guarda nada).
+  // Se reemplaza por el valor real al subir el documento. Sin fecha de ingreso (o si el cálculo falla) queda sin estimado.
+  const estimadosPendientes = useMemo(() => {
+    const m = new Map();
+    (retirosLote || []).filter((r) => !r.liquidacion && r.estado !== "reversado").forEach((r) => {
+      const t = trabajadores.find((x) => x.id === r.trabajadorId);
+      if (!t || t.activo !== false || !t.fechaIngreso || !r.fechaRetiro) return;
+      try {
+        const calc = calcularLiquidacionRetiro(t, r.fechaRetiro, ausencias, faltas, areasNomina, turnos, (liquidacionesRetiro || []).filter((l) => l.trabajadorId === t.id));
+        const total = Number(calc?.totalAPagar);
+        if (Number.isFinite(total)) m.set(r.id, total);
+      } catch (e) {
+        // sin estimado para esta persona
+      }
+    });
+    return m;
+  }, [retirosLote, trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro]);
+  const pendientesDeTotales = pendientesLiqTodos
     .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
     .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
-    .filter((r) => !empresaHistorialFiltro || r.empleador === empresaHistorialFiltro)
-    .filter((r) => !estadoPagoFiltro)
+    .filter((r) => !empresaHistorialFiltro || r.empleador === empresaHistorialFiltro);
+  const totalEstimadoPendientes = pendientesDeTotales.reduce((s, r) => s + (estimadosPendientes.get(r.id) || 0), 0);
+  const sinEstimarPendientes = pendientesDeTotales.filter((r) => !estimadosPendientes.has(r.id)).length;
+  const pendientesLiq = pendientesDeTotales
+    .filter(() => !estadoPagoFiltro || estadoPagoFiltro === "no_pagada")
     .filter((r) => {
       if (!busquedaHistorial) return true;
       const q = normalizarNombreParaComparar(busquedaHistorial);
       const qCed = normalizarCedula(busquedaHistorial);
       return normalizarNombreParaComparar(r.nombre).includes(q) || (qCed && normalizarCedula(r.cedula || "").includes(qCed));
     })
-    .map((r) => ({ ...r, id: `pendiente_${r.id}`, esPendiente: true, registroLote: r, fechaCorte: r.fechaRetiro, fechaIngreso: trabajadores.find((t) => t.id === r.trabajadorId)?.fechaIngreso || "" }));
+    .map((r) => ({ ...r, id: `pendiente_${r.id}`, esPendiente: true, registroLote: r, totalEstimado: estimadosPendientes.has(r.id) ? estimadosPendientes.get(r.id) : null, fechaCorte: r.fechaRetiro, fechaIngreso: trabajadores.find((t) => t.id === r.trabajadorId)?.fechaIngreso || "" }));
   const historialFiltrado = historialPorAnioAreaYEmpresa
     .filter((f) => !estadoPagoFiltro || (estadoPagoFiltro === "pagada" ? f.estadoPago === "pagada" : f.estadoPago !== "pagada"))
     .filter((f) => {
@@ -19102,12 +19122,13 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
           {pendientesLiqTodos.length > 0 && (
             <div style={{ fontSize: 12.5, fontWeight: 700, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "8px 12px", marginBottom: 12, maxWidth: 820 }}>
               {pendientesLiqTodos.length} retirado(s) con falta de liquidación en total
+              {totalEstimadoPendientes > 0 ? ` · estimado de los pendientes: ${fmtMoney(totalEstimadoPendientes)}${sinEstimarPendientes ? ` (${sinEstimarPendientes} sin estimar por falta de fecha de ingreso)` : ""}` : ""}
               {pendientesLiq.length !== pendientesLiqTodos.length ? ` · se muestran ${pendientesLiq.length} con los filtros de arriba (quita año, área, empresa, buscador o estado para ver todos)` : " · todos se muestran abajo"}.
             </div>
           )}
           <div style={{ display: "flex", gap: 14, marginBottom: 14, flexWrap: "wrap" }}>
             <KPI icon="✅" label="Total pagado" value={fmtMoney(totalPagadoHistorial)} color={C.green} bg={C.greenBg} />
-            <KPI icon="⏳" label="Total por pagar" value={fmtMoney(totalPorPagarHistorial)} color={C.red} bg={C.redBg} />
+            <KPI icon="⏳" label={totalEstimadoPendientes > 0 ? "Total por pagar (incluye estimado)" : "Total por pagar"} value={fmtMoney(totalPorPagarHistorial + totalEstimadoPendientes)} color={C.red} bg={C.redBg} />
           </div>
           <Tabla
             vacio="Sin liquidaciones guardadas con estos filtros."
@@ -19120,7 +19141,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
               { key: "diasNoRemunerados", label: "Días no trabajados", align: "right", render: (f) => (
                 <span style={{ fontWeight: (f.diasNoRemunerados || 0) > 0 ? 700 : 400, color: (f.diasNoRemunerados || 0) > 0 ? C.red : C.slate }}>{fmtNum(f.diasNoRemunerados || 0)}</span>
               ) },
-              { key: "totalAPagar", label: "Total", align: "right", render: (f) => (f.esPendiente ? <span style={{ color: C.slate }}>—</span> : <strong>{fmtMoney(f.totalAPagar)}</strong>) },
+              { key: "totalAPagar", label: "Total", align: "right", render: (f) => (f.esPendiente ? (f.totalEstimado != null ? <span title="Estimado con la fórmula de Liquidación de Trabajador; el valor real es el de la liquidación que subas" style={{ color: C.amber, fontWeight: 700 }}>≈ {fmtMoney(f.totalEstimado)} <span style={{ fontSize: 9.5, fontWeight: 600 }}>estimado</span></span> : <span style={{ color: C.slate }} title="Sin fecha de ingreso: no se puede estimar">—</span>) : <strong>{fmtMoney(f.totalAPagar)}</strong>) },
               { key: "empleador", label: "Empleador", render: (f) => (
                 <span
                   onClick={() => {
