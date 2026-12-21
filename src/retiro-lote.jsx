@@ -191,12 +191,47 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
   const retirados = useMemo(() => {
     const porId = new Map((trabajadores || []).map((t) => [t.id, t]));
     return (retirosLote || [])
-      .filter((r) => porId.get(r.trabajadorId)?.activo === false)
+      .filter((r) => r.estado !== "reversado" && porId.get(r.trabajadorId)?.activo === false)
       .sort((a, b) => (b.retiradoEn || "").localeCompare(a.retiradoEn || "") || (a.nombre || "").localeCompare(b.nombre || ""));
   }, [retirosLote, trabajadores]);
   const faltan = retirados.filter((r) => !r.liquidacion);
   const subidas = retirados.filter((r) => !!r.liquidacion);
   const visibles = filtroEstado === "faltan" ? faltan : filtroEstado === "subidas" ? subidas : retirados;
+  // (2026-12-21, a pedido de Fredy) Reversar un día completo de retiros hechos por error: vuelven a quedar activos y el registro queda «reversado» (no se borra).
+  // A quien ya tiene la liquidación subida no se le reversa (esa se borra aparte desde el Historial de liquidaciones).
+  const [revFecha, setRevFecha] = useState("");
+  const [confirmRev, setConfirmRev] = useState(false);
+  const [autRev, setAutRev] = useState(false);
+  const [reversando, setReversando] = useState(false);
+  const diasRetiro = useMemo(() => {
+    const m = new Map();
+    retirados.forEach((r) => m.set(r.fechaRetiro, (m.get(r.fechaRetiro) || 0) + 1));
+    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [retirados]);
+  const delDia = retirados.filter((r) => revFecha && r.fechaRetiro === revFecha);
+  const aReversar = delDia.filter((r) => !r.liquidacion);
+  const noReversables = delDia.filter((r) => !!r.liquidacion);
+  async function reversar() {
+    setReversando(true);
+    setMensaje("");
+    try {
+      const quien = currentUser?.name || currentUser?.username || "";
+      const ahora = new Date().toISOString();
+      let n = 0;
+      for (const r of aReversar) {
+        const t = (trabajadores || []).find((x) => x.id === r.trabajadorId);
+        if (t) await onGuardarTrabajador({ ...t, activo: true, fechaRetiro: "", causaRetiro: "" });
+        await onGuardarRetiroLote({ ...r, estado: "reversado", reversadoPor: quien, reversadoEn: ahora });
+        n++;
+      }
+      setMensaje(`Listo: se reversó el retiro de ${n} trabajador(es) del ${fmtFechaISO(revFecha)}; vuelven a estar activos.${noReversables.length ? ` No se reversaron ${noReversables.length} porque ya tienen la liquidación subida (bórrala en el Historial de liquidaciones y luego reversa).` : ""}`);
+      setRevFecha("");
+    } catch (err) {
+      setMensaje(`No se pudo terminar el reverso: ${err?.message || err}. Revisa la lista: puede haber quedado alguno ya activo.`);
+    } finally {
+      setReversando(false);
+    }
+  }
   async function retirar() {
     setRetirando(true);
     setMensaje("");
@@ -300,6 +335,19 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
           <div style={{ fontSize: 11.5, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "8px 12px", marginBottom: 14, maxWidth: 820 }}>
             Aquí subes la foto o el PDF de la liquidación que RR.HH. ya cerró, con su fecha y el total a pagar. Revisa con tu abogado laboralista que los plazos se cumplan (no soy abogado).
           </div>
+          {diasRetiro.length > 0 && (
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14, padding: "10px 12px", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white, maxWidth: 820 }}>
+              <div style={{ minWidth: 240 }}>
+                <Field label="¿Retiraste por error? Reversar los retiros de un día">
+                  <select value={revFecha} onChange={(e) => setRevFecha(e.target.value)} aria-label="Día de retiro a reversar" style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 14, color: C.ink, background: C.white, fontFamily: "inherit" }}>
+                    <option value="">Elige la fecha de retiro…</option>
+                    {diasRetiro.map(([f, n]) => <option key={f} value={f}>{fmtFechaISO(f)} — {n} retirado(s)</option>)}
+                  </select>
+                </Field>
+              </div>
+              <Btn variant="danger" disabled={!aReversar.length || reversando} onClick={() => setConfirmRev(true)}>{reversando ? "Reversando…" : `↩ Reversar ${aReversar.length || ""}`}</Btn>
+            </div>
+          )}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             {chip("faltan", "Faltan", faltan.length)}{chip("subidas", "Subidas", subidas.length)}{chip("todas", "Todas", retirados.length)}
           </div>
@@ -331,6 +379,29 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
           onGuardarLiquidacionRetiro={onGuardarLiquidacionRetiro}
           onClose={() => setSubiendo(null)}
           onGuardado={(r) => { setSubiendo(null); setMensaje(`Listo: la liquidación de ${r.nombre} quedó guardada en el Historial de liquidaciones.`); }}
+        />
+      )}
+      {confirmRev && (
+        <Modal title="Reversar retiros" onClose={() => setConfirmRev(false)} width={520}>
+          <div style={{ fontSize: 14, color: C.ink, marginBottom: 10 }}>
+            ¿Reversar el retiro de <strong>{aReversar.length}</strong> trabajador(es) del <strong>{fmtFechaISO(revFecha)}</strong>? Vuelven a quedar <strong>activos</strong>, sin fecha de retiro, y salen de esta lista y del Historial de liquidaciones.
+          </div>
+          {aReversar.length <= 12 && <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>{aReversar.map((r) => r.nombre).join(", ")}</div>}
+          {noReversables.length > 0 && <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 700, marginBottom: 10 }}>No se reversan {noReversables.length} que ya tienen la liquidación subida: {noReversables.map((r) => r.nombre).join(", ")}.</div>}
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setConfirmRev(false)}>Cancelar</Btn>
+            <Btn variant="danger" onClick={() => { setConfirmRev(false); setAutRev(true); }}>Sí, reversar</Btn>
+          </div>
+        </Modal>
+      )}
+      {autRev && (
+        <AutorizacionModal
+          accion="retiro"
+          nombreLibre={`Reversar retiros del ${fmtFechaISO(revFecha)}: ${aReversar.length} persona(s)`}
+          nombre={`Reversar retiros del ${fmtFechaISO(revFecha)}: ${aReversar.length} persona(s)`}
+          detalle={`Vuelven a quedar activas ${aReversar.length} persona(s) retiradas el ${fmtFechaISO(revFecha)}.`}
+          onOk={async () => { await reversar(); }}
+          onClose={() => setAutRev(false)}
         />
       )}
       {autorizando && (

@@ -18822,7 +18822,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   const totalPagadoHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago === "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
   const totalPorPagarHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago !== "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
   const pendientesLiq = (retirosLote || [])
-    .filter((r) => !r.liquidacion)
+    .filter((r) => !r.liquidacion && r.estado !== "reversado")
     .filter((r) => trabajadores.find((t) => t.id === r.trabajadorId)?.activo === false)
     .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
     .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
