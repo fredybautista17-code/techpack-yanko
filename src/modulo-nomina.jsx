@@ -18821,9 +18821,11 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
     .filter((f) => !empresaHistorialFiltro || f.empleador === empresaHistorialFiltro);
   const totalPagadoHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago === "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
   const totalPorPagarHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago !== "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
-  const pendientesLiq = (retirosLote || [])
+  // Todos los retirados sin liquidación (sin importar los filtros): sirve para el contador de arriba del Historial.
+  const pendientesLiqTodos = (retirosLote || [])
     .filter((r) => !r.liquidacion && r.estado !== "reversado")
-    .filter((r) => trabajadores.find((t) => t.id === r.trabajadorId)?.activo === false)
+    .filter((r) => trabajadores.find((t) => t.id === r.trabajadorId)?.activo === false);
+  const pendientesLiq = pendientesLiqTodos
     .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
     .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
     .filter((r) => !empresaHistorialFiltro || r.empleador === empresaHistorialFiltro)
@@ -19097,6 +19099,12 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
               <Btn variant="secondary" small onClick={descargarExcelHistorial} disabled={historialFiltrado.length === 0}>📊 Descargar Excel</Btn>
             </div>
           </div>
+          {pendientesLiqTodos.length > 0 && (
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "8px 12px", marginBottom: 12, maxWidth: 820 }}>
+              {pendientesLiqTodos.length} retirado(s) con falta de liquidación en total
+              {pendientesLiq.length !== pendientesLiqTodos.length ? ` · se muestran ${pendientesLiq.length} con los filtros de arriba (quita año, área, empresa, buscador o estado para ver todos)` : " · todos se muestran abajo"}.
+            </div>
+          )}
           <div style={{ display: "flex", gap: 14, marginBottom: 14, flexWrap: "wrap" }}>
             <KPI icon="✅" label="Total pagado" value={fmtMoney(totalPagadoHistorial)} color={C.green} bg={C.greenBg} />
             <KPI icon="⏳" label="Total por pagar" value={fmtMoney(totalPorPagarHistorial)} color={C.red} bg={C.redBg} />
