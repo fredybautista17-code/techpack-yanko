@@ -23,7 +23,7 @@ import {
   EMPRESAS, tipoNominaDesdeTexto, empresaVigente, empresaCorregida, datoBase, tieneCorreccion, periodosConCorreccion, periodosDelAnio, aniosQueQuedanSinPeriodo, fechasDelAnio, revisarDelAnio, pendientesPorAnio, filasCambios,
   duracionTexto, textoArchivos, resumenConfirmado, cambiarEmpresaPeriodo, siguientePeriodoPendiente,
   inconsistenciasPersona, resumenFechas, etiquetasPorPeriodo, marcarFechaCorrecta, quitarMarcaFecha,
-  estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo,
+  estadoGrupo, principalDe, avisosDeMiembro, filasLista, candidatosMismaPersona, miembrosDeGrupo, docCombinado, agruparPersonas, desagruparPersonas, descartarSugerencia, marcarFechaGrupo, quitarMarcaGrupo, liquidacionesPorAnio, aniosQueFaltan,
 } from "./depuracion-trabajadores-calculo";
 
 const db = getFirestore(fbApp);
@@ -696,7 +696,7 @@ function SugerenciaAgrupar({ d, miembros, sugerencias, ocupado, onAgrupar, onDes
 }
 
 // d = una cédula, o (si `miembros` trae varias cédulas agrupadas) el documento combinado de todas. Cada acción de un período o de una cédula recibe el id del documento al que pertenece.
-function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, puedeReabrir = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha, onAgrupar, onDescartarSugerencia, onDesagrupar }) {
+function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupado, error, avisoCruce = "", onGuardarPeriodo, onConfirmarPersona, onResolver, soportes = [], subiendoClave = "", onSubir, onQuitar, puedeReabrir = false, onAgregarPeriodo, onSepararPeriodo, onQuitarPeriodo, onCambiarEmpresa, onAprobar, onReabrir, onMarcarFecha, onQuitarMarcaFecha, onAgrupar, onDescartarSugerencia, onDesagrupar, liqs = [] }) {
   const grupo = !!miembros && miembros.length > 1;
   const cedulas = grupo ? miembros : [d];
   const memb = (docId) => (grupo ? miembros.find((m) => m.id === docId) : d) || d;
@@ -766,6 +766,15 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
   const [modal, setModal] = useState(null); // { tipo: "agregar", docId } | { tipo: "separar", p, docId }
   const periodoModal = modal && modal.tipo === "separar" ? (memb(modal.docId).periodos || []).find((x) => x.clave === modal.p.clave) : null;
   const atlasLineas = cedulas.map((m) => ({ m, a: atlasDe(m.id) })).filter((x) => x.a);
+  // (2026-12-21, a pedido de Fredy) Qué años tienen el retiro aprobado y todavía no tienen la liquidación subida. Solo lectura.
+  const liqPorAnio = liquidacionesPorAnio(cedulas, { soportes, atlasPorId, liqs });
+  const faltanAnios = aniosQueFaltan(liqPorAnio);
+  const lineaVista = [...linea];
+  Object.keys(liqPorAnio).map(Number).filter((y) => liqPorAnio[y].fuente === "atlas" && !linea.some((x) => x.anio === y)).forEach((y) => {
+    lineaVista.push({ anio: y, empresas: [(atlasLineas[0] && normEmpresa(atlasLineas[0].a.empleador)) || "YANKO"], periodos: 0, corregidos: 0, continua: false, soloAtlas: true });
+  });
+  lineaVista.sort((a, b) => a.anio - b.anio);
+  const textoAniosFalta = faltanAnios.length > 1 ? `${faltanAnios.slice(0, -1).join(", ")} y ${faltanAnios[faltanAnios.length - 1]}` : faltanAnios.join("");
   return (
     <div style={{ ...tarjeta, padding: "18px 20px", flex: "1 1 460px", minWidth: 0 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -783,12 +792,18 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
           {tras.map((t) => ` · traslado de ${nombreEmpresa(t.de)} a ${nombreEmpresa(t.a)} en ${t.anio}`).join("")}</span>
       </div>
       {sugerencias.length ? <SugerenciaAgrupar key={`${d.id}|${sugerencias.map((x) => x.id).join(",")}`} d={d} miembros={miembros} sugerencias={sugerencias} ocupado={ocupado} onAgrupar={onAgrupar} onDescartar={onDescartarSugerencia} /> : null}
+      {faltanAnios.length ? (
+        <div style={{ background: C.amberBg, color: C.amber, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, marginBottom: 10 }}>
+          ⚠ Falta subir la liquidación de: {textoAniosFalta}
+        </div>
+      ) : null}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        {linea.map((x) => {
+        {lineaVista.map((x) => {
           const c = colorEmpresa(x.empresas[0]);
           const esAtlas = x.anio === ANIO_ATLAS && atlasLineas.length > 0;
-          const vacio = x.periodos === 0;
-          const clic = true;
+          const vacio = x.periodos === 0 && !x.soloAtlas;
+          const clic = !x.soloAtlas;
+          const lq = liqPorAnio[x.anio];
           const elegida = vacio ? anioVacio === x.anio : verAnio === x.anio;
           const pa = pendAnio[x.anio];
           return (
@@ -796,7 +811,9 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
               title={vacio ? (elegida ? "Pulsa otra vez para cerrar" : `Este año no tiene período: pulsa para agregar el de ${x.anio}`) : (elegida ? "Pulsa otra vez para ver todos los períodos" : `Ver solo los períodos de ${x.anio}`)}
               onClick={() => (vacio ? (setAnioSel(null), setAnioVacio((a) => (a === x.anio ? null : x.anio))) : pulsarAnio(x.anio))} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (vacio) { setAnioSel(null); setAnioVacio((a) => (a === x.anio ? null : x.anio)); } else pulsarAnio(x.anio); } }}
               style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, position: "relative", cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
-              <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas ? " · ATLAS" : ""}
+              <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas || x.soloAtlas ? " · ATLAS" : ""}
+              {x.soloAtlas && lq && lq.retiro ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>retirado {fmtFecha(lq.retiro)}</div> : null}
+              {lq ? <div title={lq.estado === "falta" ? `Falta subir la liquidación de ${x.anio}` : `Liquidación de ${x.anio} subida`} style={{ fontSize: 10.5, fontWeight: 800, marginTop: 3, borderRadius: 20, padding: "1px 6px", background: C.white, color: lq.estado === "falta" ? C.amber : C.green, outline: `1.5px solid ${lq.estado === "falta" ? C.amber : C.green}` }}>{lq.estado === "falta" ? "⚠ falta liquidación" : `✓ liquidación${lq.pago ? (lq.pago === "pagada" ? " · pagada" : " · no pagada") : ""}`}</div> : null}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
               {x.continua ? <div title="Este año se cuenta porque el período no tiene retiro: sigue vinculado (contrato indefinido). Si ya se retiró, anota el retiro en «Corregir este período»." style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>↻ sigue vinculado</div> : null}
               {pa ? <span aria-label={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}`} title={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}${pa.error ? " (hay un error)" : ""}`} style={{ position: "absolute", top: -7, right: -5, minWidth: 20, height: 20, borderRadius: 20, padding: "0 6px", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${C.white}`, color: "#fff", background: pa.error ? "#C8352B" : "#C98A00" }}>{pa.n}</span> : null}
@@ -808,7 +825,16 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
       {atlasLineas.map(({ m, a }) => (
         <div key={m.id} style={{ fontSize: 12.5, color: C.slate, background: C.canvas, borderRadius: 8, padding: "7px 10px", marginBottom: 10 }}>
           En ATLAS{grupo ? ` (cédula ${m.cedula})` : ""}: {nombreEmpresa(normEmpresa(a.empleador))} · ingreso {fmtFecha(aISO(a.fechaIngreso))} · retiro {fmtFecha(aISO(a.fechaRetiro))}{a.tipoNomina ? ` · ${a.tipoNomina}` : ""}
+          {a.area ? ` · ${a.area}` : ""}{a.zona || a.cargo ? ` · ${a.zona || a.cargo}` : ""}
           {a.continuaContrato && a.fechaInicioContinuidad ? ` · continuidad de contrato desde ${fmtFecha(aISO(a.fechaInicioContinuidad))}` : ""}
+          {(() => {
+            const y = aISO(a.fechaRetiro).slice(0, 4);
+            const l = y ? liqPorAnio[Number(y)] : null;
+            if (!l || l.fuente !== "atlas") return null;
+            return l.estado === "falta"
+              ? <span style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: C.amberBg, color: C.amber }}>⚠ Falta liquidación {y}</span>
+              : <span style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: C.greenBg, color: C.green }}>✓ Liquidación {y} subida · ${Number(l.total || 0).toLocaleString("es-CO")} · {l.pago === "pagada" ? "PAGADA" : "NO PAGADA"}</span>;
+          })()}
         </div>
       ))}
       {bloqueado ? (
@@ -957,6 +983,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const { lista: personasRaw, error: errP } = useColeccion(COL);
   const { lista: trabajadores } = useColeccion("nomina_trabajadores");
   const { lista: soportes } = useColeccion(COL_SOPORTES);
+  const { lista: liqsRetiro } = useColeccion("nomina_liquidaciones_retiro"); // (2026-12-21) solo lectura: para saber qué años tienen la liquidación subida y si está pagada
   const [subiendoClave, setSubiendoClave] = useState("");
   const [filtros, setFiltros] = useState({ texto: "", anio: "", empresa: "", estado: "", tipo: "", fechas: "", vinculo: "" });
   const [selId, setSelId] = useState("");
@@ -976,6 +1003,11 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
   const anios = useMemo(() => aniosDisponibles(docs), [docs]);
   const conteo = useMemo(() => { const c = { por_revisar: 0, pendiente: 0, no_confirmado: 0, confirmado: 0, aprobado: 0 }; todasFilas.forEach((f) => { c[f.estado]++; }); return c; }, [todasFilas]);
   const fechasPorId = useMemo(() => { const m = {}; const hoy = hoyBogotaISO(); todasFilas.forEach((f) => { m[f.id] = resumenFechas(f.esGrupo ? docCombinado(f.miembros) : f.miembros[0], { hoy }); }); return m; }, [todasFilas]);
+  const liqCtx = useMemo(() => ({ soportes: soportes || [], atlasPorId, liqs: liqsRetiro || [] }), [soportes, atlasPorId, liqsRetiro]);
+  const faltaPorId = useMemo(() => { const m = {}; todasFilas.forEach((f) => { m[f.id] = aniosQueFaltan(liquidacionesPorAnio(f.miembros, liqCtx)); }); return m; }, [todasFilas, liqCtx]);
+  const nFalta = useMemo(() => Object.values(faltaPorId).filter((a) => a.length).length, [faltaPorId]);
+  const [soloFalta, setSoloFalta] = useState(false);
+  const filasVista = useMemo(() => (soloFalta ? filas.filter((f) => (faltaPorId[f.id] || []).length) : filas), [soloFalta, filas, faltaPorId]);
   const sel = mapaDocs[selId] || null;
   const miembrosSel = useMemo(() => (sel ? miembrosDeGrupo(docs, sel) : []), [docs, sel]);
   const esGrupoSel = miembrosSel.length > 1;
@@ -1226,6 +1258,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
         {errP ? <div style={{ color: C.red, fontWeight: 700, marginBottom: 10 }}>{errP}</div> : null}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
           {["por_revisar", "pendiente", "no_confirmado", "confirmado", "aprobado"].map(chip)}
+          <button type="button" aria-pressed={soloFalta} onClick={() => setSoloFalta((v) => !v)} title="Personas con algún año con retiro aprobado y sin la liquidación subida" style={{ border: `1px solid ${soloFalta ? C.amber : C.border}`, background: soloFalta ? C.amberBg : C.white, color: C.amber, borderRadius: 20, padding: "5px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>⚠ Falta liquidación · {nFalta}</button>
           <span style={{ flex: 1 }} />
           {esAdmin && <button type="button" disabled={ocupado} style={boton("oscuro")} onClick={() => fileRef.current && fileRef.current.click()}>📤 Subir base (Excel)</button>}
           {esAdmin && <button type="button" disabled={ocupado || trabajadores === null} style={boton("claro")} onClick={verAtlas}>Traer {ANIO_ATLAS} desde ATLAS</button>}
@@ -1251,11 +1284,11 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                   <select value={filtros.vinculo} onChange={(e) => setFiltros((f) => ({ ...f, vinculo: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Vinculación"><option value="">Vinculación: todas</option><option value="aprendiz">Aprendices SENA (alguna vez) · {docs.filter(tuvoAprendizaje).length}</option></select>
                   <select value={filtros.fechas} onChange={(e) => setFiltros((f) => ({ ...f, fechas: e.target.value }))} style={{ ...campo, gridColumn: "1 / -1" }} aria-label="Fechas"><option value="">Fechas: todas</option><option value="errores">Fechas: con errores</option><option value="avisos">Fechas: con avisos (errores o por revisar)</option><option value="orden">Fechas: en orden</option></select>
                 </div>
-                <div style={{ fontSize: 11.5, color: C.slate }}>{filas.length} de {todasFilas.length} personas · primero las que hay que revisar</div>
+                <div style={{ fontSize: 11.5, color: C.slate }}>{filasVista.length} de {todasFilas.length} personas · primero las que hay que revisar</div>
               </div>
               <div style={{ maxHeight: 620, overflow: "auto" }}>
                 {personasRaw === null ? <div style={{ padding: 14, color: C.slate }}>Cargando…</div> : null}
-                {filas.map((f) => {
+                {filasVista.map((f) => {
                   const d = f.esGrupo ? docCombinado(f.miembros) : f.miembros[0];
                   const emp = [...new Set((d.periodos || []).map((p) => empresaVigente(p)))];
                   const nCorr = periodosConCorreccion(d);
@@ -1278,6 +1311,7 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                           {fch && fch.porCorregir ? <span title="Marcadas «No es correcto»: hay que corregir las fechas" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.redBg, color: C.red, whiteSpace: "nowrap" }}>{fch.porCorregir} por corregir</span> : null}
                           {fch && fch.porRevisar ? <span title="Fechas que no concuerdan: se corrigen o se marcan «Es correcto»" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>{fch.porRevisar} {fch.porRevisar === 1 ? "fecha por revisar" : "fechas por revisar"}</span> : null}
                           {fch && !fch.errores && !fch.porRevisar && !fch.porCorregir ? <span style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: C.gris, color: C.slate, whiteSpace: "nowrap" }}>✓ Fechas en orden</span> : null}
+                          {(faltaPorId[f.id] || []).length ? <span title="Años con el retiro aprobado y sin la liquidación subida" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>⚠ Falta liquidación: {faltaPorId[f.id].join(", ")}</span> : null}
                           {nCorr ? <span title="Períodos con la empresa o los años corregidos (la base original se conserva)" style={{ display: "inline-block", padding: "1px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, background: C.amberBg, color: C.amber, whiteSpace: "nowrap" }}>✎ {nCorr} {nCorr === 1 ? "corregido" : "corregidos"}</span> : null}
                         </div>
                       </div>
@@ -1285,11 +1319,11 @@ export default function DepuracionTrabajadores({ currentUser, esAdmin = false, o
                     </div>
                   );
                 })}
-                {personasRaw !== null && !filas.length && docs.length ? <div style={{ padding: 14, color: C.slate, fontSize: 13 }}>Nadie coincide con esos filtros.</div> : null}
+                {personasRaw !== null && !filasVista.length && docs.length ? <div style={{ padding: 14, color: C.slate, fontSize: 13 }}>Nadie coincide con esos filtros.</div> : null}
               </div>
             </div>
             {sel ? (
-              <Detalle d={dSel} miembros={esGrupoSel ? miembrosSel : null} sugerencias={sugerenciasSel} atlasPorId={atlasPorId} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} puedeReabrir={puedeReabrir} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} onAgrupar={agruparFn} onDescartarSugerencia={descartarSugerenciaFn} onDesagrupar={desagruparFn} />
+              <Detalle d={dSel} miembros={esGrupoSel ? miembrosSel : null} sugerencias={sugerenciasSel} atlasPorId={atlasPorId} ocupado={ocupado} error={error} avisoCruce={avisoCruce} onGuardarPeriodo={guardarPeriodo} onConfirmarPersona={confirmarTodo} onResolver={resolver} soportes={soportes || []} liqs={liqsRetiro || []} subiendoClave={subiendoClave} onSubir={subirSoportes} onQuitar={quitarSoporte} puedeReabrir={puedeReabrir} onAgregarPeriodo={agregarPeriodoFn} onSepararPeriodo={separarPeriodoFn} onQuitarPeriodo={quitarPeriodoFn} onCambiarEmpresa={cambiarEmpresaFn} onAprobar={aprobarFn} onReabrir={reabrirFn} onMarcarFecha={marcarFechaFn} onQuitarMarcaFecha={quitarMarcaFechaFn} onAgrupar={agruparFn} onDescartarSugerencia={descartarSugerenciaFn} onDesagrupar={desagruparFn} />
             ) : (
               <div style={{ ...tarjeta, padding: 24, color: C.slate, flex: "1 1 460px" }}>Elige una persona de la lista para ver su historial por año y empresa.</div>
             )}

@@ -1087,3 +1087,43 @@ export function fmtTamano(bytes) {
   const n = Number(bytes) || 0;
   return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
+
+// ---- Falta subir la liquidación (2026-12-21, a pedido de Fredy) ----
+// Solo LECTURA: no cambia ningún dato de la base ni de las aprobaciones.
+// Un año «con retiro aprobado» es el año del retiro de un período cuyo retiro Xiomara ya confirmó o corrigió.
+// Para ese año se mira si el período tiene la liquidación adjunta (foto o PDF). Para el retiro que viene de ATLAS (Retiro en lote o Liquidación de
+// Trabajador) se mira si ya hay una liquidación guardada en el historial de Nómina, y si está pagada o no.
+export const retiroAprobado = (p) => {
+  const r = p && p.revision;
+  return !!r && (r.estado === "Confirmado" || r.estado === "Corregido") && !!aISO(fechasVigentes(p).retiro);
+};
+// miembros: documentos de la persona (una o varias cédulas). Devuelve { [año]: { estado: "falta"|"ok", pago?, total?, fuente } }.
+export function liquidacionesPorAnio(miembros, { soportes = [], atlasPorId = {}, liqs = [] } = {}) {
+  const salida = {};
+  const poner = (anio, nuevo) => {
+    const antes = salida[anio];
+    if (!antes) { salida[anio] = nuevo; return; }
+    if (antes.estado === "falta" || nuevo.estado === "falta") salida[anio] = { ...(antes.estado === "falta" ? antes : nuevo), estado: "falta" };
+  };
+  (miembros || []).forEach((m) => {
+    (m.periodos || []).forEach((p) => {
+      if (!retiroAprobado(p)) return;
+      const anio = Number(aISO(fechasVigentes(p).retiro).slice(0, 4));
+      const tiene = soportesDePeriodo(soportes, m.id, p.clave).length > 0;
+      poner(anio, { estado: tiene ? "ok" : "falta", fuente: "periodo" });
+    });
+    const a = atlasPorId[idPersona(m.cedula)];
+    const ret = a ? aISO(a.fechaRetiro) : "";
+    if (!ret) return;
+    const anio = Number(ret.slice(0, 4));
+    const liq = (liqs || []).filter((l) => l.trabajadorId === a.id && String(l.fechaCorte || "").slice(0, 4) === String(anio))
+      .sort((x, y) => String(y.fechaCorte || "").localeCompare(String(x.fechaCorte || "")))[0];
+    if (liq) {
+      salida[anio] = { estado: "ok", pago: liq.estadoPago === "pagada" ? "pagada" : "no_pagada", total: Number(liq.totalAPagar) || 0, fuente: "atlas", retiro: ret };
+    } else if (!(salida[anio] && salida[anio].estado === "ok")) {
+      salida[anio] = { estado: "falta", fuente: "atlas", retiro: ret };
+    }
+  });
+  return salida;
+}
+export const aniosQueFaltan = (porAnio) => Object.keys(porAnio || {}).filter((y) => porAnio[y].estado === "falta").map(Number).sort((a, b) => a - b);

@@ -24,7 +24,7 @@ import { consultarBalanceTNS } from "./auditoria-nomina-tns";
 import { vacacionesAparteDeNeto, totalAPagarConVacaciones } from "./nomina-total-con-vacaciones";
 import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./nomina-por-dias";
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
-import { RetiroLoteView } from "./retiro-lote";
+import { RetiroLoteView, SubirLiquidacionModal } from "./retiro-lote";
 import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
@@ -18762,7 +18762,7 @@ function VacacionesView({ trabajadores, ausencias, faltas, areasNomina, turnos, 
     </div>
   );
 }
-function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesRetiro, prestamos, areasNomina, turnos, onGuardarLiquidacionRetiro, onGuardarTrabajador, onGuardarAusencia, onCambiarEstadoPagoLiquidacion, onCambiarEmpleadorLiquidacion, onCambiarVacacionesContinuan, onBorrarLiquidacionRetiro, currentUser }) {
+function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote, onSubirArchivo, ausencias, faltas, liquidacionesRetiro, prestamos, areasNomina, turnos, onGuardarLiquidacionRetiro, onGuardarTrabajador, onGuardarAusencia, onCambiarEstadoPagoLiquidacion, onCambiarEmpleadorLiquidacion, onCambiarVacacionesContinuan, onBorrarLiquidacionRetiro, currentUser }) {
   const [areaFiltro, setAreaFiltro] = useState("");
   const [trabajadorId, setTrabajadorId] = useState("");
   const [fechaRetiro, setFechaRetiro] = useState("");
@@ -18795,6 +18795,9 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
   // (2026-09-26, a pedido de Fredy) Búsqueda por nombre/cédula del Historial
   // de más abajo -- igual a la de Ingreso de Personal, con su lupa.
   const [busquedaHistorial, setBusquedaHistorial] = useState("");
+  // (2026-12-21, a pedido de Fredy) Retirados «solo retirar» (Retiro en lote) a quienes aún les falta subir la liquidación: aparecen en el Historial
+  // como «RETIRADO · FALTA LIQUIDACIÓN» con el botón Subir. Al subirla se crea la liquidación real (No pagada) y se marca Pagada/No pagada como las demás.
+  const [subiendoLiq, setSubiendoLiq] = useState(null);
   // Carga masiva de retiros historicos (ver mas abajo) -- helpers arriba,
   // justo despues de TIPOS_NOMINA_LIQUIDABLES.
   const fileRetirosRef = useRef(null);
@@ -18818,6 +18821,20 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
     .filter((f) => !empresaHistorialFiltro || f.empleador === empresaHistorialFiltro);
   const totalPagadoHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago === "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
   const totalPorPagarHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago !== "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
+  const pendientesLiq = (retirosLote || [])
+    .filter((r) => !r.liquidacion)
+    .filter((r) => trabajadores.find((t) => t.id === r.trabajadorId)?.activo === false)
+    .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
+    .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
+    .filter((r) => !empresaHistorialFiltro || r.empleador === empresaHistorialFiltro)
+    .filter((r) => !estadoPagoFiltro)
+    .filter((r) => {
+      if (!busquedaHistorial) return true;
+      const q = normalizarNombreParaComparar(busquedaHistorial);
+      const qCed = normalizarCedula(busquedaHistorial);
+      return normalizarNombreParaComparar(r.nombre).includes(q) || (qCed && normalizarCedula(r.cedula || "").includes(qCed));
+    })
+    .map((r) => ({ ...r, id: `pendiente_${r.id}`, esPendiente: true, registroLote: r, fechaCorte: r.fechaRetiro, fechaIngreso: trabajadores.find((t) => t.id === r.trabajadorId)?.fechaIngreso || "" }));
   const historialFiltrado = historialPorAnioAreaYEmpresa
     .filter((f) => !estadoPagoFiltro || (estadoPagoFiltro === "pagada" ? f.estadoPago === "pagada" : f.estadoPago !== "pagada"))
     .filter((f) => {
@@ -19058,7 +19075,7 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
           )}
         </>
       )}
-      {liquidacionesRetiro && liquidacionesRetiro.length > 0 && (
+      {((liquidacionesRetiro && liquidacionesRetiro.length > 0) || pendientesLiq.length > 0) && (
         <div style={{ marginTop: 32 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 10 }}>
             <div style={{ fontWeight: 700, fontSize: 13 }}>Historial de liquidaciones</div>
@@ -19095,11 +19112,11 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
               { key: "diasNoRemunerados", label: "Días no trabajados", align: "right", render: (f) => (
                 <span style={{ fontWeight: (f.diasNoRemunerados || 0) > 0 ? 700 : 400, color: (f.diasNoRemunerados || 0) > 0 ? C.red : C.slate }}>{fmtNum(f.diasNoRemunerados || 0)}</span>
               ) },
-              { key: "totalAPagar", label: "Total", align: "right", render: (f) => <strong>{fmtMoney(f.totalAPagar)}</strong> },
+              { key: "totalAPagar", label: "Total", align: "right", render: (f) => (f.esPendiente ? <span style={{ color: C.slate }}>—</span> : <strong>{fmtMoney(f.totalAPagar)}</strong>) },
               { key: "empleador", label: "Empleador", render: (f) => (
                 <span
                   onClick={() => {
-                    if (!onCambiarEmpleadorLiquidacion) return;
+                    if (!onCambiarEmpleadorLiquidacion || f.esPendiente) return;
                     const ciclo = ["", "YANKO", "INDUTEX"];
                     const siguiente = ciclo[(ciclo.indexOf(f.empleador || "") + 1) % ciclo.length];
                     onCambiarEmpleadorLiquidacion(f.id, siguiente);
@@ -19112,11 +19129,11 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
               ) },
               { key: "estadoPago", label: "Estado", render: (f) => (
                 <span
-                  onClick={() => onCambiarEstadoPagoLiquidacion && onCambiarEstadoPagoLiquidacion(f.id, f.estadoPago === "pagada" ? "no_pagada" : "pagada")}
-                  title="Clic para cambiar el estado"
-                  style={{ cursor: onCambiarEstadoPagoLiquidacion ? "pointer" : "default", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 700, background: f.estadoPago === "pagada" ? C.greenBg : C.redBg, color: f.estadoPago === "pagada" ? C.green : C.red }}
+                  onClick={() => !f.esPendiente && onCambiarEstadoPagoLiquidacion && onCambiarEstadoPagoLiquidacion(f.id, f.estadoPago === "pagada" ? "no_pagada" : "pagada")}
+                  title={f.esPendiente ? "Primero sube la liquidación; después podrás marcarla Pagada o No pagada" : "Clic para cambiar el estado"}
+                  style={{ cursor: onCambiarEstadoPagoLiquidacion && !f.esPendiente ? "pointer" : "default", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 700, background: f.esPendiente ? C.amberBg : f.estadoPago === "pagada" ? C.greenBg : C.redBg, color: f.esPendiente ? C.amber : f.estadoPago === "pagada" ? C.green : C.red }}
                 >
-                  {f.estadoPago === "pagada" ? "PAGADA" : "NO PAGADA"}
+                  {f.esPendiente ? "RETIRADO · FALTA LIQUIDACIÓN" : f.estadoPago === "pagada" ? "PAGADA" : "NO PAGADA"}
                 </span>
               ) },
               { key: "generadaEn", label: "Generada", render: (f) => (f.generadaEn ? new Date(f.generadaEn).toLocaleString("es-CO") : "—") },
@@ -19129,13 +19146,27 @@ function LiquidacionRetiroView({ trabajadores, ausencias, faltas, liquidacionesR
                       style={{ cursor: "pointer", fontWeight: 700, fontSize: 11, padding: "2px 8px", borderRadius: 20, background: f.vacacionesContinuan ? C.violetBg : C.canvas, color: f.vacacionesContinuan ? C.violet : C.slate, border: `1px solid ${C.border}` }}
                     >🏖 {f.vacacionesContinuan ? "Continúan" : "Pagar en dinero"}</span>
                   )}
-                  <span onClick={() => descargarRecibo(f)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Descargar recibo de liquidación">🖨</span>
-                  {onBorrarLiquidacionRetiro && <span onClick={() => setConfirmDelLiquidacion(f)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }} title="Borrar esta liquidación">🗑</span>}
+                  {f.esPendiente && <span onClick={() => setSubiendoLiq(f.registroLote)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Subir la liquidación de este retirado">📎 Subir</span>}
+                  {!f.esPendiente && f.liquidacionSubida && f.archivoUrl && <a href={f.archivoUrl} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700, textDecoration: "none" }} title="Ver el documento de la liquidación subida">📎 Ver</a>}
+                  {!f.esPendiente && !f.liquidacionSubida && <span onClick={() => descargarRecibo(f)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Descargar recibo de liquidación">🖨</span>}
+                  {!f.esPendiente && onBorrarLiquidacionRetiro && <span onClick={() => setConfirmDelLiquidacion(f)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }} title="Borrar esta liquidación">🗑</span>}
                 </span>
               ) },
             ]}
-            filas={[...historialFiltrado].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"))}
+            filas={[...pendientesLiq, ...historialFiltrado].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"))}
           />
+          {subiendoLiq && onSubirArchivo && (
+            <SubirLiquidacionModal
+              registro={subiendoLiq}
+              trabajadores={trabajadores}
+              currentUser={currentUser}
+              onSubirArchivo={onSubirArchivo}
+              onGuardarRetiroLote={onGuardarRetiroLote}
+              onGuardarLiquidacionRetiro={onGuardarLiquidacionRetiro}
+              onClose={() => setSubiendoLiq(null)}
+              onGuardado={() => setSubiendoLiq(null)}
+            />
+          )}
           {confirmDelLiquidacion && (
             <Modal title="Confirmar eliminación" onClose={() => setConfirmDelLiquidacion(null)} width={460}>
               <div style={{ fontSize: 14, color: C.ink, marginBottom: 20 }}>
@@ -20857,9 +20888,9 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "novedades_tns" && !areaLider && !soloNovedades && <NovedadesTNSView trabajadores={trabajadores} />}
           {subView === "comparar_tns" && !areaLider && !soloNovedades && <CompararNominaTNSView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "novedades_quincena" && !areaLider && !soloNovedades && <NovedadesQuincenaView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} motivosDisponibles={nombresMotivosDisponibles} currentUser={currentUser} onGuardarAusencia={guardarAusencia} onGuardarPrestamo={guardarPrestamo} />}
-          {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
+          {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} retirosLote={retirosLote} onGuardarRetiroLote={guardarRetiroLote} onSubirArchivo={subirArchivoLiquidacionRetiro} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}
-          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} retirosLote={retirosLote} cartasRetiro={cartasRetiro} onGuardarRetiroLote={guardarRetiroLote} onGuardarTrabajador={guardarTrabajador} onSubirArchivo={subirArchivoLiquidacionRetiro} currentUser={currentUser} />}
+          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} retirosLote={retirosLote} cartasRetiro={cartasRetiro} onGuardarRetiroLote={guardarRetiroLote} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onSubirArchivo={subirArchivoLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "provision_liquidaciones" && !areaLider && (!soloNovedades || soloLiquidaciones) && <ProvisionLiquidacionesView trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "prestamos" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestamosView trabajadores={trabajadores} prestamos={prestamos} onGuardar={guardarPrestamo} onBorrar={borrarPrestamo} currentUser={currentUser} />}
           {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} areasNomina={areasNomina} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}

@@ -82,7 +82,77 @@ body{padding:16px!important}
   return !!w;
 }
 // Cuadro para firmar con el dedo o el mouse. Devuelve la firma como imagen PNG (data URL).
-export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuardarRetiroLote, onGuardarTrabajador, onSubirArchivo, currentUser }) {
+// (2026-12-21) Cuadro para subir (o cambiar) la liquidación de un retirado. Se usa en la pestaña 2 de Retiro en lote y en el Historial de liquidaciones.
+// La primera vez crea la liquidación normal en el historial («No pagada», con su total) y la deja ligada al registro; después solo cambia total, archivo,
+// fecha y nota (sin tocar el estado de pago).
+export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onSubirArchivo, onGuardarRetiroLote, onGuardarLiquidacionRetiro, onClose, onGuardado }) {
+  const r = registro;
+  const [form, setForm] = useState({ fecha: r.liquidacion?.fecha || today(), total: r.liquidacion?.total != null ? String(r.liquidacion.total) : "", nota: r.liquidacion?.nota || "", archivo: null });
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  async function guardar() {
+    const total = Number(String(form.total).replace(/[^0-9.]/g, ""));
+    if (!form.archivo && !r.liquidacion?.archivoUrl) { setError("Elige la foto o el PDF de la liquidación."); return; }
+    if (form.archivo && form.archivo.size > 10 * 1024 * 1024) { setError("El archivo pesa más de 10 MB. Sube una foto o PDF más liviano."); return; }
+    if (!form.fecha) { setError("Indica la fecha de la liquidación."); return; }
+    if (form.total === "" || !Number.isFinite(total) || total < 0) { setError("Escribe el total a pagar (solo números)."); return; }
+    setGuardando(true);
+    setError("");
+    try {
+      let archivoUrl = r.liquidacion?.archivoUrl || "";
+      let archivoNombre = r.liquidacion?.archivoNombre || "";
+      if (form.archivo) {
+        const sub = await onSubirArchivo(form.archivo);
+        archivoUrl = sub.url;
+        archivoNombre = sub.nombre;
+      }
+      const quien = currentUser?.name || currentUser?.username || "";
+      const ahora = new Date().toISOString();
+      const t = (trabajadores || []).find((x) => x.id === r.trabajadorId) || {};
+      const liqId = r.liquidacion?.liquidacionId || uid();
+      const datos = { totalAPagar: total, archivoUrl, archivoNombre, fechaLiquidacion: form.fecha, notaLiquidacion: form.nota.trim() };
+      if (r.liquidacion?.liquidacionId) {
+        await onGuardarLiquidacionRetiro({ id: liqId, ...datos });
+      } else {
+        await onGuardarLiquidacionRetiro({
+          id: liqId, trabajadorId: r.trabajadorId, nombre: r.nombre, tipoNomina: r.tipoNomina || t.tipoNomina || "", area: r.area || "Sin asignar", empleador: r.empleador || "",
+          fechaIngreso: t.fechaIngreso || "", fechaCorte: r.fechaRetiro, ...datos, estadoPago: "no_pagada", generadaEn: ahora, origen: "retiro_lote", loteRetiroId: r.loteId || "", liquidacionSubida: true,
+        });
+      }
+      await onGuardarRetiroLote({ ...r, liquidacion: { liquidacionId: liqId, archivoUrl, archivoNombre, fecha: form.fecha, total, nota: form.nota.trim(), subidaPor: quien, subidaEn: ahora } });
+      if (onGuardado) onGuardado(r);
+    } catch (err) {
+      setError(`No se pudo guardar: ${err?.message || err}. Revisa tu conexión e inténtalo de nuevo.`);
+    } finally {
+      setGuardando(false);
+    }
+  }
+  return (
+    <Modal title={`${r.liquidacion ? "Liquidación" : "Subir liquidación"} — ${r.nombre}`} onClose={() => !guardando && onClose()} width={520}>
+      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>Retiro: {fmtFechaISO(r.fechaRetiro)} · {r.causa === "renuncia" ? "Renuncia voluntaria" : "Otra"}</div>
+      {r.liquidacion?.archivoUrl && (
+        <div style={{ fontSize: 13, marginBottom: 10 }}>
+          Archivo guardado: <a href={r.liquidacion.archivoUrl} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700 }}>{r.liquidacion.archivoNombre || "ver archivo"}</a>
+          <span style={{ color: C.slate }}> (si eliges otro, lo reemplaza)</span>
+        </div>
+      )}
+      <div style={{ display: "grid", gap: 10, marginBottom: 12 }}>
+        <Field label="Foto o PDF de la liquidación">
+          <input type="file" accept="image/*,application/pdf" aria-label="Archivo de la liquidación" onChange={(e) => setForm((f) => ({ ...f, archivo: e.target.files?.[0] || null }))} />
+        </Field>
+        <Field label="Fecha de la liquidación"><FInput type="date" value={form.fecha} onChange={(v) => setForm((f) => ({ ...f, fecha: v }))} /></Field>
+        <Field label="Total a pagar"><FInput value={form.total} onChange={(v) => setForm((f) => ({ ...f, total: v }))} placeholder="Ej: 4552829" /></Field>
+        <Field label="Nota (opcional)"><FInput value={form.nota} onChange={(v) => setForm((f) => ({ ...f, nota: v }))} placeholder="Ej: pagada por transferencia el 22/12" /></Field>
+      </div>
+      {error && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 10 }}>{error}</div>}
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <Btn variant="secondary" disabled={guardando} onClick={onClose}>Cancelar</Btn>
+        <Btn variant="success" disabled={guardando} onClick={guardar}>{guardando ? "Guardando…" : "Guardar liquidación"}</Btn>
+      </div>
+    </Modal>
+  );
+}
+export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuardarRetiroLote, onGuardarLiquidacionRetiro, onGuardarTrabajador, onSubirArchivo, currentUser }) {
   const [pestana, setPestana] = useState("retirar");
   const [areaFiltro, setAreaFiltro] = useState("");
   const [empresaFiltro, setEmpresaFiltro] = useState("");
@@ -95,23 +165,28 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
   const [mensaje, setMensaje] = useState("");
   const [filtroEstado, setFiltroEstado] = useState("faltan");
   const [subiendo, setSubiendo] = useState(null);
-  const [form, setForm] = useState({ fecha: "", total: "", nota: "", archivo: null });
-  const [guardandoLiq, setGuardandoLiq] = useState(false);
-  const [errorLiq, setErrorLiq] = useState("");
+  const anioActual = String(today()).slice(0, 4);
+  const [anio, setAnio] = useState(anioActual);
+  const [tipoFiltro, setTipoFiltro] = useState("");
   const nombreCausa = (c) => (c === "renuncia" ? "Renuncia voluntaria" : "Otra");
   const personas = useMemo(() => {
     const q = normalizarNombreParaComparar(busqueda);
     return (trabajadores || [])
       .filter((t) => TIPOS_NOMINA_LIQUIDABLES.includes(t.tipoNomina) && t.activo !== false)
+      .filter((t) => !t.fechaIngreso || t.fechaIngreso <= `${anio}-12-31`)
+      .filter((t) => !tipoFiltro || t.tipoNomina === tipoFiltro)
       .filter((t) => !areaFiltro || (t.area || "Sin asignar") === areaFiltro)
       .filter((t) => !empresaFiltro || String(t.empleador || "").trim().toUpperCase() === empresaFiltro)
       .filter((t) => !q || normalizarNombreParaComparar(t.nombre).includes(q))
       .sort((a, b) => (a.nombre || "").localeCompare(b.nombre || ""));
-  }, [trabajadores, areaFiltro, empresaFiltro, busqueda]);
+  }, [trabajadores, areaFiltro, empresaFiltro, busqueda, anio, tipoFiltro]);
   const areasDisponibles = useMemo(() => [...new Set((trabajadores || []).filter((t) => TIPOS_NOMINA_LIQUIDABLES.includes(t.tipoNomina) && t.activo !== false).map((t) => t.area || "Sin asignar"))].sort(), [trabajadores]);
   const seleccionados = (trabajadores || []).filter((t) => sel[t.id] && t.activo !== false).sort((a, b) => (a.nombre || "").localeCompare(b.nombre || ""));
   const antesDelIngreso = seleccionados.filter((t) => t.fechaIngreso && fecha && fecha < t.fechaIngreso);
-  const listo = seleccionados.length > 0 && !!fecha && !antesDelIngreso.length;
+  const fechaEnAnio = !!fecha && String(fecha).slice(0, 4) === anio;
+  const listo = seleccionados.length > 0 && fechaEnAnio && !antesDelIngreso.length;
+  function cambiarAnio(v) { setAnio(v); setFecha(v === anioActual ? today() : `${v}-12-31`); }
+  const aniosOpc = Array.from({ length: 5 }, (_, i) => String(Number(anioActual) - i));
   // Solo se listan los registros cuya persona sigue retirada (si la reactivan, deja de aparecer).
   const retirados = useMemo(() => {
     const porId = new Map((trabajadores || []).map((t) => [t.id, t]));
@@ -146,40 +221,6 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
       setRetirando(false);
     }
   }
-  function abrirSubida(r) {
-    setErrorLiq("");
-    setForm({ fecha: r.liquidacion?.fecha || today(), total: r.liquidacion?.total != null ? String(r.liquidacion.total) : "", nota: r.liquidacion?.nota || "", archivo: null });
-    setSubiendo(r);
-  }
-  async function guardarLiquidacion() {
-    const r = subiendo;
-    const total = Number(String(form.total).replace(/[^0-9.]/g, ""));
-    if (!form.archivo && !r.liquidacion?.archivoUrl) { setErrorLiq("Elige la foto o el PDF de la liquidación."); return; }
-    if (form.archivo && form.archivo.size > 10 * 1024 * 1024) { setErrorLiq("El archivo pesa más de 10 MB. Sube una foto o PDF más liviano."); return; }
-    if (!form.fecha) { setErrorLiq("Indica la fecha de la liquidación."); return; }
-    if (form.total === "" || !Number.isFinite(total) || total < 0) { setErrorLiq("Escribe el total a pagar (solo números)."); return; }
-    setGuardandoLiq(true);
-    setErrorLiq("");
-    try {
-      let archivoUrl = r.liquidacion?.archivoUrl || "";
-      let archivoNombre = r.liquidacion?.archivoNombre || "";
-      if (form.archivo) {
-        const sub = await onSubirArchivo(form.archivo);
-        archivoUrl = sub.url;
-        archivoNombre = sub.nombre;
-      }
-      await onGuardarRetiroLote({
-        ...r,
-        liquidacion: { archivoUrl, archivoNombre, fecha: form.fecha, total, nota: form.nota.trim(), subidaPor: currentUser?.name || currentUser?.username || "", subidaEn: new Date().toISOString() },
-      });
-      setSubiendo(null);
-      setMensaje(`Listo: la liquidación de ${r.nombre} quedó guardada.`);
-    } catch (err) {
-      setErrorLiq(`No se pudo guardar: ${err?.message || err}. Revisa tu conexión e inténtalo de nuevo.`);
-    } finally {
-      setGuardandoLiq(false);
-    }
-  }
   const empresasOpc = [{ value: "YANKO", label: "Yanko" }, { value: "INDUTEX", label: "Indutex" }];
   const cartasOrdenadas = [...(cartasRetiro || [])].sort((a, b) => (b.registradoEn || "").localeCompare(a.registradoEn || ""));
   const chip = (k, t, n) => (
@@ -199,12 +240,18 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
             Retira a varios trabajadores de una sola vez: eliges a las personas, la fecha de retiro y la causa. Quedan retiradas sin calcular liquidaciones ni pedir firmas; la liquidación de cada una la subes después en la pestaña 2.
           </div>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+            <Field label="Año">
+              <select value={anio} onChange={(e) => cambiarAnio(e.target.value)} aria-label="Año" style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 14, color: C.ink, background: C.white, fontFamily: "inherit" }}>
+                {aniosOpc.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+            </Field>
             <Field label="Área"><FSel value={areaFiltro} onChange={setAreaFiltro} options={areasDisponibles} placeholder="Todas las áreas" /></Field>
             <Field label="Empresa"><FSel value={empresaFiltro} onChange={setEmpresaFiltro} options={empresasOpc} placeholder="Todas" /></Field>
+            <Field label="Tipo de nómina"><FSel value={tipoFiltro} onChange={setTipoFiltro} options={TIPOS_NOMINA_LIQUIDABLES} placeholder="Todos" /></Field>
             <Field label="Buscar"><FInput icon="🔍" value={busqueda} onChange={setBusqueda} placeholder="Nombre…" /></Field>
           </div>
           <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 8, fontSize: 12.5, color: C.slate, flexWrap: "wrap" }}>
-            <span>{personas.length} trabajador(es) activos · <strong style={{ color: C.ink }}>{seleccionados.length} elegido(s)</strong></span>
+            <span>{personas.length} trabajador(es) activos en {anio} · <strong style={{ color: C.ink }}>{seleccionados.length} elegido(s)</strong></span>
             <span onClick={() => setSel((p) => { const o = { ...p }; personas.forEach((t) => { o[t.id] = true; }); return o; })} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }}>Elegir todos los de la lista</span>
             <span onClick={() => setSel({})} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }}>Quitar elección</span>
           </div>
@@ -219,9 +266,10 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
             ))}
           </div>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-            <Field label="Fecha de retiro (para todos)"><FInput type="date" value={fecha} onChange={setFecha} /></Field>
+            <Field label={`Fecha de retiro (solo de ${anio})`}><FInput type="date" value={fecha} onChange={setFecha} /></Field>
             <Field label="Causa"><FSel value={causa} onChange={setCausa} options={CAUSAS_RETIRO_LOTE} placeholder="Causa" /></Field>
           </div>
+          {!fechaEnAnio && <div style={{ marginBottom: 10, fontSize: 12.5, color: C.red, fontWeight: 600 }}>La fecha de retiro debe ser del año {anio}. Cambia el año o la fecha.</div>}
           {antesDelIngreso.length > 0 && <div style={{ marginBottom: 10, fontSize: 12.5, color: C.red, fontWeight: 600 }}>La fecha de retiro es anterior al ingreso de: {antesDelIngreso.map((t) => t.nombre).join(", ")}.</div>}
           <Btn disabled={!listo || retirando} variant="success" onClick={() => setAutorizando(true)}>{retirando ? "Retirando…" : `Retirar a ${seleccionados.length}`}</Btn>
           <div style={{ marginTop: 10, fontSize: 12, color: C.slate, maxWidth: 820 }}>
@@ -266,7 +314,7 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
                 ? <span style={{ fontWeight: 800, fontSize: 11.5, padding: "3px 9px", borderRadius: 99, background: C.greenBg, color: C.green }}>✓ Liquidación subida</span>
                 : <span style={{ fontWeight: 800, fontSize: 11.5, padding: "3px 9px", borderRadius: 99, background: C.amberBg, color: C.amber }}>Falta liquidación</span>) },
               { key: "acc", label: "", align: "right", render: (r) => (
-                <span onClick={() => abrirSubida(r)} style={{ cursor: "pointer", color: C.blue, fontWeight: 800 }}>{r.liquidacion ? "Ver / cambiar" : "Subir liquidación"}</span>
+                <span onClick={() => setSubiendo(r)} style={{ cursor: "pointer", color: C.blue, fontWeight: 800 }}>{r.liquidacion ? "Ver / cambiar" : "Subir liquidación"}</span>
               ) },
             ]}
             filas={visibles}
@@ -274,28 +322,16 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
         </div>
       )}
       {subiendo && (
-        <Modal title={`${subiendo.liquidacion ? "Liquidación" : "Subir liquidación"} — ${subiendo.nombre}`} onClose={() => !guardandoLiq && setSubiendo(null)} width={520}>
-          <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>Retiro: {fmtFechaISO(subiendo.fechaRetiro)} · {nombreCausa(subiendo.causa)}</div>
-          {subiendo.liquidacion?.archivoUrl && (
-            <div style={{ fontSize: 13, marginBottom: 10 }}>
-              Archivo guardado: <a href={subiendo.liquidacion.archivoUrl} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700 }}>{subiendo.liquidacion.archivoNombre || "ver archivo"}</a>
-              <span style={{ color: C.slate }}> (si eliges otro, lo reemplaza)</span>
-            </div>
-          )}
-          <div style={{ display: "grid", gap: 10, marginBottom: 12 }}>
-            <Field label="Foto o PDF de la liquidación">
-              <input type="file" accept="image/*,application/pdf" aria-label="Archivo de la liquidación" onChange={(e) => setForm((f) => ({ ...f, archivo: e.target.files?.[0] || null }))} />
-            </Field>
-            <Field label="Fecha de la liquidación"><FInput type="date" value={form.fecha} onChange={(v) => setForm((f) => ({ ...f, fecha: v }))} /></Field>
-            <Field label="Total a pagar"><FInput value={form.total} onChange={(v) => setForm((f) => ({ ...f, total: v }))} placeholder="Ej: 4552829" /></Field>
-            <Field label="Nota (opcional)"><FInput value={form.nota} onChange={(v) => setForm((f) => ({ ...f, nota: v }))} placeholder="Ej: pagada por transferencia el 22/12" /></Field>
-          </div>
-          {errorLiq && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 10 }}>{errorLiq}</div>}
-          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-            <Btn variant="secondary" disabled={guardandoLiq} onClick={() => setSubiendo(null)}>Cancelar</Btn>
-            <Btn variant="success" disabled={guardandoLiq} onClick={guardarLiquidacion}>{guardandoLiq ? "Guardando…" : "Guardar liquidación"}</Btn>
-          </div>
-        </Modal>
+        <SubirLiquidacionModal
+          registro={subiendo}
+          trabajadores={trabajadores}
+          currentUser={currentUser}
+          onSubirArchivo={onSubirArchivo}
+          onGuardarRetiroLote={onGuardarRetiroLote}
+          onGuardarLiquidacionRetiro={onGuardarLiquidacionRetiro}
+          onClose={() => setSubiendo(null)}
+          onGuardado={(r) => { setSubiendo(null); setMensaje(`Listo: la liquidación de ${r.nombre} quedó guardada en el Historial de liquidaciones.`); }}
+        />
       )}
       {autorizando && (
         <AutorizacionModal

@@ -1,7 +1,7 @@
 import {
   normEmpresa, normCedula, idPersona, aISO, fmtFecha, periodosDesdeFilas, revisarDesdeFilas, armarPersonas, fusionarPersona, planCarga,
   trabajadoresDelAnio, personasNuevasDesdeAtlas, fechasVigentes, aplicarRevision, confirmarPersona, resolverAviso, estadoPersona, filtrarPersonas,
-  lineaDeTiempo, traslados, filasHistorial, filasPorAnio, aniosDisponibles,
+  lineaDeTiempo, traslados, filasHistorial, filasPorAnio, aniosDisponibles, retiroAprobado, liquidacionesPorAnio, aniosQueFaltan,
 } from "./depuracion-trabajadores-calculo";
 
 // Reloj fijo: «sin retiro = sigue vinculado» cuenta los años hasta el año actual, y los tests no deben depender de la fecha real.
@@ -1077,4 +1077,46 @@ test("siguiente período por revisar: el de ingreso inmediatamente posterior; si
   expect(siguientePeriodoPendiente(d, c).clave).toBe(a); // no hay posterior pendiente: vuelve al primero que falta
   d = conf(conf(d, a), c);
   expect(siguientePeriodoPendiente(d, c)).toBeNull();
+});
+
+// ---- Falta subir la liquidación (2026-12-21) ----
+const perLiq = (clave, retiro, estado = "Confirmado") => ({ clave, empresa: "YANKO", primerAnio: 2022, ultimoAnio: 2023, ingreso: "2022-02-01", retiro: "", revision: { estado, retiroOk: retiro, ingresoOk: "2022-02-01" } });
+const docLiq = (periodos) => ({ id: "111", cedula: "111", nombre: "X", periodos });
+
+test("retiro aprobado: solo si Xiomara lo confirmó o corrigió y hay fecha de retiro", () => {
+  expect(retiroAprobado(perLiq("a", "2022-12-15"))).toBe(true);
+  expect(retiroAprobado(perLiq("a", "2022-12-15", "Corregido"))).toBe(true);
+  expect(retiroAprobado(perLiq("a", "2022-12-15", "Pendiente"))).toBe(false);
+  expect(retiroAprobado(perLiq("a", ""))).toBe(false);
+});
+
+test("falta liquidación por año: sin soporte avisa el año del retiro; con soporte queda OK; sin retiro aprobado no avisa", () => {
+  const d = docLiq([perLiq("Y|2022", "2022-12-15"), perLiq("I|2023", "2023-06-01"), perLiq("Y|2024", "", "Pendiente")]);
+  const sop = [{ personaId: "111", periodoClave: "I|2023" }];
+  const r = liquidacionesPorAnio([d], { soportes: sop });
+  expect(r[2022].estado).toBe("falta");
+  expect(r[2023].estado).toBe("ok");
+  expect(r[2024]).toBe(undefined);
+  expect(aniosQueFaltan(r)).toEqual([2022]);
+});
+
+test("falta liquidación: retiro de ATLAS sin liquidación guardada avisa el año; con liquidación dice si está pagada", () => {
+  const d = docLiq([perLiq("Y|2022", "2022-12-15")]);
+  const atlas = { id: "t1", cedula: "111", fechaRetiro: "2026-12-15", activo: false };
+  const sinLiq = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas } });
+  expect(sinLiq[2026].estado).toBe("falta");
+  expect(aniosQueFaltan(sinLiq)).toEqual([2022, 2026]);
+  const liqs = [{ trabajadorId: "t1", fechaCorte: "2026-12-15", totalAPagar: 4552829, estadoPago: "no_pagada" }];
+  const conLiq = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs });
+  expect(conLiq[2026]).toEqual({ estado: "ok", pago: "no_pagada", total: 4552829, fuente: "atlas", retiro: "2026-12-15" });
+  const pagada = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs: [{ ...liqs[0], estadoPago: "pagada" }] });
+  expect(pagada[2026].pago).toBe("pagada");
+});
+
+test("falta liquidación: un ATLAS sin retiro no avisa nada; si el período del mismo año tiene soporte no se avisa", () => {
+  const d = docLiq([perLiq("Y|2026", "2026-12-15")]);
+  const sop = [{ personaId: "111", periodoClave: "Y|2026" }];
+  expect(liquidacionesPorAnio([d], { atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "" } } })[2026].estado).toBe("falta");
+  expect(liquidacionesPorAnio([d], { soportes: sop, atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "2026-12-15" } } })[2026].estado).toBe("ok");
+  expect(liquidacionesPorAnio([docLiq([])], { atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "" } } })).toEqual({});
 });
