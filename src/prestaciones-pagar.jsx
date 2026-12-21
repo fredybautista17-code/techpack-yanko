@@ -1,17 +1,21 @@
-// Nómina → Liquidaciones → «Prestaciones a pagar» (2026-12-21, a pedido de Fredy).
-// Para trabajadores ACTIVOS (que no se retiran) muestra cuánto se debe pagar por concepto y periodo:
-//   · Prima de servicios del semestre elegido (ene–jun / jul–dic).
-//   · Intereses de cesantías y cesantías del año elegido.
-//   · Vacaciones causadas y aún no tomadas a la fecha de corte.
-// Cada valor se puede marcar «pagado» con un clic (queda en nomina_prestaciones_pagadas) y deja de contar en «Por pagar».
-// Usa la misma fórmula de calcularLiquidacionRetiro (base sueldo+auxilio, 360 días, 12 % de intereses). Es una cuenta de referencia:
-// confírmala con el contador antes de pagar.
+// Nómina → Liquidaciones → «Prestaciones a pagar» (2026-12-21, a pedido de Fredy; rediseño con maqueta aprobada).
+// Para trabajadores ACTIVOS (que no se retiran): se escoge qué liquidar (prima por semestre, intereses, cesantías, vacaciones), se eligen
+// varias personas a la vez y «Liquidar seleccionados» guarda UNA liquidación por persona (colección nomina_liquidaciones_prestaciones), sin
+// retirar a nadie. Las vacaciones ya tomadas según ATLAS se descuentan; se ve cuántos días ganó/tomó y qué días no se contaron.
+// Lo liquidado sale «✓ liquidada» y no se vuelve a cobrar; en la pestaña 2 se marca Pagada/No pagada, se imprime el recibo o se borra.
+// Fórmula: la misma de calcularLiquidacionRetiro (base sueldo+auxilio, 360 días, intereses 12 %). Cuenta de referencia: confirmar con el contador.
 import { useMemo, useState } from "react";
 import {
-  C, Btn, Field, FInput, FSel, today, fmtMoney, fmtFechaISO, calcularLiquidacionRetiro, TIPOS_NOMINA_LIQUIDABLES, normalizarNombreParaComparar,
+  C, Btn, Field, FInput, FSel, Modal, today, uid, fmtMoney, fmtFechaISO, calcularLiquidacionRetiro, TIPOS_NOMINA_LIQUIDABLES, normalizarNombreParaComparar,
 } from "./modulo-nomina";
 
 const redondo = (n) => Math.round(Number(n) || 0);
+const dec1 = (n) => (Math.round((Number(n) || 0) * 10) / 10).toLocaleString("es-CO", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const ETQ = { p1: "Prima 1.er sem.", p2: "Prima 2.º sem.", int: "Intereses cesantías", ces: "Cesantías", vac: "Vacaciones" };
+const ORDEN = ["p1", "p2", "int", "ces", "vac"];
+const MOTIVOS_NO_CONTADOS = ["Licencia No Remunerada", "Suspensión de Contrato"];
 
 // Cálculo de un tramo [ini, fin] recortado a la fecha de ingreso y a la fecha de corte; null si no hay días en el tramo.
 function calcularTramo(t, ini, fin, corte, ausencias, faltas, areasNomina, turnos) {
@@ -21,61 +25,115 @@ function calcularTramo(t, ini, fin, corte, ausencias, faltas, areasNomina, turno
   return calcularLiquidacionRetiro({ ...t, fechaIngreso: desde }, hasta, ausencias, faltas, areasNomina, turnos, []);
 }
 
-const CONCEPTOS = [
-  { k: "prima", label: "Prima" },
-  { k: "intereses", label: "Intereses cesantías" },
-  { k: "cesantias", label: "Cesantías" },
-  { k: "vacaciones", label: "Vacaciones" },
-];
+function periodoDe(k, anio, corte) {
+  if (k === "p1") return `${anio}-S1`;
+  if (k === "p2") return `${anio}-S2`;
+  if (k === "vac") return corte;
+  return String(anio);
+}
+function textoPeriodo(k, anio, corte) {
+  if (k === "p1") return `1.er semestre ${anio}`;
+  if (k === "p2") return `2.º semestre ${anio}`;
+  if (k === "vac") return `a ${fmtFechaISO(corte)}`;
+  return String(anio);
+}
 
-export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquidacionesRetiro, areasNomina, turnos, pagadas, onMarcarPagada, currentUser }) {
+function abrirRecibo(l) {
+  const filas = (l.items || []).map((i) => `<tr><td>${esc(i.label)} <span style="color:#59607a">(${esc(i.textoPeriodo)})</span></td><td style="text-align:right">${esc(fmtMoney(i.monto))}</td></tr>`).join("");
+  const hayVac = (l.items || []).some((i) => i.k === "vac");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Liquidación de prestaciones — ${esc(l.nombre)}</title>
+<style>body{font:14px/1.45 Arial,sans-serif;color:#161a33;margin:32px;max-width:720px}h1{font-size:19px;margin:0 0 4px}.s{color:#59607a;font-size:12.5px;margin-bottom:16px}table{width:100%;border-collapse:collapse;margin-top:8px}td,th{border-bottom:1px solid #e4dfd6;padding:8px 6px;text-align:left}th{font-size:12px;color:#59607a}.t td{font-weight:800;border-top:2px solid #161a33}.n{font-size:12px;color:#59607a;margin-top:12px}.f{display:flex;gap:40px;margin-top:60px}.f div{flex:1;border-top:1px solid #161a33;padding-top:6px;font-size:12px}</style></head><body>
+<h1>Liquidación de prestaciones</h1>
+<div class="s">${esc(l.nombre)}${l.cedula ? " · C.C. " + esc(l.cedula) : ""} · ${esc(l.area || "")} · ${esc(l.empleador || "")}<br>Ingreso ${esc(fmtFechaISO(l.fechaIngreso))} · corte ${esc(fmtFechaISO(l.fechaCorte))} · generada ${esc(fmtFechaISO(String(l.generadaEn || "").slice(0, 10)))}<br>El trabajador continúa activo (esta liquidación no es de retiro).</div>
+<table><thead><tr><th>Concepto</th><th style="text-align:right">Valor</th></tr></thead><tbody>${filas}<tr class="t"><td>TOTAL</td><td style="text-align:right">${esc(fmtMoney(l.total))}</td></tr></tbody></table>
+${hayVac ? `<div class="n">Vacaciones: ${esc(dec1(l.vacGanados))} días ganados − ${esc(dec1(l.vacTomados))} tomados según ATLAS (${esc(fmtMoney(l.vacValorTomado))} descontados).${(l.vacFechas || []).length ? " Tomadas: " + esc(l.vacFechas.join("; ")) + "." : ""}</div>` : ""}
+${l.diasNoContados ? `<div class="n">Días no contados (restan antigüedad): ${esc(l.diasNoContados)}${(l.noContadosDetalle || []).length ? " — " + esc(l.noContadosDetalle.join("; ")) : ""}.</div>` : ""}
+<div class="n">Cuenta de referencia generada en ATLAS; confirmar con el contador.</div>
+<div class="f"><div>Firma del trabajador</div><div>Firma de la empresa</div></div>
+<script>window.onload=function(){setTimeout(function(){window.print()},300)}</script></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) return false;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+  return true;
+}
+
+export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquidacionesRetiro, areasNomina, turnos, liquidaciones, onGuardarLiquidacion, onCambiarEstadoPago, onBorrarLiquidacion, currentUser }) {
   const anioActual = today().slice(0, 4);
+  const [pestana, setPestana] = useState("liquidar");
   const [anio, setAnio] = useState(anioActual);
-  const [semestre, setSemestre] = useState(Number(today().slice(5, 7)) <= 6 ? "1" : "2");
   const [corte, setCorte] = useState(today());
   const [tipo, setTipo] = useState("");
   const [area, setArea] = useState("");
   const [empresa, setEmpresa] = useState("");
   const [busqueda, setBusqueda] = useState("");
-  const [guardando, setGuardando] = useState("");
-  const [mensaje, setMensaje] = useState("");
-  // (2026-12-21, a pedido de Fredy) Qué conceptos se van a pagar: lo desmarcado no suma ni sale en la tabla ni en el Excel. Cesantías viene
-  // desmarcada porque se consigna al fondo (no se paga con esta cuenta).
-  const [incluir, setIncluir] = useState({ prima: true, intereses: true, cesantias: false, vacaciones: true });
-  const conceptosVisibles = useMemo(() => CONCEPTOS.filter(({ k }) => incluir[k]), [incluir]);
+  const [queLiq, setQueLiq] = useState({ p1: true, p2: true, int: true, ces: true, vac: true });
+  const [sel, setSel] = useState({});
+  const [detalle, setDetalle] = useState(null); // { t, fila, cual: "vac"|"nc" }
+  const [confirmando, setConfirmando] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [borrar, setBorrar] = useState(null);
+  const [mensaje, setMensaje] = useState({ ok: true, texto: "" });
 
   const aniosOpc = Array.from({ length: 4 }, (_, i) => String(Number(anioActual) - i));
-  const iniPrima = semestre === "1" ? `${anio}-01-01` : `${anio}-07-01`;
-  const finPrima = semestre === "1" ? `${anio}-06-30` : `${anio}-12-31`;
-  const periodoPrima = `${anio}-S${semestre}`;
-  const hayCorteParcial = corte < finPrima || corte < `${anio}-12-31`;
+  const activosConc = ORDEN.filter((k) => queLiq[k]);
+  const hayVac = activosConc.includes("vac");
 
-  const activos = useMemo(
+  const personas = useMemo(
     () => (trabajadores || []).filter((t) => TIPOS_NOMINA_LIQUIDABLES.includes(t.tipoNomina) && t.activo !== false),
     [trabajadores]
   );
-  const sinIngreso = activos.filter((t) => !t.fechaIngreso);
-  const areasOpc = useMemo(() => [...new Set(activos.map((t) => t.area || "Sin asignar"))].sort(), [activos]);
-  const pagadasMap = useMemo(() => new Map((pagadas || []).map((p) => [p.id, p])), [pagadas]);
+  const sinIngreso = personas.filter((t) => !t.fechaIngreso);
+  const areasOpc = useMemo(() => [...new Set(personas.map((t) => t.area || "Sin asignar"))].sort(), [personas]);
 
-  // Cálculo (pesado) solo cuando cambian los datos o el periodo; los filtros de lista se aplican después.
+  // Claves de lo ya liquidado (y vacaciones ya liquidadas por persona, para no volver a pagarlas en otra fecha de corte).
+  const liquidadas = useMemo(() => {
+    const m = new Map();
+    (liquidaciones || []).forEach((l) => (l.items || []).forEach((i) => m.set(i.clave, { monto: Number(i.monto) || 0, liq: l })));
+    return m;
+  }, [liquidaciones]);
+
   const filasCalculo = useMemo(() => {
-    return activos.filter((t) => t.fechaIngreso).map((t) => {
-      const p = calcularTramo(t, iniPrima, finPrima, corte, ausencias, faltas, areasNomina, turnos);
+    return personas.filter((t) => t.fechaIngreso).map((t) => {
+      const p1 = calcularTramo(t, `${anio}-01-01`, `${anio}-06-30`, corte, ausencias, faltas, areasNomina, turnos);
+      const p2 = calcularTramo(t, `${anio}-07-01`, `${anio}-12-31`, corte, ausencias, faltas, areasNomina, turnos);
       const c = calcularTramo(t, `${anio}-01-01`, `${anio}-12-31`, corte, ausencias, faltas, areasNomina, turnos);
-      let vac = 0;
+      let vacRes = null;
       try {
-        vac = calcularLiquidacionRetiro(t, corte, ausencias, faltas, areasNomina, turnos, (liquidacionesRetiro || []).filter((l) => l.trabajadorId === t.id))?.vacaciones || 0;
+        vacRes = calcularLiquidacionRetiro(t, corte, ausencias, faltas, areasNomina, turnos, (liquidacionesRetiro || []).filter((l) => l.trabajadorId === t.id));
       } catch (e) {
-        vac = 0;
+        vacRes = null;
       }
+      const claves = {};
+      ORDEN.forEach((k) => { claves[k] = `${t.id}__${k}__${periodoDe(k, anio, corte)}`; });
+      // Vacaciones ya liquidadas antes (otra fecha de corte): se restan para no pagarlas dos veces.
+      let vacYaLiq = 0;
+      (liquidaciones || []).forEach((l) => { if (l.trabajadorId === t.id) (l.items || []).forEach((i) => { if (i.k === "vac" && i.clave !== claves.vac) vacYaLiq += Number(i.monto) || 0; }); });
+      const sueldoDia = (Number(t.sueldo) || 0) / 30;
+      const tomados = (vacRes?.diasVacacionesTomados || 0) + (vacRes?.diasVacacionesPagadasAntes || 0);
+      const vacFechas = (ausencias || [])
+        .filter((a) => a.trabajadorId === t.id && a.motivo === "Vacaciones" && a.fechaInicio <= corte)
+        .sort((a, b) => a.fechaInicio.localeCompare(b.fechaInicio))
+        .map((a) => `${fmtFechaISO(a.fechaInicio)} – ${fmtFechaISO(a.fechaFin)}`);
+      const noContadosDetalle = [
+        ...(ausencias || [])
+          .filter((a) => a.trabajadorId === t.id && MOTIVOS_NO_CONTADOS.includes(a.motivo) && a.fechaInicio <= `${anio}-12-31` && a.fechaFin >= `${anio}-01-01`)
+          .map((a) => `${a.motivo} ${fmtFechaISO(a.fechaInicio)} – ${fmtFechaISO(a.fechaFin)}`),
+        ...((c?.fechasSinJustificar || []).length ? [`Sin justificar: ${(c.fechasSinJustificar || []).map((f) => fmtFechaISO(typeof f === "string" ? f : f?.fecha || "")).join(", ")}`] : []),
+      ];
       return {
-        t,
-        valores: { prima: redondo(p?.prima), intereses: redondo(c?.intereses), cesantias: redondo(c?.cesantias), vacaciones: redondo(vac) },
-        claves: { prima: `${t.id}__prima__${periodoPrima}`, intereses: `${t.id}__intereses__${anio}`, cesantias: `${t.id}__cesantias__${anio}`, vacaciones: `${t.id}__vacaciones__${corte}` },
+        t, claves,
+        valores: {
+          p1: redondo(p1?.prima), p2: redondo(p2?.prima), int: redondo(c?.intereses), ces: redondo(c?.cesantias),
+          vac: redondo(Math.max(0, (vacRes?.vacaciones || 0) - vacYaLiq)),
+        },
+        vac: { ganados: vacRes?.diasVacacionesGanados || 0, tomados, pendientes: Math.max(0, (vacRes?.diasVacacionesGanados || 0) - tomados), valorTomado: redondo(sueldoDia * tomados), exceso: (vacRes?.diasVacacionesExceso || 0) > 0, fechas: vacFechas },
+        noContados: (c?.diasLicenciaNoRemunerada || 0) + (c?.diasSinJustificar || 0),
+        noContadosDetalle,
       };
     });
-  }, [activos, iniPrima, finPrima, corte, anio, periodoPrima, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro]);
+  }, [personas, anio, corte, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro, liquidaciones]);
 
   const filas = useMemo(() => {
     const q = normalizarNombreParaComparar(busqueda);
@@ -87,184 +145,321 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
       .sort((a, b) => (a.t.nombre || "").localeCompare(b.t.nombre || "", "es"));
   }, [filasCalculo, tipo, area, empresa, busqueda]);
 
-  const esPagada = (clave) => !!pagadasMap.get(clave)?.pagado;
-  // porPagar muestra cada concepto (para las tarjetas); total y pagado cuentan solo los conceptos marcados.
-  const totales = useMemo(() => {
-    const porPagar = { prima: 0, intereses: 0, cesantias: 0, vacaciones: 0 };
-    let pagado = 0;
-    filas.forEach((f) => {
-      CONCEPTOS.forEach(({ k }) => {
-        const doc = pagadasMap.get(f.claves[k]);
-        if (doc?.pagado) { if (incluir[k]) pagado += Number(doc.monto) || 0; } else porPagar[k] += f.valores[k];
-      });
-    });
-    const total = CONCEPTOS.reduce((s, { k }) => s + (incluir[k] ? porPagar[k] : 0), 0);
-    return { porPagar, pagado, total };
-  }, [filas, pagadasMap, incluir]);
+  const valorCelda = (f, k) => (liquidadas.has(f.claves[k]) ? liquidadas.get(f.claves[k]).monto : f.valores[k]);
+  const porLiquidarFila = (f) => activosConc.reduce((s, k) => s + (liquidadas.has(f.claves[k]) ? 0 : f.valores[k]), 0);
+  const seleccionadas = filas.filter((f) => sel[f.t.id] && porLiquidarFila(f) > 0);
+  const totalSel = seleccionadas.reduce((s, f) => s + porLiquidarFila(f), 0);
+  const totalTabla = filas.reduce((s, f) => s + porLiquidarFila(f), 0);
+  const totalLiquidado = (liquidaciones || []).filter((l) => String(l.anio) === String(anio)).reduce((s, l) => s + (Number(l.total) || 0), 0);
 
-  async function alternar(f, k) {
-    const clave = f.claves[k];
-    if (!f.valores[k]) return;
-    setGuardando(clave);
-    setMensaje("");
+  function alternarConcepto(k) { setQueLiq((p) => ({ ...p, [k]: !p[k] })); setSel({}); }
+  function poner(on) { setQueLiq({ p1: on, p2: on, int: on, ces: on, vac: on }); setSel({}); }
+  function elegirTodos() {
+    const nuevo = {};
+    filas.forEach((f) => { if (porLiquidarFila(f) > 0) nuevo[f.t.id] = true; });
+    setSel(nuevo);
+  }
+
+  async function liquidar() {
+    setGuardando(true);
+    setMensaje({ ok: true, texto: "" });
     try {
-      const ahora = new Date().toISOString();
       const quien = currentUser?.name || currentUser?.username || "";
-      if (esPagada(clave)) {
-        await onMarcarPagada({ id: clave, pagado: false, desmarcadoPor: quien, desmarcadoEn: ahora });
-      } else {
-        await onMarcarPagada({
-          id: clave, trabajadorId: f.t.id, nombre: f.t.nombre, concepto: k,
-          periodo: k === "prima" ? periodoPrima : k === "vacaciones" ? corte : anio,
-          monto: f.valores[k], pagado: true, pagadoPor: quien, pagadoEn: ahora, fechaPago: today(),
+      const ahora = new Date().toISOString();
+      let n = 0;
+      for (const f of seleccionadas) {
+        const items = activosConc.filter((k) => !liquidadas.has(f.claves[k]) && f.valores[k] > 0)
+          .map((k) => ({ k, label: ETQ[k], periodo: periodoDe(k, anio, corte), textoPeriodo: textoPeriodo(k, anio, corte), clave: f.claves[k], monto: f.valores[k] }));
+        if (!items.length) continue;
+        const conVac = items.some((i) => i.k === "vac");
+        await onGuardarLiquidacion({
+          id: uid(), trabajadorId: f.t.id, nombre: f.t.nombre, cedula: f.t.cedula || "", area: f.t.area || "Sin asignar", tipoNomina: f.t.tipoNomina, empleador: f.t.empleador || "",
+          fechaIngreso: f.t.fechaIngreso, anio: Number(anio), fechaCorte: corte, items, total: items.reduce((s, i) => s + i.monto, 0),
+          vacGanados: conVac ? f.vac.ganados : null, vacTomados: conVac ? f.vac.tomados : null, vacValorTomado: conVac ? f.vac.valorTomado : null, vacFechas: conVac ? f.vac.fechas : [],
+          diasNoContados: f.noContados, noContadosDetalle: f.noContadosDetalle,
+          estadoPago: "no_pagada", generadaEn: ahora, generadaPor: quien,
         });
+        n++;
       }
+      setSel({});
+      setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidación(es). Míralas en la pestaña «Liquidaciones guardadas».` });
     } catch (err) {
-      setMensaje(`No se pudo guardar: ${err?.message || err}. Revisa tu conexión e inténtalo de nuevo.`);
+      setMensaje({ ok: false, texto: `No se pudo terminar: ${err?.message || err}. Revisa la pestaña «Liquidaciones guardadas»: puede haber quedado alguna ya guardada.` });
     } finally {
-      setGuardando("");
+      setGuardando(false);
+      setConfirmando(false);
     }
   }
 
   async function descargarExcel() {
     const XLSX = await import("xlsx");
-    const estado = (f, k) => (esPagada(f.claves[k]) ? "Pagado" : f.valores[k] ? "Por pagar" : "");
-    const etiqueta = { prima: "Prima", intereses: "Intereses cesantías", cesantias: "Cesantías", vacaciones: "Vacaciones" };
-    const encConceptos = conceptosVisibles.flatMap(({ k }) => [etiqueta[k], `Estado ${etiqueta[k].toLowerCase()}`]);
+    const enc = [...activosConc.map((k) => ETQ[k]), ...(hayVac ? ["Vac. ganadas (días)", "Vac. tomadas (días)"] : [])];
     const aoa = [
       ["Prestaciones a pagar"],
-      [`Prima ${semestre === "1" ? "1er" : "2do"} semestre ${anio} · Intereses y cesantías ${anio} · Vacaciones a ${fmtFechaISO(corte)} · Incluye: ${conceptosVisibles.map(({ label }) => label).join(", ") || "nada"}`],
+      [`Año ${anio} · corte ${fmtFechaISO(corte)} · ${activosConc.map((k) => ETQ[k]).join(", ") || "nada"}`],
       [],
-      ["Trabajador", "Cédula", "Área", "Tipo nómina", "Empresa", "Ingreso", ...encConceptos, "Total por pagar"],
+      ["Trabajador", "Cédula", "Área", "Tipo nómina", "Empresa", "Ingreso", ...enc, "Días no contados", "Por liquidar"],
       ...filas.map((f) => [
         f.t.nombre, f.t.cedula || "", f.t.area || "Sin asignar", f.t.tipoNomina, f.t.empleador || "", f.t.fechaIngreso,
-        ...conceptosVisibles.flatMap(({ k }) => [f.valores[k], estado(f, k)]),
-        conceptosVisibles.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0),
+        ...activosConc.map((k) => (liquidadas.has(f.claves[k]) ? "liquidada" : f.valores[k])),
+        ...(hayVac ? [Math.round(f.vac.ganados * 10) / 10, Math.round(f.vac.tomados * 10) / 10] : []),
+        f.noContados, porLiquidarFila(f),
       ]),
-      ["TOTAL POR PAGAR", "", "", "", "", "", ...conceptosVisibles.flatMap(({ k }) => [totales.porPagar[k], ""]), totales.total],
+      ["TOTAL POR LIQUIDAR", "", "", "", "", "", ...activosConc.map((k) => filas.reduce((s, f) => s + (liquidadas.has(f.claves[k]) ? 0 : f.valores[k]), 0)), ...(hayVac ? ["", ""] : []), "", totalTabla],
     ];
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = [{ wch: 38 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, ...conceptosVisibles.flatMap(() => [{ wch: 16 }, { wch: 11 }]), { wch: 16 }];
+    ws["!cols"] = [{ wch: 38 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, ...enc.map(() => ({ wch: 16 })), { wch: 14 }, { wch: 16 }];
     XLSX.utils.book_append_sheet(wb, ws, "Prestaciones");
-    XLSX.writeFile(wb, `prestaciones-a-pagar_${anio}-S${semestre}.xlsx`);
+    XLSX.writeFile(wb, `prestaciones-a-pagar_${anio}.xlsx`);
   }
 
   const selectStyle = { width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 14, color: C.ink, background: C.white, fontFamily: "inherit" };
   const tile = (titulo, valor, color, bg, sub) => (
-    <div style={{ background: bg, border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 16px", minWidth: 170 }}>
+    <div style={{ background: bg, border: `1px solid ${C.border}`, borderRadius: 12, padding: "10px 14px", minWidth: 160 }}>
       <div style={{ fontSize: 11, fontWeight: 700, color: C.slate }}>{titulo}</div>
-      <div style={{ fontSize: 22, fontWeight: 800, color }}>{fmtMoney(valor)}</div>
+      <div style={{ fontSize: 20, fontWeight: 800, color }}>{fmtMoney(valor)}</div>
       {sub && <div style={{ fontSize: 11, color: C.slate }}>{sub}</div>}
     </div>
   );
-  const celda = (f, k) => {
-    const v = f.valores[k];
-    const clave = f.claves[k];
-    const paga = esPagada(clave);
-    if (!v && !paga) return <span style={{ color: C.slate }}>—</span>;
-    return (
-      <span
-        role="button"
-        tabIndex={0}
-        aria-pressed={paga}
-        onClick={() => guardando !== clave && alternar(f, k)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (guardando !== clave) alternar(f, k); } }}
-        title={paga ? `Pagado el ${fmtFechaISO(pagadasMap.get(clave)?.fechaPago)} — clic para desmarcar` : "Clic para marcar como pagado"}
-        style={{
-          cursor: "pointer", display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, opacity: guardando === clave ? 0.5 : 1,
-          background: paga ? C.greenBg : "transparent", color: paga ? C.green : C.ink, border: `1px solid ${paga ? C.green : C.border}`,
-        }}
-      >
-        {paga ? "✓ " : ""}{fmtMoney(paga ? pagadasMap.get(clave)?.monto : v)}
-      </span>
-    );
-  };
+  const pill = (k, label, on, onClick, suave) => (
+    <button
+      key={k}
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      style={{
+        fontFamily: "inherit", fontWeight: 800, fontSize: 13, padding: "7px 14px", borderRadius: 99, cursor: "pointer", display: "inline-flex", gap: 7, alignItems: "center",
+        border: `1.5px ${suave ? "dashed" : "solid"} ${on ? C.ink : C.border}`, background: on ? C.ink : suave ? "transparent" : C.white, color: on ? "#fff" : C.slate,
+      }}
+    >
+      {!suave && <span style={{ width: 15, height: 15, borderRadius: "50%", border: `1.5px solid ${on ? "#fff" : C.border}`, background: on ? "#fff" : "transparent", color: C.ink, fontSize: 10, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>{on ? "✓" : ""}</span>}
+      {label}
+    </button>
+  );
+  const enlace = (texto, onClick) => (
+    <span role="button" tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }} style={{ color: C.blue, fontWeight: 800, cursor: "pointer", textDecoration: "underline dotted" }}>{texto}</span>
+  );
+  const th = (txt, der) => <th style={{ padding: "9px 10px", color: "#fff", textAlign: der ? "right" : "left", fontWeight: 700, fontSize: 10.5, whiteSpace: "nowrap" }}>{txt}</th>;
+  const td = { padding: "7px 10px", whiteSpace: "nowrap", verticalAlign: "top" };
+
+  const guardadas = [...(liquidaciones || [])].sort((a, b) => (b.generadaEn || "").localeCompare(a.generadaEn || ""));
+  const totalPagadoG = guardadas.filter((l) => l.estadoPago === "pagada").reduce((s, l) => s + (Number(l.total) || 0), 0);
+  const totalPorPagarG = guardadas.filter((l) => l.estadoPago !== "pagada").reduce((s, l) => s + (Number(l.total) || 0), 0);
 
   return (
     <div>
       <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 4 }}>Prestaciones a pagar</div>
-      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 14, maxWidth: 820 }}>
-        Para los trabajadores activos: cuánto se debe de prima (por semestre), intereses de cesantías y cesantías (por año) y vacaciones pendientes. Marca cada valor como pagado con un clic.
-        Cuenta de referencia con la fórmula de Liquidación de Trabajador; confírmala con tu contador (no soy contador ni abogado).
+      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 14, maxWidth: 840 }}>
+        Para los trabajadores activos (que no se retiran): elige personas y conceptos, mira lo que ya tomaron de vacaciones y liquídalos. Cuenta de referencia con la fórmula de Liquidación de Trabajador; confírmala con tu contador (no soy contador ni abogado).
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, maxWidth: 1000, marginBottom: 10 }}>
-        <Field label="Año">
-          <select value={anio} onChange={(e) => setAnio(e.target.value)} aria-label="Año" style={selectStyle}>{aniosOpc.map((a) => <option key={a} value={a}>{a}</option>)}</select>
-        </Field>
-        <Field label="Semestre (prima)">
-          <select value={semestre} onChange={(e) => setSemestre(e.target.value)} aria-label="Semestre" style={selectStyle}>
-            <option value="1">1.º · ene–jun (vence 30 jun)</option>
-            <option value="2">2.º · jul–dic (vence 20 dic)</option>
-          </select>
-        </Field>
-        <Field label="Calcular hasta (fecha de corte)"><FInput type="date" value={corte} onChange={setCorte} /></Field>
-        <Field label="Tipo de nómina"><FSel value={tipo} onChange={setTipo} options={TIPOS_NOMINA_LIQUIDABLES} placeholder="Todos" /></Field>
-        <Field label="Área"><FSel value={area} onChange={setArea} options={areasOpc} placeholder="Todas" /></Field>
-        <Field label="Empresa"><FSel value={empresa} onChange={setEmpresa} options={[{ value: "YANKO", label: "Yanko" }, { value: "INDUTEX", label: "Indutex" }]} placeholder="Todas" /></Field>
-        <Field label="Buscar"><FInput icon="🔍" value={busqueda} onChange={setBusqueda} placeholder="Nombre…" /></Field>
-      </div>
-      <div role="group" aria-label="Qué se va a pagar" style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginBottom: 12, padding: "8px 12px", border: `1px solid ${C.border}`, borderRadius: 10, background: C.white, maxWidth: 820 }}>
-        <span style={{ fontSize: 12, fontWeight: 800, color: C.slate }}>Incluir en el pago:</span>
-        {CONCEPTOS.map(({ k, label }) => (
-          <label key={k} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, fontWeight: 700, cursor: "pointer", color: incluir[k] ? C.ink : C.slate }}>
-            <input type="checkbox" checked={!!incluir[k]} onChange={(e) => setIncluir((p) => ({ ...p, [k]: e.target.checked }))} />
-            {label}
-          </label>
+      <div role="tablist" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+        {[["liquidar", "1. Liquidar"], ["guardadas", `2. Liquidaciones guardadas${guardadas.length ? ` (${guardadas.length})` : ""}`]].map(([k, t]) => (
+          <button key={k} role="tab" aria-selected={pestana === k} onClick={() => setPestana(k)} style={{ fontFamily: "inherit", fontWeight: 800, fontSize: 13, padding: "8px 14px", borderRadius: 10, cursor: "pointer", background: C.white, color: C.ink, border: `1.5px solid ${pestana === k ? C.ink : C.border}` }}>{t}</button>
         ))}
-        {!incluir.cesantias && <span style={{ fontSize: 11.5, color: C.slate }}>Las cesantías se consignan al fondo; no cuentan en «Por pagar».</span>}
       </div>
-      {hayCorteParcial && (
-        <div style={{ fontSize: 12, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px", marginBottom: 12, maxWidth: 820 }}>
-          La fecha de corte ({fmtFechaISO(corte)}) es anterior al fin del periodo: los valores cuentan solo hasta esa fecha. Para el valor completo, pon el 31 de diciembre (o el fin del semestre).
-        </div>
-      )}
-      {sinIngreso.length > 0 && (
-        <div style={{ fontSize: 12, color: C.red, background: C.redBg, border: `1px solid ${C.red}`, borderRadius: 8, padding: "7px 12px", marginBottom: 12, maxWidth: 820 }}>
-          {sinIngreso.length} trabajador(es) sin fecha de ingreso no se calculan: {sinIngreso.slice(0, 6).map((t) => t.nombre).join(", ")}{sinIngreso.length > 6 ? "…" : ""}.
-        </div>
-      )}
-      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        {tile("Total por pagar", totales.total, C.red, C.redBg, `${filas.length} trabajador(es)`)}
-        {tile("Ya pagado (marcado)", totales.pagado, C.green, C.greenBg)}
-        {tile(`Prima ${semestre === "1" ? "1.er" : "2.º"} sem.`, totales.porPagar.prima, C.ink, C.white)}
-        {tile("Intereses cesantías", totales.porPagar.intereses, C.ink, C.white, `Pagar a más tardar 31 ene ${Number(anio) + 1}`)}
-        {tile("Cesantías", totales.porPagar.cesantias, C.ink, C.white, `Consignar al fondo antes del 14 feb ${Number(anio) + 1}`)}
-        {tile("Vacaciones pendientes", totales.porPagar.vacaciones, C.ink, C.white, `A ${fmtFechaISO(corte)}`)}
-      </div>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
-        <Btn variant="secondary" disabled={!filas.length} onClick={descargarExcel}>📊 Descargar Excel</Btn>
-        {mensaje && <span style={{ fontSize: 12.5, color: C.red, fontWeight: 600 }}>{mensaje}</span>}
-      </div>
-      <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-          <thead>
-            <tr style={{ background: C.ink }}>
-              {["Trabajador", "Área", "Tipo", "Ingreso", ...conceptosVisibles.map(({ k, label }) => (k === "prima" ? `Prima ${semestre === "1" ? "1.er" : "2.º"} sem.` : label)), "Por pagar"].map((h, i) => (
-                <th key={h} style={{ padding: "9px 12px", color: "#fff", textAlign: i >= 4 ? "right" : "left", fontWeight: 700, fontSize: 10, whiteSpace: "nowrap" }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {filas.length === 0 && (
-              <tr><td colSpan={5 + conceptosVisibles.length} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
-            )}
-            {filas.map((f, i) => {
-              const porPagar = conceptosVisibles.reduce((s, { k }) => s + (esPagada(f.claves[k]) ? 0 : f.valores[k]), 0);
-              return (
-                <tr key={f.t.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
-                  <td style={{ padding: "7px 12px", whiteSpace: "nowrap", fontWeight: 600 }}>{f.t.nombre}</td>
-                  <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{f.t.area || "Sin asignar"}</td>
-                  <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{f.t.tipoNomina}</td>
-                  <td style={{ padding: "7px 12px", whiteSpace: "nowrap" }}>{fmtFechaISO(f.t.fechaIngreso)}</td>
-                  {conceptosVisibles.map(({ k }) => <td key={k} style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap" }}>{celda(f, k)}</td>)}
-                  <td style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 800, color: porPagar ? C.red : C.green }}>{porPagar ? fmtMoney(porPagar) : "✓ al día"}</td>
+
+      {pestana === "liquidar" && (
+        <div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, maxWidth: 1000, marginBottom: 10 }}>
+            <Field label="Año">
+              <select value={anio} onChange={(e) => { setAnio(e.target.value); setSel({}); }} aria-label="Año" style={selectStyle}>{aniosOpc.map((a) => <option key={a} value={a}>{a}</option>)}</select>
+            </Field>
+            <Field label="Calcular hasta (fecha de corte)"><FInput type="date" value={corte} onChange={(v) => { setCorte(v); setSel({}); }} /></Field>
+            <Field label="Tipo de nómina"><FSel value={tipo} onChange={setTipo} options={TIPOS_NOMINA_LIQUIDABLES} placeholder="Todos" /></Field>
+            <Field label="Área"><FSel value={area} onChange={setArea} options={areasOpc} placeholder="Todas" /></Field>
+            <Field label="Empresa"><FSel value={empresa} onChange={setEmpresa} options={[{ value: "YANKO", label: "Yanko" }, { value: "INDUTEX", label: "Indutex" }]} placeholder="Todas" /></Field>
+            <Field label="Buscar"><FInput icon="🔍" value={busqueda} onChange={setBusqueda} placeholder="Nombre…" /></Field>
+          </div>
+
+          <div role="group" aria-label="Qué liquidar" style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 12px", marginBottom: 10, maxWidth: 900 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: C.slate, marginBottom: 8 }}>Qué liquidar <span style={{ fontWeight: 600 }}>(toca para marcar o quitar; puedes combinar)</span></div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: C.slate }}>PRIMA</span>
+              {pill("p1", "1.er semestre", !!queLiq.p1, () => alternarConcepto("p1"))}
+              {pill("p2", "2.º semestre", !!queLiq.p2, () => alternarConcepto("p2"))}
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: C.slate, marginLeft: 8 }}>AÑO</span>
+              {pill("int", "Intereses", !!queLiq.int, () => alternarConcepto("int"))}
+              {pill("ces", "Cesantías", !!queLiq.ces, () => alternarConcepto("ces"))}
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: C.slate, marginLeft: 8 }}>VACACIONES</span>
+              {pill("vac", "Pendientes", !!queLiq.vac, () => alternarConcepto("vac"))}
+              {pill("todo", "Todo", false, () => poner(true), true)}
+              {pill("nada", "Ninguno", false, () => poner(false), true)}
+            </div>
+            <div style={{ fontSize: 11, color: C.slate, marginTop: 8 }}>
+              {activosConc.length ? activosConc.map((k) => ({
+                p1: "Prima 1.er sem.: vence el 30 de junio.", p2: "Prima 2.º sem.: vence el 20 de diciembre.", int: `Intereses: a más tardar el 31 de enero de ${Number(anio) + 1}.`,
+                ces: `Cesantías: se consignan al fondo antes del 14 de febrero de ${Number(anio) + 1}.`, vac: "Vacaciones: ganadas menos las ya tomadas según ATLAS.",
+              }[k])).join(" · ") : "Marca al menos un concepto."}
+            </div>
+          </div>
+
+          {corte < `${anio}-12-31` && (
+            <div style={{ fontSize: 12, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px", marginBottom: 10, maxWidth: 900 }}>
+              La fecha de corte ({fmtFechaISO(corte)}) es anterior al fin del año: los valores cuentan solo hasta esa fecha. Para el valor completo, pon el 31 de diciembre.
+            </div>
+          )}
+          {sinIngreso.length > 0 && (
+            <div style={{ fontSize: 12, color: C.red, background: C.redBg, border: `1px solid ${C.red}`, borderRadius: 8, padding: "7px 12px", marginBottom: 10, maxWidth: 900 }}>
+              {sinIngreso.length} trabajador(es) sin fecha de ingreso no se calculan: {sinIngreso.slice(0, 6).map((t) => t.nombre).join(", ")}{sinIngreso.length > 6 ? "…" : ""}.
+            </div>
+          )}
+
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
+            {tile("Seleccionado para liquidar", totalSel, C.red, C.redBg, `${seleccionadas.length} ${seleccionadas.length === 1 ? "persona" : "personas"}`)}
+            {tile("Total de la tabla (sin liquidar)", totalTabla, C.ink, C.white, `${filas.length} trabajador(es)`)}
+            {tile(`Ya liquidado ${anio}`, totalLiquidado, C.green, C.greenBg)}
+          </div>
+
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+            <Btn variant="secondary" onClick={elegirTodos}>Elegir todos</Btn>
+            <Btn variant="success" disabled={!seleccionadas.length || guardando || !activosConc.length} onClick={() => setConfirmando(true)}>{seleccionadas.length ? `Liquidar ${seleccionadas.length} seleccionado${seleccionadas.length > 1 ? "s" : ""}` : "Liquidar seleccionados"}</Btn>
+            <Btn variant="secondary" disabled={!filas.length} onClick={descargarExcel}>📊 Descargar Excel</Btn>
+            {mensaje.texto && <span style={{ fontSize: 12.5, fontWeight: 700, color: mensaje.ok ? C.green : C.red }}>{mensaje.texto}</span>}
+          </div>
+
+          <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: C.ink }}>
+                  <th style={{ padding: "9px 10px", width: 30 }} />
+                  {th("Trabajador")}{th("Área")}{th("Ingreso")}
+                  {activosConc.map((k) => <th key={k} style={{ padding: "9px 10px", color: "#fff", textAlign: "right", fontWeight: 700, fontSize: 10.5, whiteSpace: "nowrap" }}>{ETQ[k]}</th>)}
+                  {hayVac && th("Vacaciones ganadas / tomadas")}
+                  {th("Días no contados", true)}{th("Por liquidar", true)}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody>
+                {filas.length === 0 && (
+                  <tr><td colSpan={7 + activosConc.length} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
+                )}
+                {filas.map((f, i) => {
+                  const por = porLiquidarFila(f);
+                  return (
+                    <tr key={f.t.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
+                      <td style={td}><input type="checkbox" aria-label={`Elegir a ${f.t.nombre}`} checked={!!sel[f.t.id] && por > 0} disabled={por <= 0} onChange={(e) => setSel((p) => ({ ...p, [f.t.id]: e.target.checked }))} /></td>
+                      <td style={{ ...td, fontWeight: 700 }}>{f.t.nombre}</td>
+                      <td style={td}>{f.t.area || "Sin asignar"}</td>
+                      <td style={td}>{fmtFechaISO(f.t.fechaIngreso)}</td>
+                      {activosConc.map((k) => {
+                        const ya = liquidadas.has(f.claves[k]);
+                        const v = valorCelda(f, k);
+                        return (
+                          <td key={k} style={{ ...td, textAlign: "right" }}>
+                            {!v && !ya ? <span style={{ color: C.slate }}>—</span> : ya
+                              ? <span><span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, background: C.greenBg, color: C.green, border: `1px solid ${C.green}` }}>✓ liquidada</span><div style={{ fontSize: 10.5, color: C.slate, fontWeight: 600 }}>{fmtMoney(v)}</div></span>
+                              : <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, border: `1px solid ${C.border}`, background: C.white }}>{fmtMoney(v)}</span>}
+                          </td>
+                        );
+                      })}
+                      {hayVac && (
+                        <td style={td}>
+                          {dec1(f.vac.ganados)} gan. · {enlace(`${dec1(f.vac.tomados)} tomadas`, () => setDetalle({ f, cual: "vac" }))} · {dec1(f.vac.pendientes)} pend.
+                          {f.vac.exceso && <span style={{ color: C.amber, fontWeight: 800 }}> ⚠ excede</span>}
+                          <div style={{ fontSize: 10.5, color: C.slate, fontWeight: 600 }}>descuenta {fmtMoney(f.vac.valorTomado)} → paga {fmtMoney(valorCelda(f, "vac"))}</div>
+                        </td>
+                      )}
+                      <td style={{ ...td, textAlign: "right" }}>{f.noContados ? enlace(`${dec1(f.noContados)} días`, () => setDetalle({ f, cual: "nc" })) : "0"}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800, color: por ? C.red : C.green }}>{por ? fmtMoney(por) : "✓ al día"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ fontSize: 12, color: C.slate, marginTop: 10, maxWidth: 900 }}>
+            «Días no contados» son los días que restan antigüedad (licencia no remunerada, suspensión de contrato y días sin justificar) y bajan prima, cesantías e intereses. Las vacaciones tomadas se descuentan de las ganadas.
+          </div>
+        </div>
+      )}
+
+      {pestana === "guardadas" && (
+        <div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+            {tile("Total pagado", totalPagadoG, C.green, C.greenBg)}
+            {tile("Total por pagar", totalPorPagarG, C.red, C.redBg)}
+          </div>
+          {guardadas.length === 0 ? (
+            <div style={{ textAlign: "center", padding: 40, color: C.slate, fontSize: 13 }}>Aún no hay liquidaciones guardadas. Liquida a alguien en la pestaña 1.</div>
+          ) : (
+            <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead><tr style={{ background: C.ink }}>{th("Trabajador")}{th("Área")}{th("Qué se liquidó")}{th("Total", true)}{th("Estado")}{th("Liquidada")}{th("")}</tr></thead>
+                <tbody>
+                  {guardadas.map((l, i) => (
+                    <tr key={l.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
+                      <td style={{ ...td, fontWeight: 700 }}>{l.nombre}</td>
+                      <td style={td}>{l.area}</td>
+                      <td style={td}>{(l.items || []).map((x) => `${x.label} (${x.textoPeriodo})`).join(" · ")}</td>
+                      <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmtMoney(l.total)}</td>
+                      <td style={td}>
+                        <span
+                          role="button" tabIndex={0}
+                          onClick={() => onCambiarEstadoPago(l.id, l.estadoPago === "pagada" ? "no_pagada" : "pagada")}
+                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCambiarEstadoPago(l.id, l.estadoPago === "pagada" ? "no_pagada" : "pagada"); } }}
+                          title="Clic para cambiar el estado"
+                          style={{ cursor: "pointer", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: l.estadoPago === "pagada" ? C.greenBg : C.redBg, color: l.estadoPago === "pagada" ? C.green : C.red }}
+                        >{l.estadoPago === "pagada" ? "PAGADA" : "NO PAGADA"}</span>
+                      </td>
+                      <td style={td}>{l.generadaEn ? new Date(l.generadaEn).toLocaleDateString("es-CO") : "—"}</td>
+                      <td style={td}>
+                        <span style={{ display: "flex", gap: 12 }}>
+                          {enlace("🖨 Recibo", () => { if (!abrirRecibo(l)) setMensaje({ ok: false, texto: "El navegador bloqueó la ventana del recibo. Permite las ventanas emergentes e inténtalo de nuevo." }); })}
+                          <span role="button" tabIndex={0} onClick={() => setBorrar(l)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setBorrar(l); } }} title="Borrar: lo liquidado vuelve a salir como pendiente" style={{ color: C.red, cursor: "pointer", fontWeight: 800 }}>🗑</span>
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {mensaje.texto && !mensaje.ok && <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, marginTop: 10 }}>{mensaje.texto}</div>}
+        </div>
+      )}
+
+      {detalle && detalle.cual === "vac" && (
+        <Modal title={`Vacaciones — ${detalle.f.t.nombre}`} onClose={() => setDetalle(null)} width={520}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <tbody>
+              <tr><td style={{ padding: "5px 0" }}>Días ganados (a la fecha de corte)</td><td style={{ textAlign: "right", fontWeight: 800 }}>{dec1(detalle.f.vac.ganados)}</td></tr>
+              <tr><td style={{ padding: "5px 0" }}>Días tomados según ATLAS</td><td style={{ textAlign: "right", fontWeight: 800 }}>{dec1(detalle.f.vac.tomados)}</td></tr>
+              <tr><td style={{ padding: "5px 0" }}>Pendientes</td><td style={{ textAlign: "right", fontWeight: 800 }}>{dec1(detalle.f.vac.pendientes)}</td></tr>
+              <tr><td style={{ padding: "5px 0" }}>Valor de lo ya tomado (se descuenta)</td><td style={{ textAlign: "right" }}>− {fmtMoney(detalle.f.vac.valorTomado)}</td></tr>
+              <tr><td style={{ padding: "5px 0", fontWeight: 800 }}>Vacaciones a pagar</td><td style={{ textAlign: "right", fontWeight: 800 }}>{fmtMoney(valorCelda(detalle.f, "vac"))}</td></tr>
+            </tbody>
+          </table>
+          <div style={{ marginTop: 10, fontSize: 12.5 }}><strong>Fechas tomadas:</strong><br />{detalle.f.vac.fechas.length ? detalle.f.vac.fechas.map((x) => <div key={x}>{x}</div>) : "No ha tomado vacaciones registradas en ATLAS."}</div>
+          {detalle.f.vac.exceso && <div style={{ marginTop: 10, fontSize: 12, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px" }}>Disfrutó más días de los que ganó: el adelanto no se descuenta (vacaciones queda en $0) pero se muestra.</div>}
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><Btn variant="secondary" onClick={() => setDetalle(null)}>Cerrar</Btn></div>
+        </Modal>
+      )}
+      {detalle && detalle.cual === "nc" && (
+        <Modal title={`Días no contados — ${detalle.f.t.nombre}`} onClose={() => setDetalle(null)} width={520}>
+          <div style={{ fontSize: 13 }}>{detalle.f.noContadosDetalle.length ? detalle.f.noContadosDetalle.map((x) => <div key={x}>{x}</div>) : "Sin detalle."}</div>
+          <div style={{ marginTop: 10, fontSize: 12, color: C.slate }}>Estos días restan antigüedad y bajan prima, cesantías e intereses del año {anio}.</div>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><Btn variant="secondary" onClick={() => setDetalle(null)}>Cerrar</Btn></div>
+        </Modal>
+      )}
+      {confirmando && (
+        <Modal title="Liquidar prestaciones" onClose={() => !guardando && setConfirmando(false)} width={520}>
+          <div style={{ fontSize: 14, marginBottom: 8 }}>Vas a liquidar a <strong>{seleccionadas.length}</strong> persona(s) por <strong>{fmtMoney(totalSel)}</strong>: {activosConc.map((k) => ETQ[k]).join(", ")}.</div>
+          <div style={{ fontSize: 12, color: C.slate, marginBottom: 14 }}>Se guarda una liquidación por persona, sin retirar a nadie. Lo liquidado queda «✓ liquidada» y no se vuelve a cobrar. Podrás cambiarla a Pagada, imprimir el recibo o borrarla.</div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" disabled={guardando} onClick={() => setConfirmando(false)}>Cancelar</Btn>
+            <Btn variant="success" disabled={guardando} onClick={liquidar}>{guardando ? "Guardando…" : "Sí, liquidar"}</Btn>
+          </div>
+        </Modal>
+      )}
+      {borrar && (
+        <Modal title="Borrar liquidación" onClose={() => setBorrar(null)} width={480}>
+          <div style={{ fontSize: 14, marginBottom: 16 }}>¿Borrar la liquidación de <strong>{borrar.nombre}</strong> por {fmtMoney(borrar.total)}? Lo que incluía vuelve a salir como pendiente. No se puede deshacer.</div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <Btn variant="secondary" onClick={() => setBorrar(null)}>Cancelar</Btn>
+            <Btn variant="danger" onClick={async () => { const l = borrar; setBorrar(null); try { await onBorrarLiquidacion(l.id); } catch (err) { setMensaje({ ok: false, texto: `No se pudo borrar: ${err?.message || err}` }); } }}>Sí, borrar</Btn>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
