@@ -18484,16 +18484,20 @@ function analizarRetirosHistoricos(filasHoja, trabajadoresExistentes, areasNomin
 async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores) {
   const XLSX = await import("xlsx-js-style");
   const rgb = (hex) => hex.replace("#", "");
-  const encabezados = ["Trabajador", "Cédula", "Tipo Nómina", "Área", "Fecha Ingreso", "Fecha Retiro", "Días Trabajados", "Días No Trabajados", "Días Vacaciones Tomadas", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total a Pagar", "Generada"];
+  const encabezados = ["Trabajador", "Cédula", "Tipo Nómina", "Área", "Fecha Ingreso", "Fecha Retiro", "Días Trabajados", "Días No Trabajados", "Días Vacaciones Tomadas", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total a Pagar", "Generada", "Estado", "Tipo de valor"];
   const idxTotal = encabezados.indexOf("Total a Pagar");
   const idxPrimerNumero = encabezados.indexOf("Días Trabajados");
-  const filas = [...(historial || [])]
-    .sort((a, b) => (b.generadaEn || "").localeCompare(a.generadaEn || ""))
+  // (2026-12-22, a pedido de Fredy) El Excel trae las MISMAS filas que la tabla del Historial: las liquidaciones guardadas y los retirados
+  // «falta liquidación» (esPendiente) con su monto ESTIMADO, en el mismo orden (por nombre).
+  const lista = [...(historial || [])].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"));
+  const idxEstimadas = lista.map((l, i) => (l.esPendiente ? i + 1 : -1)).filter((i) => i > 0);
+  const filas = lista
     .map((l) => {
       const trabajador = (trabajadores || []).find((t) => t.id === l.trabajadorId);
+      const pend = !!l.esPendiente;
       return [
         l.nombre || trabajador?.nombre || "",
-        trabajador?.cedula || "",
+        trabajador?.cedula || l.cedula || "",
         l.tipoNomina || "",
         l.area || "",
         l.fechaIngreso || "",
@@ -18505,8 +18509,10 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
         Number(l.intereses) || 0,
         Number(l.prima) || 0,
         Number(l.vacaciones) || 0,
-        Number(l.totalAPagar) || 0,
+        pend ? (l.totalEstimado == null ? "" : Number(l.totalEstimado) || 0) : Number(l.totalAPagar) || 0,
         l.generadaEn ? new Date(l.generadaEn).toLocaleString("es-CO") : "",
+        pend ? "Retirado · falta liquidación" : l.estadoPago === "pagada" ? "Pagada" : "No pagada",
+        pend ? (l.totalEstimado == null ? "Sin estimar" : "Estimado") : "Real",
       ];
     });
   const wsData = [encabezados, ...filas];
@@ -18525,8 +18531,9 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
         style.fill = { patternType: "solid", fgColor: { rgb: rgb(C.ink) } };
         style.alignment.horizontal = "center";
       } else if (c === idxTotal) {
-        style.fill = { patternType: "solid", fgColor: { rgb: rgb(C.greenBg) } };
-        style.font = { bold: true, color: { rgb: rgb(C.green) } };
+        const estimada = idxEstimadas.includes(r);
+        style.fill = { patternType: "solid", fgColor: { rgb: rgb(estimada ? C.amberBg : C.greenBg) } };
+        style.font = { bold: true, italic: estimada, color: { rgb: rgb(estimada ? C.amber : C.green) } };
         style.alignment.horizontal = "right";
       } else {
         style.fill = { patternType: "solid", fgColor: { rgb: r % 2 === 0 ? rgb(C.canvas) : "FFFFFF" } };
@@ -18958,7 +18965,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
     exportReciboLiquidacionRetiroHTML({ trabajador: trab, liquidacion: l });
   }
   async function descargarExcelHistorial() {
-    await exportarHistorialLiquidacionesRetiroExcel(historialFiltrado, trabajadores);
+    await exportarHistorialLiquidacionesRetiroExcel([...pendientesLiq, ...historialFiltrado], trabajadores);
   }
 
   function calcular() {
@@ -19191,7 +19198,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
                 <Btn small variant={empresaHistorialFiltro === "YANKO" ? "primary" : "secondary"} onClick={() => setEmpresaHistorialFiltro("YANKO")}>Yanko</Btn>
                 <Btn small variant={empresaHistorialFiltro === "INDUTEX" ? "primary" : "secondary"} onClick={() => setEmpresaHistorialFiltro("INDUTEX")}>Indutex</Btn>
               </div>
-              <Btn variant="secondary" small onClick={descargarExcelHistorial} disabled={historialFiltrado.length === 0}>📊 Descargar Excel</Btn>
+              <Btn variant="secondary" small onClick={descargarExcelHistorial} disabled={historialFiltrado.length === 0 && pendientesLiq.length === 0}>📊 Descargar Excel</Btn>
             </div>
           </div>
           {pendientesLiqTodos.length > 0 && (
