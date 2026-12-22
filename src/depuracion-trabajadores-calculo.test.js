@@ -1104,8 +1104,10 @@ test("falta liquidación: retiro de ATLAS sin liquidación guardada avisa el añ
   const d = docLiq([perLiq("Y|2022", "2022-12-15")]);
   const atlas = { id: "t1", cedula: "111", fechaRetiro: "2026-12-15", activo: false };
   const sinLiq = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas } });
-  expect(sinLiq[2026].estado).toBe("falta");
-  expect(aniosQueFaltan(sinLiq)).toEqual([2022, 2026]);
+  expect(sinLiq[2026]).toEqual({ estado: "ok", estimada: true, enAtlas: true, fuente: "atlas", retiro: "2026-12-15" });
+  expect(aniosQueFaltan(sinLiq)).toEqual([2022]);
+  // reincorporado (activo con fecha de retiro vieja): no se da por liquidado
+  expect(liquidacionesPorAnio([d], { atlasPorId: { 111: { ...atlas, activo: true } } })[2026].estado).toBe("falta");
   const liqs = [{ trabajadorId: "t1", fechaCorte: "2026-12-15", totalAPagar: 4552829, estadoPago: "no_pagada" }];
   const conLiq = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs });
   expect(conLiq[2026]).toEqual({ estado: "ok", pago: "no_pagada", total: 4552829, enAtlas: true, fuente: "atlas", retiro: "2026-12-15" });

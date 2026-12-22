@@ -1135,7 +1135,11 @@ export function liquidacionesPorAnio(miembros, { soportes = [], atlasPorId = {},
     if (liq) {
       salida[anio] = { ...datosLiq(liq), fuente: "atlas", retiro: ret };
     } else if (!(salida[anio] && salida[anio].estado === "ok")) {
-      salida[anio] = { estado: "falta", fuente: "atlas", retiro: ret };
+      // (2026-12-22, a pedido de Fredy) Retirado en ATLAS sin liquidación guardada: ATLAS ya la tiene calculada (estimada en el Historial de
+      // liquidaciones), así que el año se da por liquidado en ATLAS, marcado «estimada»; al guardarse la real se reemplaza sola.
+      salida[anio] = a.activo === false
+        ? { estado: "ok", estimada: true, enAtlas: true, fuente: "atlas", retiro: ret }
+        : { estado: "falta", fuente: "atlas", retiro: ret };
     }
   });
   // Otros años con retiro aprobado (o ya en la línea): si ATLAS tiene una liquidación de ese año, el año queda cumplido.
