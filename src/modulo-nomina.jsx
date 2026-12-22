@@ -12390,7 +12390,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
 // (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
 // y bonificación puntual, menos los cobros de Bodega (sin descuento de seguros). Valor del día propuesto = (sueldo + subsidio) ÷ 30. Sin seguridad social,
 // sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
-function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [], areasNomina = [], retiradosVienen = [] }) {
+function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [], areasNomina = [], retiradosVienen = [], produccion = [], liquidacionesDestajo = [], causacionManual = [], onIrA }) {
   const hoy = new Date();
   const [anio, setAnio] = useState(String(hoy.getFullYear()));
   const [mes, setMes] = useState(String(hoy.getMonth() + 1).padStart(2, "0"));
@@ -12458,6 +12458,33 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   // (se pueden quitar de aquí; su rastro queda).
   const destajoEnPorDias = trabajadores.filter((t) => t.tipoNomina === "Destajo" && (extraIds.includes(t.id) || idsManualGuardadas.has(t.id))).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   const [avisoDestajo, setAvisoDestajo] = useState("");
+  // (2026-12-22, a pedido de Fredy) «Destajo retirados que vinieron · solo para ver»: los Destajo RETIRADOS con marcas del huellero DESPUÉS de su retiro
+  // dentro de esta quincena. Es solo información (quién vino, qué días y si ya tiene producción): NO suma al neto ni a «Confirmar»; se paga por producción
+  // en Nómina Destajo (en MAQUILA, Causación Manual). Sin llegadas posteriores al retiro no salen.
+  const diasDeLaQuincena = (() => {
+    const out = [];
+    let d = new Date(`${inicio}T00:00:00Z`);
+    const f = new Date(`${fin}T00:00:00Z`);
+    while (d <= f) { out.push(d.toISOString().slice(0, 10)); d = new Date(d.getTime() + 86400000); }
+    return out;
+  })();
+  const huelleroQuincena = (diasTrabajados || []).filter((d) => d.fecha >= inicio && d.fecha <= fin);
+  const destajoRetiradosVinieron = !huelleroQuincena.length ? [] : trabajadores
+    .filter((t) => t.tipoNomina === "Destajo" && t.activo === false && (!areaFiltro || mismaArea(t.area, areaFiltro)) && (!empresaFiltro || t.empleador === empresaFiltro))
+    .map((t) => {
+      const nombreNorm = normalizarNombreHuellero(t.nombre);
+      const desde = t.fechaRetiro || "";
+      const vino = [...new Set(huelleroQuincena.filter((d) => d.fecha > desde && coincideHuellero(d, t, nombreNorm)).map((d) => d.fecha))].sort();
+      if (!vino.length) return null;
+      const prodSuelta = (produccion || []).filter((p) => p.trabajadorId === t.id && String(p.fecha || "").slice(0, 10) >= inicio && String(p.fecha || "").slice(0, 10) <= fin).reduce((s, p) => s + (Number(p.total) || 0), 0);
+      const liq = (liquidacionesDestajo || []).find((l) => l.trabajadorId === t.id && l.periodoId === periodoId);
+      const causa = (causacionManual || []).find((c) => c.id === `${t.id}__${periodoId}`);
+      const valorCausa = causa ? Number(causa.valor) || 0 : 0;
+      const estado = liq ? "liquidado" : (prodSuelta > 0 || valorCausa > 0) ? "sale" : "falta";
+      return { t, vino, desde, estado, produccion: liq ? (Number(liq.produccionReal) || 0) : prodSuelta + valorCausa };
+    })
+    .filter(Boolean)
+    .sort((x, y) => x.t.nombre.localeCompare(y.t.nombre, "es"));
   // «＋ Traer a todos los de esta área»: activos del área elegida (y de la empresa elegida, si hay) que todavía no están en la quincena.
   // No vuelve a traer a quien se borró de esta quincena (`quitada`).
   const traerArea = areaFiltro
@@ -12781,6 +12808,42 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 8, padding: "6px 10px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: 13 }}><strong>{t.nombre}</strong> · {t.area || "Sin asignar"} · {estadoDeTrabajador(t)}{idsManualGuardadas.has(t.id) ? " · tiene liquidación guardada aquí" : ""}</span>
                 {(idsManualGuardadas.has(t.id) ? puedeAbrirQuincena : puedeCorregir(t.id)) && <Btn small variant="danger" onClick={() => setBorrarId(t.id)}>🗑 Quitar de Por Días</Btn>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {destajoRetiradosVinieron.length > 0 && (
+        <div style={{ padding: "12px 14px", background: C.violetBg, borderRadius: 10, marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontWeight: 800, fontSize: 13, color: C.violet }}>👁 Destajo retirados que vinieron · solo para ver ({destajoRetiradosVinieron.length})</div>
+            {onIrA && <Btn small variant="secondary" onClick={() => onIrA("produccion")}>Ir a Registrar Producción</Btn>}
+          </div>
+          <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 8px" }}>Marcas del huellero después de su retiro en esta quincena. No suman en los totales ni en «Confirmar»: se pagan por producción en Nómina Destajo (en MAQUILA, por Causación Manual). Si falta cargar producción, regístrala para que salgan allá.</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {destajoRetiradosVinieron.map(({ t, vino, desde, estado, produccion: prodQ }) => (
+              <div key={t.id} style={{ background: C.white, borderRadius: 8, padding: "8px 10px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 13 }}><strong>{t.nombre}</strong> · {t.area || "Sin asignar"}{t.fechaRetiro ? ` · retirado el ${fmtFechaISO(t.fechaRetiro)}` : ""}</span>
+                  <span style={{ padding: "2px 9px", borderRadius: 20, fontSize: 11, fontWeight: 800, background: estado === "falta" ? C.amberBg : C.greenBg, color: estado === "falta" ? C.amber : C.green }}>
+                    {estado === "liquidado" ? "Ya liquidado en Nómina Destajo" : estado === "sale" ? "Sale en Nómina Destajo" : "Falta cargar producción"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "6px 0" }}>
+                  {diasDeLaQuincena.map((f) => {
+                    const vinoEseDia = vino.includes(f);
+                    const antes = f <= desde;
+                    return (
+                      <span key={f} title={fmtFechaISO(f)} style={{ minWidth: 26, textAlign: "center", padding: "3px 4px", borderRadius: 6, fontSize: 11, fontWeight: 700, background: vinoEseDia ? C.greenBg : "#ECEAF2", color: vinoEseDia ? C.green : C.slate, opacity: antes ? 0.5 : 1, textDecoration: antes ? "line-through" : "none" }}>
+                        {Number(f.slice(8))}
+                      </span>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 12, color: C.slate }}>
+                  Vino <strong>{vino.length}</strong> día{vino.length === 1 ? "" : "s"} · Producción de la quincena: <strong>{fmtMoney(prodQ)}</strong>
+                  <span style={{ marginLeft: 8 }}>(verde = vino · gris = no marcó · tachado = antes o el día del retiro)</span>
+                </div>
               </div>
             ))}
           </div>
@@ -21275,7 +21338,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_fiscal_destajo" && !areaLider && !soloNovedades && <HistorialFiscalDestajoView liquidaciones={liquidacionesFD} trabajadores={trabajadores} />}
           {subView === "prestacion_servicios" && !areaLider && !soloNovedades && <NominaPrestacionServicioView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPS} onGuardarLiquidacion={guardarLiquidacionPS} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPS} />}
           {subView === "historial_prestacion_servicios" && !areaLider && !soloNovedades && <HistorialPrestacionServicioView liquidaciones={liquidacionesPS} trabajadores={trabajadores} />}
-          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView retiradosVienen={retiradosVienen} puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
+          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView produccion={produccion} liquidacionesDestajo={liquidacionesD} causacionManual={causacionManual} onIrA={setSubView} retiradosVienen={retiradosVienen} puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
           {subView === "destajo" && !areaLider && !soloNovedades && <NominaDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} produccion={produccion} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} ajustesDestajo={ajustesDestajo} onGuardarAjusteDestajo={guardarAjusteDestajo} puedeAjustarDestajo={isAdmin || !!puedeAjustarDestajo} horas={horas} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionD} />}
           {subView === "historial_destajo" && !areaLider && !soloNovedades && <HistorialDestajoView liquidaciones={liquidacionesD} trabajadores={trabajadores} />}
           {subView === "deducciones" && !areaLider && !soloNovedades && <DeduccionesNominaView lotesConCobros={lotesConCobrosTotal} trabajadores={trabajadores} puedeAgregarCobrosManual={isAdmin || !!puedeAgregarCobrosManual} onAgregarCobroManual={agregarCobroManual} isAdmin={isAdmin} onBorrarCobroManual={borrarCobroManual} onRevertirCobro={revertirCobroAPendiente} onMarcarCobroManual={marcarCobroComoCobradoManual} liquidaciones={[...liquidacionesF.map((l) => ({ ...l, _tipoNomina: "Fiscal" })), ...liquidacionesFD.map((l) => ({ ...l, _tipoNomina: "Fiscal destajo" })), ...liquidacionesD.map((l) => ({ ...l, _tipoNomina: "Destajo" })), ...liquidacionesPS.map((l) => ({ ...l, _tipoNomina: "Prestación de servicios" }))]} onRepararCobros={repararCobrosMarcadosMal} onSincronizarPermisos={sincronizarPermisosHoras} />}
