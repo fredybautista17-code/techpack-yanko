@@ -12985,9 +12985,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
             </div>
             <Btn variant="secondary" small onClick={exportarExcel} disabled={!resultadosFiltrados.length}>⬇ Exportar a Excel</Btn>
           </div>
-          <Tabla
-            vacio="Sin resultados."
-            columnas={[
+          {(() => {
+          const columnasPD = [
               { key: "nombre", label: "Nombre", render: (f) => (
                 <span>
                   {f.trabajador.nombre}
@@ -13047,9 +13046,29 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
                   )}
                 </span>
               ) },
-            ]}
-            filas={resultadosFiltrados}
-          />
+          ];
+          // (2026-12-22, a pedido de Fredy) Por Días se muestra en secciones según el tipo de nómina de cada persona (Fiscal, Fiscal Destajo y el resto),
+          // cada una con su subtotal. Mismas columnas y mismo cálculo; solo cambia la agrupación.
+          const tipoSeccion = (f) => { const tp = f.calculo.tipoNominaFicha || f.trabajador.tipoNomina || ""; return tp === "Fiscal" || tp === "Fiscal Destajo" ? tp : "otros"; };
+          const secciones = [
+            { key: "Fiscal", titulo: "Fiscal", detalle: "Retirados de Fiscal que vienen por días", color: C.blue, bg: C.blueBg },
+            { key: "Fiscal Destajo", titulo: "Fiscal Destajo", detalle: "Retirados de Fiscal Destajo que vienen por días", color: C.violet, bg: C.violetBg },
+            { key: "otros", titulo: "Por días y otros", detalle: "Personal «Por días» y personas agregadas a mano", color: C.amber, bg: C.amberBg },
+          ].map((sec) => ({ ...sec, filas: resultadosFiltrados.filter((f) => tipoSeccion(f) === sec.key) })).filter((sec) => sec.filas.length);
+          if (secciones.length <= 1) return <Tabla vacio="Sin resultados." columnas={columnasPD} filas={resultadosFiltrados} />;
+          return secciones.map((sec) => (
+            <div key={sec.key} style={{ marginBottom: 18 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+                <span style={{ padding: "3px 10px", borderRadius: 20, fontSize: 11, fontWeight: 800, background: sec.bg, color: sec.color, textTransform: "uppercase" }}>{sec.titulo}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{sec.detalle}</span>
+                <span style={{ marginLeft: "auto", fontSize: 12.5, color: C.slate }}>
+                  {sec.filas.length} {sec.filas.length === 1 ? "persona" : "personas"} · {sec.filas.reduce((a, f) => a + (f.calculo.diasPagados || 0), 0)} días · neto <strong style={{ color: C.ink }}>{fmtMoney(sec.filas.reduce((a, f) => a + (f.calculo.netoAPagar || 0), 0))}</strong>
+                </span>
+              </div>
+              <Tabla vacio="Sin resultados." columnas={columnasPD} filas={sec.filas} />
+            </div>
+          ));
+          })()}
           <div style={{ marginTop: 16 }}>
             {puedeAbrirQuincena ? (
               <Btn onClick={confirmarYGuardar} disabled={guardando || sinValorDia.length > 0}>
