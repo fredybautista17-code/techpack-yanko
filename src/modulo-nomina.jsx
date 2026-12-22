@@ -12481,10 +12481,10 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const opcionesAreaFiltro = areasConConteo.map((a) => ({ value: a.nombre, label: `${a.nombre} (${a.activos})` }));
   const infoAreaFiltro = areaFiltro ? areasConConteo.find((a) => mismaArea(a.nombre, areaFiltro)) : null;
   // Por qué «Traer a todos» está en 0 y qué áreas parecidas existen (p. ej. «Contabilidad y Finanzas»).
+  const destajoDelArea = areaFiltro ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina === "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).length : 0;
   const motivoSinTraer = !areaFiltro || traerArea.length ? "" : (!infoAreaFiltro || infoAreaFiltro.activos === 0
     ? `Ningún trabajador activo tiene Área = ${areaFiltro}${infoAreaFiltro && infoAreaFiltro.retirados ? ` (hay ${infoAreaFiltro.retirados} retirado${infoAreaFiltro.retirados === 1 ? "" : "s"})` : ""}.`
     : (infoAreaFiltro.activos - destajoDelArea > 0 ? `Los ${infoAreaFiltro.activos - destajoDelArea} activos de ${areaFiltro} ya están en esta quincena${empresaFiltro ? " (con la empresa elegida)" : ""}.` : ""));
-  const destajoDelArea = areaFiltro ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina === "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).length : 0;
   const areasParecidas = areaFiltro && infoAreaFiltro && infoAreaFiltro.activos === 0
     ? areasConConteo.filter((a) => a !== infoAreaFiltro && a.activos > 0 && (normalizarNombreParaComparar(a.nombre).includes(normalizarNombreParaComparar(areaFiltro)) || normalizarNombreParaComparar(areaFiltro).includes(normalizarNombreParaComparar(a.nombre))))
     : [];
