@@ -12448,15 +12448,20 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const idsAutoRetirados = new Set([...idsRetiradosDestajoPorDias].filter((id) => !idsQuitadasQuincena.has(id)));
   const idsManualGuardadas = new Set(liquidaciones.filter((l) => l.periodoId === periodoId && l.agregadaManual).map((l) => l.trabajadorId));
   const personasTodas = trabajadores
-    .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id))
+    .filter((t) => t.tipoNomina !== "Destajo" && (idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id)))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   // (2026-12-22, a pedido de Fredy) El filtro de Área filtra a TODOS (también a los agregados a mano); si deja la lista vacía se avisa (abajo).
   const pasaAreaFiltro = (t) => !areaFiltro || mismaArea(t.area, areaFiltro);
   const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && pasaAreaFiltro(t));
+  // (2026-12-22, a pedido de Fredy) Un trabajador de DESTAJO no se paga por días sino por producción (Nómina Destajo; en MAQUILA, Causación Manual).
+  // Por Días ya no los recibe: los que quedaron agregados a mano antes salen en un aviso, fuera de las filas, los totales y «Confirmar»
+  // (se pueden quitar de aquí; su rastro queda).
+  const destajoEnPorDias = trabajadores.filter((t) => t.tipoNomina === "Destajo" && (extraIds.includes(t.id) || idsManualGuardadas.has(t.id))).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const [avisoDestajo, setAvisoDestajo] = useState("");
   // «＋ Traer a todos los de esta área»: activos del área elegida (y de la empresa elegida, si hay) que todavía no están en la quincena.
   // No vuelve a traer a quien se borró de esta quincena (`quitada`).
   const traerArea = areaFiltro
-    ? trabajadores.filter((t) => t.activo !== false && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)
+    ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina !== "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)
       && !personasTodas.some((x) => x.id === t.id) && !idsQuitadasQuincena.has(t.id)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
     : [];
   // (2026-12-22, a pedido de Fredy) Áreas del filtro con cuántos ACTIVOS tiene cada una («Contabilidad (0)»). Las áreas que solo difieren en
@@ -12478,7 +12483,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   // Por qué «Traer a todos» está en 0 y qué áreas parecidas existen (p. ej. «Contabilidad y Finanzas»).
   const motivoSinTraer = !areaFiltro || traerArea.length ? "" : (!infoAreaFiltro || infoAreaFiltro.activos === 0
     ? `Ningún trabajador activo tiene Área = ${areaFiltro}${infoAreaFiltro && infoAreaFiltro.retirados ? ` (hay ${infoAreaFiltro.retirados} retirado${infoAreaFiltro.retirados === 1 ? "" : "s"})` : ""}.`
-    : `Los ${infoAreaFiltro.activos} activos de ${areaFiltro} ya están en esta quincena${empresaFiltro ? " (con la empresa elegida)" : ""}.`);
+    : (infoAreaFiltro.activos - destajoDelArea > 0 ? `Los ${infoAreaFiltro.activos - destajoDelArea} activos de ${areaFiltro} ya están en esta quincena${empresaFiltro ? " (con la empresa elegida)" : ""}.` : ""));
+  const destajoDelArea = areaFiltro ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina === "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).length : 0;
   const areasParecidas = areaFiltro && infoAreaFiltro && infoAreaFiltro.activos === 0
     ? areasConConteo.filter((a) => a !== infoAreaFiltro && a.activos > 0 && (normalizarNombreParaComparar(a.nombre).includes(normalizarNombreParaComparar(areaFiltro)) || normalizarNombreParaComparar(areaFiltro).includes(normalizarNombreParaComparar(a.nombre))))
     : [];
@@ -12574,8 +12580,12 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     setMarcadasAgregar([]);
     setModalAgregar(true);
   }
-  function agregarVarias(lista) {
-    if (!lista.length) return;
+  function agregarVarias(listaTodos) {
+    // Destajo no se paga por días (ver destajoEnPorDias): se salta con aviso.
+    const lista = listaTodos.filter((t) => t.tipoNomina !== "Destajo");
+    const saltados = listaTodos.length - lista.length;
+    setAvisoDestajo(saltados ? `${saltados} persona${saltados === 1 ? "" : "s"} de Destajo no se ${saltados === 1 ? "agregó" : "agregaron"}: Destajo se paga por producción en Nómina Destajo, no por días.` : "");
+    if (!lista.length) { if (saltados) cerrarModalAgregar(); return; }
     const ahora = new Date().toISOString();
     // Si hay un filtro de empresa puesto y alguna de las personas es de la otra empresa, se quita el filtro para que se vean todas.
     if (empresaFiltro && lista.some((t) => t.empleador !== empresaFiltro)) setEmpresaFiltro("");
@@ -12652,7 +12662,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     .filter((t) => !areaAgregar || (t.area || "Sin asignar") === areaAgregar)
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
     .slice(0, 300);
-  const seleccionables = candidatosAgregar.filter((t) => !yaEstanIds.has(t.id));
+  const seleccionables = candidatosAgregar.filter((t) => !yaEstanIds.has(t.id) && t.tipoNomina !== "Destajo");
   const todosMarcados = seleccionables.length > 0 && seleccionables.every((t) => marcadasAgregar.includes(t.id));
   // Corregir a mano los días a pagar de una persona: se recalcula solo su fila.
   function cambiarDias(trabajadorId, valor) {
@@ -12755,15 +12765,33 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         {areaFiltro && (
           <Btn variant="secondary" onClick={() => agregarVarias(traerArea)} disabled={bloqueada || !traerArea.length}>＋ Traer a todos los de {areaFiltro} ({traerArea.length})</Btn>
         )}
+        {areaFiltro && destajoDelArea > 0 && <span style={{ fontSize: 12, color: C.violet, maxWidth: 360, alignSelf: "center" }}>{destajoDelArea} de Destajo no se traen: se pagan por producción en Nómina Destajo.</span>}
         {motivoSinTraer && <span style={{ fontSize: 12, color: C.slate, maxWidth: 360, alignSelf: "center" }}>{motivoSinTraer}{areasParecidas.length ? ` Áreas parecidas: ${areasParecidas.map((a) => `${a.nombre} (${a.activos})`).join(", ")}.` : ""}</span>}
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
-      {!resultados && !bloqueada && agregadasDeEstaQuincena.length > 0 && (
+      {avisoDestajo && (
+        <div style={{ padding: "10px 14px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>{avisoDestajo}</div>
+      )}
+      {destajoEnPorDias.length > 0 && (
+        <div style={{ padding: "12px 14px", background: C.amberBg, borderRadius: 10, marginBottom: 16 }}>
+          <div style={{ fontWeight: 800, fontSize: 13, color: C.amber }}>⚠ {destajoEnPorDias.length} persona{destajoEnPorDias.length === 1 ? "" : "s"} de Destajo agregada{destajoEnPorDias.length === 1 ? "" : "s"} a mano — quedan fuera de esta liquidación</div>
+          <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 8px" }}>Destajo no se paga por días: se paga por la producción de la quincena en Nómina Destajo (en MAQUILA, por Causación Manual). Aquí no suman en los totales ni en «Confirmar». Si ya tenían una liquidación guardada aquí, quítalas para no pagarlas dos veces.</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {destajoEnPorDias.map((t) => (
+              <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 8, padding: "6px 10px", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 13 }}><strong>{t.nombre}</strong> · {t.area || "Sin asignar"} · {estadoDeTrabajador(t)}{idsManualGuardadas.has(t.id) ? " · tiene liquidación guardada aquí" : ""}</span>
+                {(idsManualGuardadas.has(t.id) ? puedeAbrirQuincena : puedeCorregir(t.id)) && <Btn small variant="danger" onClick={() => setBorrarId(t.id)}>🗑 Quitar de Por Días</Btn>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {!resultados && !bloqueada && agregadasDeEstaQuincena.filter((a) => !destajoEnPorDias.some((d) => d.id === a.trabajadorId)).length > 0 && (
         <div style={{ padding: "12px 14px", background: C.violetBg, borderRadius: 10, marginBottom: 16 }}>
-          <div style={{ fontWeight: 800, fontSize: 13, color: C.ink }}>Personas agregadas a mano para esta quincena ({agregadasDeEstaQuincena.length})</div>
+          <div style={{ fontWeight: 800, fontSize: 13, color: C.ink }}>Personas agregadas a mano para esta quincena ({agregadasDeEstaQuincena.filter((a) => !destajoEnPorDias.some((d) => d.id === a.trabajadorId)).length})</div>
           <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 8px" }}>Esta lista es compartida: la ven todos los que abran «Por días» y no se pierde al salir. Dale «🧮 Calcular» para ver sus días y valores; ahí también podrás editarlas.</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {agregadasDeEstaQuincena.map((a) => {
+            {agregadasDeEstaQuincena.filter((a) => !destajoEnPorDias.some((d) => d.id === a.trabajadorId)).map((a) => {
               const t = trabajadores.find((x) => x.id === a.trabajadorId);
               return (
                 <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: C.white, borderRadius: 8, padding: "6px 10px", flexWrap: "wrap" }}>
@@ -12873,17 +12901,19 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               const ya = yaEstanIds.has(t.id);
               const marcada = marcadasAgregar.includes(t.id);
               const otra = otraLiquidacionDe(t.id);
-              const alternar = () => { if (!ya) setMarcadasAgregar((prev) => (prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id])); };
+              const esDestajoCand = t.tipoNomina === "Destajo";
+              const alternar = () => { if (!ya && !esDestajoCand) setMarcadasAgregar((prev) => (prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id])); };
               const pill = (txt, fondo, color) => <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 9px", borderRadius: 999, background: fondo, color }}>{txt}</span>;
               return (
                 <div key={t.id} onClick={alternar} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } }} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: `1px solid ${C.border}`, cursor: ya ? "default" : "pointer", opacity: ya ? 0.55 : 1 }}>
-                  <input type="checkbox" checked={marcada} disabled={ya} onChange={alternar} onClick={(e) => e.stopPropagation()} aria-label={`Marcar a ${t.nombre}`} />
+                  <input type="checkbox" checked={marcada} disabled={ya || esDestajoCand} onChange={alternar} onClick={(e) => e.stopPropagation()} aria-label={`Marcar a ${t.nombre}`} />
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: 700, fontSize: 13, color: C.ink }}>{t.nombre}</div>
                     <div style={{ fontSize: 11.5, color: C.slate }}>{t.cedula || "sin cédula"} · {t.area || "Sin asignar"} · {t.tipoNomina || "sin tipo"} · {estadoDeTrabajador(t)}</div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
                     {ya && pill("ya agregado", C.greenBg, C.green)}
+                    {esDestajoCand && pill("Destajo: va en Nómina Destajo", C.violetBg, C.violet)}
                     {t.activo === false && pill("retirado", C.redBg, C.red)}
                     {otra && pill(`ya liquidada en ${otra.tipo}`, C.amberBg, C.amber)}
                   </div>
@@ -12994,6 +13024,15 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               ⚠ Ya tienen liquidación confirmada en esta quincena en otra nómina: {resultados.filter((r) => r.calculo.agregadaManual && otraLiquidacionDe(r.trabajador.id)).map((r) => `${r.trabajador.nombre} (${otraLiquidacionDe(r.trabajador.id).tipo})`).join(", ")}. Revisa que no se les pague doble.
             </div>
           )}
+          {(() => {
+            const dobles = resultados.filter((r) => r.calculo.agregadaManual && !r.calculo.retiradoDestajoPorDias && r.trabajador.activo !== false && (r.trabajador.tipoNomina === "Fiscal" || r.trabajador.tipoNomina === "Fiscal Destajo") && !otraLiquidacionDe(r.trabajador.id));
+            if (!dobles.length) return null;
+            return (
+              <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
+                ⚠ Están activos en su nómina {dobles.map((r) => `${r.trabajador.nombre} (${r.trabajador.tipoNomina})`).join(", ")}: ahí ya se les paga la quincena. Si también los pagas por días, se les paga doble; usa 🗑 Borrar en su fila si no corresponde.
+              </div>
+            );
+          })()}
           {sinValorDia.length > 0 && (
             <div style={{ padding: "10px 14px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
               ⚠ {sinValorDia.length === 1 ? "1 persona no tiene" : `${sinValorDia.length} personas no tienen`} valor del día: {sinValorDia.map((r) => r.trabajador.nombre).join(", ")}. Escríbelo en la columna «Valor día» de su fila (o asígnalo en su ficha, en Trabajadores) y entonces puedes confirmar.
@@ -13077,8 +13116,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
           // cada una con su subtotal. Mismas columnas y mismo cálculo; solo cambia la agrupación.
           const tipoSeccion = (f) => { const tp = f.calculo.tipoNominaFicha || f.trabajador.tipoNomina || ""; return tp === "Fiscal" || tp === "Fiscal Destajo" ? tp : "otros"; };
           const secciones = [
-            { key: "Fiscal", titulo: "Fiscal", detalle: "Retirados de Fiscal que vienen por días", color: C.blue, bg: C.blueBg },
-            { key: "Fiscal Destajo", titulo: "Fiscal Destajo", detalle: "Retirados de Fiscal Destajo que vienen por días", color: C.violet, bg: C.violetBg },
+            { key: "Fiscal", titulo: "Fiscal", detalle: "Personal Fiscal pagado por días", color: C.blue, bg: C.blueBg },
+            { key: "Fiscal Destajo", titulo: "Fiscal Destajo", detalle: "Personal Fiscal Destajo pagado por días", color: C.violet, bg: C.violetBg },
             { key: "otros", titulo: "Por días y otros", detalle: "Personal «Por días» y personas agregadas a mano", color: C.amber, bg: C.amberBg },
           ].map((sec) => ({ ...sec, filas: resultadosFiltrados.filter((f) => tipoSeccion(f) === sec.key) })).filter((sec) => sec.filas.length);
           if (secciones.length <= 1) return <Tabla vacio="Sin resultados." columnas={columnasPD} filas={resultadosFiltrados} />;
