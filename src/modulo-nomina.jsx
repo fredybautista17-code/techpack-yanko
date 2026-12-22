@@ -12414,11 +12414,15 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const personasTodas = trabajadores
     .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-  // (2026-12-22, a pedido de Fredy) El filtro de Área NO esconde a quien se agregó a mano con «＋ Agregar persona» (ya se eligió a propósito);
-  // solo recorta a los que entran solos (tipo Por días y retirados que siguen viniendo).
-  const idsManual = new Set([...extraIds, ...idsManualGuardadas]);
-  const pasaAreaFiltro = (t) => !areaFiltro || idsManual.has(t.id) || (t.area || "Sin asignar") === areaFiltro;
+  // (2026-12-22, a pedido de Fredy) El filtro de Área filtra a TODOS (también a los agregados a mano); si deja la lista vacía se avisa (abajo).
+  const pasaAreaFiltro = (t) => !areaFiltro || (t.area || "Sin asignar") === areaFiltro;
   const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && pasaAreaFiltro(t));
+  // «＋ Traer a todos los de esta área»: activos del área elegida (y de la empresa elegida, si hay) que todavía no están en la quincena.
+  // No vuelve a traer a quien se borró de esta quincena (`quitada`).
+  const traerArea = areaFiltro
+    ? trabajadores.filter((t) => t.activo !== false && (t.area || "Sin asignar") === areaFiltro && (!empresaFiltro || t.empleador === empresaFiltro)
+      && !personasTodas.some((x) => x.id === t.id) && !idsQuitadasQuincena.has(t.id)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
+    : [];
   const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
   // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
   // sigue sumando) -- se pueden borrar desde aquí, igual que en las otras nóminas.
@@ -12687,6 +12691,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
           <FSel value={quincena} onChange={setQuincena} options={[{ value: "1", label: "1 (días 1-15)" }, { value: "2", label: "2 (16-fin de mes)" }]} />
         </Field>
         <Btn variant="secondary" onClick={abrirModalAgregar} disabled={bloqueada}>＋ Agregar persona</Btn>
+        {areaFiltro && (
+          <Btn variant="secondary" onClick={() => agregarVarias(traerArea)} disabled={bloqueada || !traerArea.length}>＋ Traer a todos los de {areaFiltro} ({traerArea.length})</Btn>
+        )}
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
       {!resultados && !bloqueada && agregadasDeEstaQuincena.length > 0 && (
