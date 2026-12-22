@@ -4685,6 +4685,29 @@ function calcularCausadoDestajoCC(trabajador, netoProduccion, totalHoras, propor
 // ya no hace falta mirar ni "liq" ni "causado" para este numero).
 // periodoId de quincena válido: "YYYY-MM-QN".
 const esPidCC = (x) => /^\d{4}-\d{2}-Q[12]$/.test(String(x || ""));
+// (2026-12-22, a pedido de Fredy) Centro de Costo también muestra a los Destajo RETIRADOS, con la misma regla de las otras nóminas: aparecen en el
+// período donde tienen algo (liquidación, producción, Causación Manual, Excel de nómina) o donde cae su fecha de retiro; en los demás no. Antes solo
+// contaba a los activos y, al retirar en lote, Zona Calor y Control de Calidad quedaron en $0 en todos los meses (incluso los que sí trabajaron).
+function periodoTocaRangoCC(pid, inicio, fin) {
+  const m = /^(\d{4})-(\d{2})-Q([12])$/.exec(String(pid || ""));
+  if (!m) return false;
+  const r = rangoQuincenaCC(m[1], m[2], m[3]);
+  return r.inicio <= fin && r.fin >= inicio;
+}
+function retiradoDestajoConDatosCC(t, inicio, fin, liquidaciones, produccion, causacionManual, nominaQuincenaMap) {
+  if (t.activo !== false || t.tipoNomina !== "Destajo") return false;
+  if (t.fechaRetiro && t.fechaRetiro >= inicio && t.fechaRetiro <= fin) return true;
+  if ((liquidaciones || []).some((l) => l.trabajadorId === t.id && periodoTocaRangoCC(l.periodoId, inicio, fin))) return true;
+  if ((produccion || []).some((p) => p.trabajadorId === t.id && Number(p.total) > 0 && String(p.fecha || "").slice(0, 10) >= inicio && String(p.fecha || "").slice(0, 10) <= fin)) return true;
+  const prefijo = `${t.id}__`;
+  if ((causacionManual || []).some((c) => String(c.id || "").startsWith(prefijo) && periodoTocaRangoCC(String(c.id).slice(prefijo.length), inicio, fin))) return true;
+  if (nominaQuincenaMap) {
+    for (const k of nominaQuincenaMap.keys()) {
+      if (k.startsWith(prefijo) && periodoTocaRangoCC(k.slice(prefijo.length), inicio, fin)) return true;
+    }
+  }
+  return false;
+}
 // (2026-11-18, a pedido de Fredy) Una quincena «real» solo cuenta para QUIEN tiene su liquidación o su fila del Excel de nómina. Si la quincena es real
 // para otros pero esta persona no tiene fila (ej. su nombre del Excel quedó sin ficha), se saltaba a estimar y le salían ≈ $1 M de «ayuda» por quincena
 // con producción en cero (Yorleny: exactamente $3.000.000 = 3 quincenas). Con `soloEstimado` (el período no tiene ninguna quincena real) cuentan todas.
@@ -6304,12 +6327,22 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     const ultimoDia = new Date(anioSel, mesSel, 0).getDate();
     return `${anioSel}-${String(mesSel).padStart(2, "0")}-${String(ultimoDia).padStart(2, "0")}`;
   }, [periodo, fechaDia, anioSel, mesSel, fechaRangoFin]);
+  // (2026-12-22, a pedido de Fredy) Rango de fechas del período elegido, para decidir qué Destajo retirados se muestran (ver retiradoDestajoConDatosCC).
+  const rangoPeriodoSelCC = useMemo(() => {
+    const mm = String(mesSel).padStart(2, "0");
+    if (periodo === "dia") return { inicio: fechaDia, fin: fechaDia };
+    if (periodo === "rango") return { inicio: fechaRangoInicio, fin: fechaRangoFin };
+    if (periodo === "anio") return { inicio: `${anioSel}-01-01`, fin: `${anioSel}-12-31` };
+    if (periodo === "quincena") return rangoQuincenaCC(String(anioSel), mm, String(quincenaSel));
+    return { inicio: `${anioSel}-${mm}-01`, fin: fechaReferenciaPeriodo };
+  }, [periodo, fechaDia, fechaRangoInicio, fechaRangoFin, anioSel, mesSel, quincenaSel, fechaReferenciaPeriodo]);
   const trabajadoresArea = useMemo(() => {
-    const activos = (trabajadores || []).filter((t) => t.activo !== false);
+    const { inicio: iniSel, fin: finSel } = rangoPeriodoSelCC;
+    const activos = (trabajadores || []).filter((t) => t.activo !== false || retiradoDestajoConDatosCC(t, iniSel, finSel, liquidacionesDestajo, produccion, causacionManualCC, nominaQuincenaMapCC));
     if (areaSel === "__lideres_base_admin__") return activos.filter((t) => t.medirComoBaseAdministrativa);
     const sinLideresBaseAdmin = activos.filter((t) => !t.medirComoBaseAdministrativa);
     return areaSel ? sinLideresBaseAdmin.filter((t) => areaEnFecha(t, fechaReferenciaPeriodo) === areaSel) : sinLideresBaseAdmin;
-  }, [trabajadores, areaSel, fechaReferenciaPeriodo]);
+  }, [trabajadores, areaSel, fechaReferenciaPeriodo, rangoPeriodoSelCC, liquidacionesDestajo, produccion, causacionManualCC, nominaQuincenaMapCC]);
   // (2026-09-22, a pedido de Fredy) Cuando el área tiene trabajadores tipo
   // "Destajo" (Maquila), Centro de Costo pasa a datos REALES desde Nómina
   // -> Destajo -- ver el useMemo de "filas" más abajo. Como esa nómina se
@@ -6475,7 +6508,8 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
             // "Sueldo esperado" siempre se calcula igual (ficha actual,
             // prorrateado por dias habiles) -- independiente de si esta
             // quincena puntual ya se confirmo en Nomina -> Destajo o no.
-            sueldoEsperadoDestajo += sueldoEsperadoPeriodoCC(t, iniPid, finPid, hoy);
+            // (2026-12-22) Un retirado no «debería llevar devengado» sueldo de quincenas posteriores a su retiro.
+            if (!(t.activo === false && t.fechaRetiro && iniPid > t.fechaRetiro)) sueldoEsperadoDestajo += sueldoEsperadoPeriodoCC(t, iniPid, finPid, hoy);
             const liq = (liquidacionesDestajo || []).find((l) => l.trabajadorId === t.id && l.periodoId === pid);
             if (liq) {
               liquidacionesEnPeriodo++;
@@ -6498,6 +6532,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
         return {
           id: t.id,
           nombre: t.nombre,
+          retirado: t.activo === false,
           area: t.area || "Sin asignar",
           unidades: datos?.unidades || 0,
           valorProducido: esDestajoReal ? valorRealDestajo : (datos?.valor || 0),
@@ -6685,13 +6720,15 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     if (periodo === "dia") { desde = fechaDia; hasta = fechaDia; }
     else if (periodo === "rango") { desde = fechaRangoInicio; hasta = fechaRangoFin; }
     else if (periodo === "anio") { desde = `${anioSel}-01-01`; hasta = `${anioSel}-12-31`; }
-    const r = reduccionMetaPorVacaciones(metaDiariaApoyo, trabajadoresArea, ausenciasVacCC, diasEntreISO(desde, hasta, esDiaDeTrabajoISO));
+    const r = reduccionMetaPorVacaciones(metaDiariaApoyo, trabajadoresArea.filter((t) => t.activo !== false), ausenciasVacCC, diasEntreISO(desde, hasta, esDiaDeTrabajoISO));
     return r.reduccion > 0 ? r : null;
   }, [metaDiariaApoyo, trabajadoresArea, ausenciasVacCC, periodo, fechaDia, mesSel, anioSel, fechaRangoInicio, fechaRangoFin]);
   const metaPeriodoApoyo = Math.max(0, metaPeriodo(metaDiariaApoyo) - (vacApoyo ? vacApoyo.reduccion : 0));
   const pctCumplimientoApoyo = metaPeriodoApoyo > 0 ? (unidadesMovidasApoyo / metaPeriodoApoyo) * 100 : 0;
   const estadoApoyo = metaPeriodoApoyo > 0 ? (unidadesMovidasApoyo >= metaPeriodoApoyo ? "ok" : "bad") : null;
-  const costoAreaApoyo = trabajadoresArea.reduce((s, t) => s + costoPeriodo(costoMensualCompletoCC(t)), 0);
+  // (2026-12-22) El modo Despachado/Busint y el reparto cuentan solo ACTIVOS: los Destajo retirados que se muestran en la tabla no cambian estos números.
+  const trabajadoresAreaActivos = trabajadoresArea.filter((t) => t.activo !== false);
+  const costoAreaApoyo = trabajadoresAreaActivos.reduce((s, t) => s + costoPeriodo(costoMensualCompletoCC(t)), 0);
   // (2026-09-02, a pedido de Fredy) Presupuesto de nómina del área vs. el
   // costo real -- aplica sin importar si el área mide por unidades
   // (modoApoyo) o por $ producido, por eso usa "costoAreaApoyo" o
@@ -6900,7 +6937,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
       .map(([area, lista]) => ({ area, lista: [...lista].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "")) }))
       .sort((a, b) => a.area.localeCompare(b.area));
   }, [trabajadoresEnRepartoDespacho, fechaReferenciaPeriodo]);
-  const trabajadoresEstaAreaReparto = trabajadoresArea.length;
+  const trabajadoresEstaAreaReparto = trabajadoresAreaActivos.length;
   const pctParticipacionReparto = totalTrabajadoresReparto > 0 ? (trabajadoresEstaAreaReparto / totalTrabajadoresReparto) * 100 : 0;
   const valorAsignadoAreaReparto = valorGeneradoDespachoPeriodo * (pctParticipacionReparto / 100);
   const balanceReparto = valorAsignadoAreaReparto - costoAreaApoyo;
@@ -6956,7 +6993,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     </button>
   );
   const columnas = [
-    { key: "nombre", label: "Trabajador" },
+    { key: "nombre", label: "Trabajador", render: (f) => (f.retirado ? <span>{f.nombre} <span style={{ marginLeft: 4, padding: "1px 6px", borderRadius: 999, background: "#EDE9FE", color: "#5B21B6", fontSize: 10, fontWeight: 800 }}>retirado</span></span> : f.nombre) },
     { key: "area", label: "Área Interna" },
     { key: "unidades", label: "Unidades", align: "right", render: (f) => fmtNum(f.unidades) },
     // (2026-10-01, a pedido de Fredy) En ESTA TABLA (no en los KPI de
