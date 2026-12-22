@@ -1098,6 +1098,19 @@ export const retiroAprobado = (p) => {
   return !!r && (r.estado === "Confirmado" || r.estado === "Corregido") && !!aISO(fechasVigentes(p).retiro);
 };
 // miembros: documentos de la persona (una o varias cédulas). Devuelve { [año]: { estado: "falta"|"ok", pago?, total?, fuente } }.
+// (2026-12-22, a pedido de Fredy) La liquidación que ya tiene ATLAS se reconoce por trabajador o por cédula y por el año de su fecha de corte
+// (o de retiro / de liquidación); si tiene archivo se guarda el link para abrirla. Solo lectura.
+const anioDeLiq = (l) => String((l && (l.fechaCorte || l.fechaRetiro || l.fechaLiquidacion)) || "").slice(0, 4);
+const liqsDeMiembro = (liqs, m, a) => {
+  const idM = idPersona(m && m.cedula);
+  return (liqs || []).filter((l) => (a && l.trabajadorId && l.trabajadorId === a.id) || (idM && l.cedula && idPersona(l.cedula) === idM));
+};
+const mejorLiq = (lista) => [...lista].sort((x, y) => (y.archivoUrl ? 1 : 0) - (x.archivoUrl ? 1 : 0)
+  || String(y.fechaCorte || y.fechaRetiro || "").localeCompare(String(x.fechaCorte || x.fechaRetiro || "")))[0];
+const datosLiq = (liq) => ({
+  estado: "ok", pago: liq.estadoPago === "pagada" ? "pagada" : "no_pagada", total: Number(liq.totalAPagar) || 0, enAtlas: true,
+  ...(liq.archivoUrl ? { archivoUrl: liq.archivoUrl, archivoNombre: liq.archivoNombre || "" } : {}),
+});
 export function liquidacionesPorAnio(miembros, { soportes = [], atlasPorId = {}, liqs = [] } = {}) {
   const salida = {};
   const poner = (anio, nuevo) => {
@@ -1105,6 +1118,7 @@ export function liquidacionesPorAnio(miembros, { soportes = [], atlasPorId = {},
     if (!antes) { salida[anio] = nuevo; return; }
     if (antes.estado === "falta" || nuevo.estado === "falta") salida[anio] = { ...(antes.estado === "falta" ? antes : nuevo), estado: "falta" };
   };
+  const liqsAnio = {}; // año -> liquidaciones de ATLAS de la persona (todas sus cédulas)
   (miembros || []).forEach((m) => {
     (m.periodos || []).forEach((p) => {
       if (!retiroAprobado(p)) return;
@@ -1113,16 +1127,22 @@ export function liquidacionesPorAnio(miembros, { soportes = [], atlasPorId = {},
       poner(anio, { estado: tiene ? "ok" : "falta", fuente: "periodo" });
     });
     const a = atlasPorId[idPersona(m.cedula)];
+    liqsDeMiembro(liqs, m, a).forEach((l) => { const y = anioDeLiq(l); if (y) (liqsAnio[y] = liqsAnio[y] || []).push(l); });
     const ret = a ? aISO(a.fechaRetiro) : "";
     if (!ret) return;
     const anio = Number(ret.slice(0, 4));
-    const liq = (liqs || []).filter((l) => l.trabajadorId === a.id && String(l.fechaCorte || "").slice(0, 4) === String(anio))
-      .sort((x, y) => String(y.fechaCorte || "").localeCompare(String(x.fechaCorte || "")))[0];
+    const liq = liqsAnio[String(anio)] && mejorLiq(liqsAnio[String(anio)]);
     if (liq) {
-      salida[anio] = { estado: "ok", pago: liq.estadoPago === "pagada" ? "pagada" : "no_pagada", total: Number(liq.totalAPagar) || 0, fuente: "atlas", retiro: ret };
+      salida[anio] = { ...datosLiq(liq), fuente: "atlas", retiro: ret };
     } else if (!(salida[anio] && salida[anio].estado === "ok")) {
       salida[anio] = { estado: "falta", fuente: "atlas", retiro: ret };
     }
+  });
+  // Otros años con retiro aprobado (o ya en la línea): si ATLAS tiene una liquidación de ese año, el año queda cumplido.
+  Object.keys(salida).forEach((y) => {
+    const lista = liqsAnio[y];
+    if (!lista || salida[y].enAtlas) return;
+    salida[y] = { ...salida[y], ...datosLiq(mejorLiq(lista)) };
   });
   return salida;
 }

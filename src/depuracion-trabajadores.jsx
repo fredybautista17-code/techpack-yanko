@@ -36,7 +36,7 @@ const C = {
   ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", seam: "#C8B8A2",
   red: "#B23A48", redBg: "#FBE5E7", amber: "#8A6100", amberBg: "#FFF3CD", green: "#1D7A50", greenBg: "#E3F4EA", gris: "#EEEEF3",
   indutex: "#4B3A8C", indutexBg: "#EFEAF7", indutexBorde: "#CFC4EA", yanko: "#9A5B10", yankoBg: "#FBEFE3", yankoBorde: "#F0D3AC",
-  sena: "#0F6E6E", senaBg: "#DDF1EF", senaBorde: "#A9D9D4",
+  sena: "#0F6E6E", senaBg: "#DDF1EF", senaBorde: "#A9D9D4", blue: "#1F5FBF",
 };
 const campo = { height: 34, padding: "0 10px", borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, background: C.white, color: C.ink, boxSizing: "border-box", fontFamily: "inherit", width: "100%" };
 const boton = (tipo) => ({ height: 34, padding: "0 14px", borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", border: tipo === "claro" ? `1px solid ${C.border}` : "none", background: tipo === "verde" ? C.green : tipo === "oscuro" ? C.ink : C.white, color: tipo === "claro" ? C.ink : C.white });
@@ -774,6 +774,8 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
     lineaVista.push({ anio: y, empresas: [(atlasLineas[0] && normEmpresa(atlasLineas[0].a.empleador)) || "YANKO"], periodos: 0, corregidos: 0, continua: false, soloAtlas: true });
   });
   lineaVista.sort((a, b) => a.anio - b.anio);
+  const aniosListos = Object.keys(liqPorAnio).map(Number).filter((y) => liqPorAnio[y].estado === "ok").sort((a, b) => a - b);
+  const textoAniosListo = aniosListos.length > 1 ? `${aniosListos.slice(0, -1).join(", ")} y ${aniosListos[aniosListos.length - 1]}` : aniosListos.join("");
   const textoAniosFalta = faltanAnios.length > 1 ? `${faltanAnios.slice(0, -1).join(", ")} y ${faltanAnios[faltanAnios.length - 1]}` : faltanAnios.join("");
   return (
     <div style={{ ...tarjeta, padding: "18px 20px", flex: "1 1 460px", minWidth: 0 }}>
@@ -796,7 +798,11 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
         <div style={{ background: C.amberBg, color: C.amber, border: `1px solid ${C.amber}`, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, marginBottom: 10 }}>
           ⚠ Falta subir la liquidación de: {textoAniosFalta}
         </div>
-      ) : null}
+      ) : (Object.keys(liqPorAnio).length ? (
+        <div style={{ background: C.greenBg, color: C.green, border: `1px solid ${C.green}`, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, marginBottom: 10 }}>
+          ✓ Liquidaciones al día: {textoAniosListo}
+        </div>
+      ) : null)}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {lineaVista.map((x) => {
           const c = colorEmpresa(x.empresas[0]);
@@ -813,7 +819,10 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
               style={{ minWidth: 86, flex: "1 1 86px", maxWidth: 150, borderRadius: 8, padding: "7px 6px", textAlign: "center", fontSize: 11.5, background: x.empresas.length ? c.bg : "#FAF8F5", color: x.empresas.length ? c.fg : "#8A8A9A", border: `1px ${esAtlas ? "dashed" : "solid"} ${x.empresas.length ? c.borde : C.border}`, position: "relative", cursor: clic ? "pointer" : "default", outline: elegida ? `3px solid ${C.ink}` : "none", outlineOffset: 2 }}>
               <b style={{ display: "block", fontSize: 12.5 }}>{x.anio}{x.corregidos ? " ✎" : ""}</b>{x.empresas.length ? x.empresas.map(nombreEmpresa).join(" + ") : "Sin dato"}{esAtlas || x.soloAtlas ? " · ATLAS" : ""}
               {x.soloAtlas && lq && lq.retiro ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>retirado {fmtFecha(lq.retiro)}</div> : null}
-              {lq ? <div title={lq.estado === "falta" ? `Falta subir la liquidación de ${x.anio}` : `Liquidación de ${x.anio} subida`} style={{ fontSize: 10.5, fontWeight: 800, marginTop: 3, borderRadius: 20, padding: "1px 6px", background: C.white, color: lq.estado === "falta" ? C.amber : C.green, outline: `1.5px solid ${lq.estado === "falta" ? C.amber : C.green}` }}>{lq.estado === "falta" ? "⚠ falta liquidación" : `✓ liquidación${lq.pago ? (lq.pago === "pagada" ? " · pagada" : " · no pagada") : ""}`}</div> : null}
+              {lq ? <div title={lq.estado === "falta" ? `Falta subir la liquidación de ${x.anio}` : (lq.enAtlas && !lq.archivoUrl ? `Liquidación de ${x.anio} hecha en ATLAS (sin archivo)` : `Liquidación de ${x.anio} subida`)} style={{ fontSize: 10.5, fontWeight: 800, marginTop: 3, borderRadius: 20, padding: "1px 6px", background: C.white, color: lq.estado === "falta" ? C.amber : C.green, outline: `1.5px solid ${lq.estado === "falta" ? C.amber : C.green}` }}>{lq.estado === "falta" ? "⚠ falta liquidación" : `✓ ${lq.enAtlas && !lq.archivoUrl ? "liquidada en ATLAS" : "liquidación"}${lq.pago ? (lq.pago === "pagada" ? " · pagada" : " · no pagada") : ""}`}</div> : null}
+              {lq && lq.estado !== "falta" && lq.enAtlas ? (lq.archivoUrl
+                ? <a href={lq.archivoUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} title={lq.archivoNombre ? `Abrir ${lq.archivoNombre}` : "Abrir la liquidación"} style={{ display: "block", marginTop: 3, fontSize: 10.5, fontWeight: 700, color: C.blue, textDecoration: "underline" }}>📎 Ver liquidación</a>
+                : <div style={{ marginTop: 3, fontSize: 10, fontWeight: 600 }}>Nómina → Liquidación de Trabajador</div>) : null}
               {x.periodos > 1 ? <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>{x.periodos} períodos</div> : null}
               {x.continua ? <div title="Este año se cuenta porque el período no tiene retiro: sigue vinculado (contrato indefinido). Si ya se retiró, anota el retiro en «Corregir este período»." style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>↻ sigue vinculado</div> : null}
               {pa ? <span aria-label={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}`} title={`${pa.n} ${pa.n === 1 ? "aviso pendiente" : "avisos pendientes"} en ${x.anio}${pa.error ? " (hay un error)" : ""}`} style={{ position: "absolute", top: -7, right: -5, minWidth: 20, height: 20, borderRadius: 20, padding: "0 6px", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${C.white}`, color: "#fff", background: pa.error ? "#C8352B" : "#C98A00" }}>{pa.n}</span> : null}
@@ -833,7 +842,12 @@ function Detalle({ d, miembros = null, sugerencias = [], atlasPorId = {}, ocupad
             if (!l || l.fuente !== "atlas") return null;
             return l.estado === "falta"
               ? <span style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: C.amberBg, color: C.amber }}>⚠ Falta liquidación {y}</span>
-              : <span style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: C.greenBg, color: C.green }}>✓ Liquidación {y} subida · ${Number(l.total || 0).toLocaleString("es-CO")} · {l.pago === "pagada" ? "PAGADA" : "NO PAGADA"}</span>;
+              : <>
+                <span style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: C.greenBg, color: C.green }}>✓ {l.archivoUrl ? `Liquidación ${y} subida` : `Liquidada en ATLAS ${y}`} · ${Number(l.total || 0).toLocaleString("es-CO")} · {l.pago === "pagada" ? "PAGADA" : "NO PAGADA"}</span>
+                {l.archivoUrl
+                  ? <a href={l.archivoUrl} target="_blank" rel="noreferrer" style={{ display: "inline-block", marginLeft: 8, padding: "1px 9px", borderRadius: 20, fontSize: 11.5, fontWeight: 800, background: "#E6EEFB", color: C.blue, textDecoration: "underline" }}>📎 Ver liquidación</a>
+                  : <span style={{ marginLeft: 8, fontSize: 11.5 }}>(se consulta en Nómina → Liquidación de Trabajador)</span>}
+              </>;
           })()}
         </div>
       ))}

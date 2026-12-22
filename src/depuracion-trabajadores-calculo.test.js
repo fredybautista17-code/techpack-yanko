@@ -1108,7 +1108,7 @@ test("falta liquidación: retiro de ATLAS sin liquidación guardada avisa el añ
   expect(aniosQueFaltan(sinLiq)).toEqual([2022, 2026]);
   const liqs = [{ trabajadorId: "t1", fechaCorte: "2026-12-15", totalAPagar: 4552829, estadoPago: "no_pagada" }];
   const conLiq = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs });
-  expect(conLiq[2026]).toEqual({ estado: "ok", pago: "no_pagada", total: 4552829, fuente: "atlas", retiro: "2026-12-15" });
+  expect(conLiq[2026]).toEqual({ estado: "ok", pago: "no_pagada", total: 4552829, enAtlas: true, fuente: "atlas", retiro: "2026-12-15" });
   const pagada = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs: [{ ...liqs[0], estadoPago: "pagada" }] });
   expect(pagada[2026].pago).toBe("pagada");
 });
@@ -1119,4 +1119,27 @@ test("falta liquidación: un ATLAS sin retiro no avisa nada; si el período del 
   expect(liquidacionesPorAnio([d], { atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "" } } })[2026].estado).toBe("falta");
   expect(liquidacionesPorAnio([d], { soportes: sop, atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "2026-12-15" } } })[2026].estado).toBe("ok");
   expect(liquidacionesPorAnio([docLiq([])], { atlasPorId: { 111: { id: "t1", cedula: "111", fechaRetiro: "" } } })).toEqual({});
+});
+
+test("liquidación de ATLAS: con archivo trae el link; se reconoce por cédula y por año de retiro/liquidación; años anteriores con período sin soporte quedan cumplidos", () => {
+  const d = docLiq([perLiq("Y|2025", "2025-12-15"), perLiq("Y|2026", "2026-12-15")]);
+  const atlas = { id: "t1", cedula: "111", fechaRetiro: "2026-12-15", activo: false };
+  const liqs = [
+    { cedula: "111", fechaRetiro: "2026-12-15", totalAPagar: 1284560, estadoPago: "no_pagada", archivoUrl: "https://x/liq.pdf", archivoNombre: "liq.pdf" },
+    { trabajadorId: "t1", fechaLiquidacion: "2025-12-20", totalAPagar: 900000, estadoPago: "pagada" },
+  ];
+  const r = liquidacionesPorAnio([d], { atlasPorId: { 111: atlas }, liqs });
+  expect(r[2026]).toEqual({ estado: "ok", pago: "no_pagada", total: 1284560, enAtlas: true, archivoUrl: "https://x/liq.pdf", archivoNombre: "liq.pdf", fuente: "atlas", retiro: "2026-12-15" });
+  expect(r[2025].estado).toBe("ok");
+  expect(r[2025].pago).toBe("pagada");
+  expect(r[2025].archivoUrl).toBe(undefined);
+  expect(aniosQueFaltan(r)).toEqual([]);
+});
+
+test("liquidación de ATLAS: de otra persona no cuenta, y un año sin período ni retiro no se inventa", () => {
+  const d = docLiq([perLiq("Y|2025", "2025-12-15")]);
+  const liqs = [{ trabajadorId: "otro", cedula: "999", fechaCorte: "2025-12-15", totalAPagar: 1, archivoUrl: "u" }, { cedula: "111", fechaCorte: "2019-01-01", totalAPagar: 5 }];
+  const r = liquidacionesPorAnio([d], { liqs });
+  expect(r[2025].estado).toBe("falta");
+  expect(r[2019]).toBe(undefined);
 });
