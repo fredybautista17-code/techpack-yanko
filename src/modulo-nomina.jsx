@@ -12414,7 +12414,11 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const personasTodas = trabajadores
     .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-  const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro));
+  // (2026-12-22, a pedido de Fredy) El filtro de Área NO esconde a quien se agregó a mano con «＋ Agregar persona» (ya se eligió a propósito);
+  // solo recorta a los que entran solos (tipo Por días y retirados que siguen viniendo).
+  const idsManual = new Set([...extraIds, ...idsManualGuardadas]);
+  const pasaAreaFiltro = (t) => !areaFiltro || idsManual.has(t.id) || (t.area || "Sin asignar") === areaFiltro;
+  const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && pasaAreaFiltro(t));
   const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
   // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
   // sigue sumando) -- se pueden borrar desde aquí, igual que en las otras nóminas.
@@ -12445,7 +12449,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     if (!resultados || bloqueada) return;
     const ids = new Set(personasTodas.map((t) => t.id));
     const tiene = new Set(resultados.map((r) => r.trabajador.id));
-    const faltan = personasTodas.filter((t) => !tiene.has(t.id) && (!empresaFiltro || t.empleador === empresaFiltro) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro));
+    const faltan = personasTodas.filter((t) => !tiene.has(t.id) && (!empresaFiltro || t.empleador === empresaFiltro) && pasaAreaFiltro(t));
     const sobran = resultados.some((r) => !ids.has(r.trabajador.id));
     if (!faltan.length && !sobran) return;
     setResultados((rs) => [...(rs || []).filter((r) => ids.has(r.trabajador.id)), ...faltan.map(armarFila)].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
@@ -12654,11 +12658,16 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       <div style={{ fontSize: 12, color: C.slate, marginBottom: 16, maxWidth: 780 }}>
         Liquidación quincenal «Por días» (personas esporádicas, sin carga prestacional) — días trabajados × valor del día, más horas sueltas, horas extras y bonificación. Sin seguridad social, sin descuento de seguros, sin cesantías, prima ni vacaciones. El valor del día propuesto es (sueldo + subsidio de transporte) ÷ 30 de la ficha y se puede escribir a mano en la fila. Se descuentan los cobros de Bodega que tenga pendientes. Los días salen del huellero; si no los marca, corrígelos en la tabla.
       </div>
-      {personas.length === 0 && !bloqueada && (
+      {personas.length === 0 && !bloqueada && ((areaFiltro || empresaFiltro) && personasTodas.length > 0 ? (
+        <div style={{ padding: "12px 16px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+          <span>El filtro ({[areaFiltro && `Área = ${areaFiltro}`, empresaFiltro && `Empresa = ${empresaFiltro === "YANKO" ? "Yanko" : "Indutex"}`].filter(Boolean).join(" · ")}) deja a 0 de {personasTodas.length} {personasTodas.length === 1 ? "persona" : "personas"} de esta quincena.</span>
+          <Btn small variant="secondary" onClick={() => { setAreaFiltro(""); setEmpresaFiltro(""); }}>Quitar filtros</Btn>
+        </div>
+      ) : (
         <div style={{ padding: "12px 16px", background: C.redBg, borderRadius: 8, color: C.red, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
           Nadie tiene tipo de nómina «Por días» todavía. Usa «＋ Agregar persona» para elegir a quien se le va a pagar por días esta quincena (o asígnale ese tipo en Trabajadores).
         </div>
-      )}
+      ))}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap" }}>
         <Field label="Área (opcional, para filtrar)">
           <FSel value={areaFiltro} onChange={setAreaFiltro} options={[...new Set([...(areasNomina || []).map((a) => a.nombre), ...trabajadores.map((t) => t.area || "Sin asignar")])].sort((a, b) => a.localeCompare(b, "es"))} placeholder="Todas las áreas" />
