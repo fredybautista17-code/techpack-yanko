@@ -10022,7 +10022,15 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
   // final -- ver diasDespuesDeRetiro mas abajo. En las quincenas
   // siguientes, su Fecha de Retiro ya no cae en el rango y deja de
   // aparecer, igual que antes.
-  const personas = trabajadores.filter((t) => t.tipoNomina === "Fiscal" && (t.activo !== false || (t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) || retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, `${anio}-${mes}-Q${quincena}`, horas, horasExtras, bonificaciones)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  // (2026-12-22, a pedido de Fredy) Soporte de cada nomina: un retirado que ya tiene ESTA quincena guardada
+  // (pago confirmado antes de su retiro) sale tambien, SOLO PARA VER tal como se pago. No se recalcula, no entra
+  // a "Calcular" ni a los avisos, y no toca lo guardado.
+  const periodoVer = `${anio}-${mes}-Q${quincena}`;
+  const idsConPagoGuardadoVer = new Set((liquidaciones || []).filter((l) => l.periodoId === periodoVer).map((l) => l.trabajadorId));
+  const soloVerGuardado = (t) => t.activo === false && idsConPagoGuardadoVer.has(t.id) && !(t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) && !retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, periodoVer, horas, horasExtras, bonificaciones);
+  const personas = trabajadores.filter((t) => t.tipoNomina === "Fiscal" && (t.activo !== false || soloVerGuardado(t) || (t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) || retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, `${anio}-${mes}-Q${quincena}`, horas, horasExtras, bonificaciones)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const personasCalc = personas.filter((t) => !soloVerGuardado(t));
+  const retiradosSoloVer = personas.filter(soloVerGuardado);
   const periodoId = `${anio}-${mes}-Q${quincena}`;
   // (2026-09-22, a pedido de Fredy) yaLiquidado y la recarga de "lo ya
   // guardado" deben respetar los mismos filtros (Área/Empresa) que
@@ -10063,10 +10071,10 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
       setResultados(null);
     }
   }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, areaFiltro, empresaFiltro]);
-  const sinClaseARL = personas.filter((t) => !t.claseRiesgoARL);
+  const sinClaseARL = personasCalc.filter((t) => !t.claseRiesgoARL);
 
   function calcular() {
-    const filas = personas.map((t) => {
+    const filas = personasCalc.map((t) => {
       const nombreNorm = normalizarNombreHuellero(t.nombre);
       const faltasDetalle = faltas.filter((f) => coincideHuellero(f, t, nombreNorm) && f.fecha >= inicio && f.fecha <= fin);
       // (2026-09-30, a pedido de Fredy) Un día ya justificado (ver
@@ -10214,6 +10222,11 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
           Nadie tiene tipo de nómina "Fiscal" todavía. Ve a Trabajadores → "💰 Cargar Fiscal (24 conocidos)".
         </div>
       )}
+      {retiradosSoloVer.length > 0 && (
+        <div style={{ padding: "12px 16px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          🚪 {retiradosSoloVer.length} retirado(s) con esta quincena ya guardada: {retiradosSoloVer.map((t) => t.nombre).join(", ")}. Se muestran solo para ver, tal como se pagó; no se recalculan.
+        </div>
+      )}
       {sinClaseARL.length > 0 && (
         <div style={{ padding: "12px 16px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
           ⚠ {sinClaseARL.length} trabajador(es) Fiscal no tienen Clase de Riesgo ARL asignada todavía ({sinClaseARL.map((t) => t.nombre).join(", ")}) — su ARL va a salir en $0 hasta que se la asignes en Trabajadores.
@@ -10237,7 +10250,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
         <Field label="Quincena">
           <FSel value={quincena} onChange={setQuincena} options={[{ value: "1", label: "1 (días 1-15)" }, { value: "2", label: "2 (16-fin de mes)" }]} />
         </Field>
-        <Btn onClick={calcular} disabled={personas.length === 0 || (yaLiquidado && !estaAbierta)}>🧮 Calcular</Btn>
+        <Btn onClick={calcular} disabled={personasCalc.length === 0 || (yaLiquidado && !estaAbierta)}>🧮 Calcular</Btn>
       </div>
 
       {yaLiquidado && estaAbierta && (
@@ -10249,7 +10262,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
         <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
           <div>⚠ Esta quincena ({periodoId}) ya fue confirmada antes. Si vuelves a confirmar, se sobreescribe.</div>
           {(() => {
-            const desact = trabajadoresConCausacionDesactualizada(personas, liquidaciones, causacionManual, periodoId, false);
+            const desact = trabajadoresConCausacionDesactualizada(personasCalc, liquidaciones, causacionManual, periodoId, false);
             if (!desact.length) return null;
             return (
               <div style={{ marginTop: 8, padding: "8px 12px", background: C.redBg, borderRadius: 8, color: C.red }}>
@@ -11066,7 +11079,15 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
   // (2026-10-02, a pedido de Fredy) Ver el mismo comentario en
   // NominaFiscalView -- deja aparecer, solo en la quincena exacta de su
   // retiro, a quien ya quedo Inactivo.
-  const personas = trabajadores.filter((t) => t.tipoNomina === "Fiscal Destajo" && (t.activo !== false || (t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) || retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, `${anio}-${mes}-Q${quincena}`, horas, horasExtras, bonificaciones)) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  // (2026-12-22, a pedido de Fredy) Soporte de cada nomina: un retirado que ya tiene ESTA quincena guardada
+  // (pago confirmado antes de su retiro) sale tambien, SOLO PARA VER tal como se pago. No se recalcula, no entra
+  // a "Calcular" ni a los avisos, y no toca lo guardado.
+  const periodoVer = `${anio}-${mes}-Q${quincena}`;
+  const idsConPagoGuardadoVer = new Set((liquidaciones || []).filter((l) => l.periodoId === periodoVer).map((l) => l.trabajadorId));
+  const soloVerGuardado = (t) => t.activo === false && idsConPagoGuardadoVer.has(t.id) && !(t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) && !retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, periodoVer, horas, horasExtras, bonificaciones);
+  const personas = trabajadores.filter((t) => t.tipoNomina === "Fiscal Destajo" && (t.activo !== false || soloVerGuardado(t) || (t.fechaRetiro && t.fechaRetiro >= inicioPeriodo && t.fechaRetiro <= finPeriodo) || retiradoConPagosEnPeriodo(t, inicioPeriodo, finPeriodo, `${anio}-${mes}-Q${quincena}`, horas, horasExtras, bonificaciones)) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const personasCalc = personas.filter((t) => !soloVerGuardado(t));
+  const retiradosSoloVer = personas.filter(soloVerGuardado);
   const periodoId = `${anio}-${mes}-Q${quincena}`;
   // (2026-09-22, a pedido de Fredy) yaLiquidado y la recarga de "lo ya
   // guardado" deben respetar los mismos filtros (Área/Empresa) que
@@ -11109,7 +11130,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
   }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, empresaFiltro]);
 
   function calcular() {
-    const filas = personas.map((t) => {
+    const filas = personasCalc.map((t) => {
       const nombreNorm = normalizarNombreHuellero(t.nombre);
       const faltasDetalle = faltas.filter((f) => coincideHuellero(f, t, nombreNorm) && f.fecha >= inicio && f.fecha <= fin);
       // (2026-09-30, a pedido de Fredy) Un día ya justificado (ver
@@ -11241,6 +11262,11 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
           Nadie tiene tipo de nómina "Fiscal Destajo" todavía. Ve a Trabajadores → "💼 Cargar Fiscal Destajo (5 conocidos)".
         </div>
       )}
+      {retiradosSoloVer.length > 0 && (
+        <div style={{ padding: "12px 16px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
+          🚪 {retiradosSoloVer.length} retirado(s) con esta quincena ya guardada: {retiradosSoloVer.map((t) => t.nombre).join(", ")}. Se muestran solo para ver, tal como se pagó; no se recalculan.
+        </div>
+      )}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap" }}>
         <Field label="Empresa (opcional, para filtrar)">
           <div style={{ display: "flex", gap: 6 }}>
@@ -11256,7 +11282,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
         <Field label="Quincena">
           <FSel value={quincena} onChange={setQuincena} options={[{ value: "1", label: "1 (días 1-15)" }, { value: "2", label: "2 (16-fin de mes)" }]} />
         </Field>
-        <Btn onClick={calcular} disabled={personas.length === 0 || (yaLiquidado && !estaAbierta)}>🧮 Calcular</Btn>
+        <Btn onClick={calcular} disabled={personasCalc.length === 0 || (yaLiquidado && !estaAbierta)}>🧮 Calcular</Btn>
       </div>
 
       {yaLiquidado && estaAbierta && (
@@ -11268,7 +11294,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
         <div style={{ padding: "10px 14px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
           <div>⚠ Esta quincena ({periodoId}) ya fue confirmada antes. Si vuelves a confirmar, se sobreescribe.</div>
           {(() => {
-            const desact = trabajadoresConCausacionDesactualizada(personas, liquidaciones, causacionManual, periodoId, false);
+            const desact = trabajadoresConCausacionDesactualizada(personasCalc, liquidaciones, causacionManual, periodoId, false);
             if (!desact.length) return null;
             return (
               <div style={{ marginTop: 8, padding: "8px 12px", background: C.redBg, borderRadius: 8, color: C.red }}>
