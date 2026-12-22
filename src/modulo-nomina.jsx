@@ -6352,16 +6352,89 @@ function diasEntre360(desdeISO, hastaISO) {
 // "tocada" y su decisión sí se guarda al pulsar "Guardar asistencia del
 // día". Si ya hay un permiso registrado (Motivos de Ausencia) para esa
 // fecha, la fila queda bloqueada en "Con permiso" y no hace falta marcarla.
-function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos, ausencias, diasTrabajados, faltas, onGuardar }) {
+// (2026-12-22, a pedido de Fredy) Retirados que SIGUEN VINIENDO a trabajar: la líder los marca en el Tabulador de Asistencia para poder marcarles
+// la asistencia. La marca vive en su propia colección (`nomina_retirados_vienen`, id = trabajadorId), vence sola a los 30 días y NO reactiva
+// al trabajador ni cambia su retiro, su liquidación o su nómina. Ver claude/atlas-nomina-retirados-siguen-viniendo.md
+const DIAS_MARCA_RETIRADO_VIENE = 30;
+const DIAS_RETIRADOS_RECIENTES = 60;
+function RetiradosVienenModal({ area, trabajadores, marcas, onGuardar, onClose }) {
+  const hoy = today();
+  const vigentes = new Map((marcas || []).filter((m) => m.hasta && m.hasta >= hoy).map((m) => [m.trabajadorId, m]));
+  const [sel, setSel] = useState(() => new Set(vigentes.keys()));
+  const [buscar, setBuscar] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  const limiteReciente = isoDate(addDays(hoy, -DIAS_RETIRADOS_RECIENTES));
+  const retiradosArea = (trabajadores || []).filter((t) => t.activo === false && (t.area || "Sin asignar") === area);
+  const q = normalizarBusqueda(buscar);
+  const lista = retiradosArea
+    .filter((t) => (q ? q.split(" ").every((w) => normalizarBusqueda(t.nombre).includes(w)) : (vigentes.has(t.id) || (t.fechaRetiro && t.fechaRetiro >= limiteReciente))))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const mostrados = lista.slice(0, 100);
+  function alternar(id) {
+    setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  }
+  async function guardar() {
+    setGuardando(true); setError("");
+    try {
+      const marcar = retiradosArea.filter((t) => sel.has(t.id));
+      const quitar = [...vigentes.keys()].filter((id) => !sel.has(id));
+      await onGuardar(area, marcar, quitar);
+      onClose();
+    } catch (e) {
+      setError("No se pudo guardar. Intenta de nuevo.");
+    } finally {
+      setGuardando(false);
+    }
+  }
+  return (
+    <Modal title={`Retirados de ${area}`} onClose={onClose} width={640}>
+      <p style={{ margin: "0 0 10px", fontSize: 12.5, color: C.slate }}>
+        Marca a los retirados que siguen viniendo a trabajar. Salen en el Tabulador de Asistencia del área con la etiqueta «retirado · sigue viniendo». La marca dura {DIAS_MARCA_RETIRADO_VIENE} días y se renueva al guardar.
+        Se muestran los retirados de los últimos {DIAS_RETIRADOS_RECIENTES} días; para otro retirado, búscalo por nombre.
+      </p>
+      <FInput value={buscar} onChange={setBuscar} placeholder="Buscar retirado por nombre…" icon="🔍" />
+      <div style={{ marginTop: 10, maxHeight: 340, overflowY: "auto", border: `1px solid ${C.border}`, borderRadius: 10 }}>
+        {!mostrados.length && <div style={{ padding: 16, color: C.slate, fontSize: 13 }}>{q ? "Ningún retirado de esta área coincide." : "No hay retirados recientes en esta área."}</div>}
+        {mostrados.map((t) => {
+          const marcado = sel.has(t.id);
+          const m = vigentes.get(t.id);
+          return (
+            <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", background: marcado ? C.greenBg : C.white }}>
+              <input type="checkbox" checked={marcado} onChange={() => alternar(t.id)} style={{ width: 18, height: 18 }} />
+              <span style={{ flex: 1 }}>
+                <span style={{ fontWeight: 700, textTransform: "uppercase", fontSize: 13 }}>{t.nombre}</span>
+                <span style={{ display: "block", fontSize: 11.5, color: C.slate }}>Retiro {fmtFechaISO(t.fechaRetiro) || "sin fecha"} · {t.tipoNomina || "—"}{m ? ` · marca vence ${fmtFechaISO(m.hasta)}` : ""}</span>
+              </span>
+              {marcado && <span style={{ fontSize: 11, fontWeight: 800, color: C.green }}>Sigue viniendo</span>}
+            </label>
+          );
+        })}
+      </div>
+      {lista.length > mostrados.length && <div style={{ marginTop: 6, fontSize: 11.5, color: C.slate }}>Se muestran 100 de {lista.length}; afina la búsqueda.</div>}
+      <div style={{ marginTop: 12, background: C.amberBg, color: C.amber, borderRadius: 8, padding: "8px 12px", fontSize: 12.5, fontWeight: 600 }}>
+        No cambia el retiro, la liquidación ni la nómina de nadie. Se puede desmarcar cuando deje de venir.
+      </div>
+      {error && <div style={{ marginTop: 8, color: C.red, fontSize: 12.5, fontWeight: 700 }}>{error}</div>}
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+        <Btn variant="secondary" onClick={onClose}>Cancelar</Btn>
+        <Btn onClick={guardar} disabled={guardando}>{guardando ? "Guardando..." : `Guardar (${[...sel].filter((id) => retiradosArea.some((t) => t.id === id)).length} marcados)`}</Btn>
+      </div>
+    </Modal>
+  );
+}
+function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos, ausencias, diasTrabajados, faltas, onGuardar, retiradosVienen = [], onGuardarRetiradosVienen }) {
   const [areaSel, setAreaSel] = useState(areaLider || "");
   const [fecha, setFecha] = useState(today());
   const [filas, setFilas] = useState({});
   const [guardando, setGuardando] = useState(false);
   const [guardadoOk, setGuardadoOk] = useState(false);
+  const [verRetirados, setVerRetirados] = useState(false);
 
   const areaEfectiva = areaLider || areaSel;
+  const marcaVigentePorId = new Map((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= today()).map((m) => [m.trabajadorId, m]));
   const trabajadoresMostrados = (areaEfectiva ? trabajadores.filter((t) => (t.area || "Sin asignar") === areaEfectiva) : [])
-    .filter((t) => t.activo !== false)
+    .filter((t) => t.activo !== false || marcaVigentePorId.has(t.id))
     .slice()
     .sort((a, b) => a.nombre.localeCompare(b.nombre));
 
@@ -6463,6 +6536,9 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
 
   return (
     <div>
+      {verRetirados && areaEfectiva && onGuardarRetiradosVienen && (
+        <RetiradosVienenModal area={areaEfectiva} trabajadores={trabajadores} marcas={retiradosVienen} onGuardar={onGuardarRetiradosVienen} onClose={() => setVerRetirados(false)} />
+      )}
       <div style={{ marginBottom: 18 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: C.ink }}>📋 Tabulador de Asistencia</h2>
         <p style={{ margin: "4px 0 0", fontSize: 13, color: C.slate, maxWidth: 620 }}>
@@ -6478,7 +6554,12 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
         <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} style={{ padding: "8px 10px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, fontFamily: "inherit", color: C.ink }} />
       </div>
       {!areaEfectiva && <div style={{ padding: 20, color: C.slate, fontSize: 13 }}>Elige un área para ver su personal.</div>}
-      {areaEfectiva && !trabajadoresMostrados.length && <div style={{ padding: 20, color: C.slate, fontSize: 13 }}>No hay trabajadores activos en esta área.</div>}
+      {areaEfectiva && !trabajadoresMostrados.length && (
+        <div style={{ padding: 20, color: C.slate, fontSize: 13 }}>
+          No hay trabajadores activos en esta área.
+          {onGuardarRetiradosVienen && <button type="button" onClick={() => setVerRetirados(true)} style={{ marginLeft: 10, padding: "6px 12px", borderRadius: 8, border: `1.5px solid ${C.border}`, background: C.white, color: C.ink, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>＋ Retirados que siguen viniendo</button>}
+        </div>
+      )}
       {areaEfectiva && !!trabajadoresMostrados.length && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 10, marginBottom: 18 }}>
@@ -6488,7 +6569,12 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
             <KPI icon="🗓️" label="Con permiso" value={conPermiso} color={C.violet} bg={C.violetBg} />
             <KPI icon="⏳" label="Sin marcar aún" value={sinMarcar} color={C.slate} bg={C.canvas} />
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {onGuardarRetiradosVienen && (
+              <button type="button" onClick={() => setVerRetirados(true)} title="Retirados que siguen viniendo a trabajar" style={{ padding: "7px 14px", borderRadius: 8, border: `1.5px solid ${C.border}`, background: C.white, color: C.ink, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
+                ＋ Retirados que siguen viniendo
+              </button>
+            )}
             <button
               onClick={marcarTodos}
               style={{ padding: "7px 14px", borderRadius: 8, border: `1.5px solid ${C.green}`, background: C.greenBg, color: C.green, fontWeight: 700, fontSize: 12, cursor: "pointer" }}
@@ -6515,8 +6601,11 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
                   return (
                     <tr key={t.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
                       <td style={{ padding: "8px 12px" }}>
-                        <div style={{ fontWeight: 600 }}>{t.nombre}</div>
-                        <div style={{ fontSize: 10.5, color: C.slate }}>{t.zona || t.cargo || ""}</div>
+                        <div style={{ fontWeight: 600 }}>
+                          {t.nombre}
+                          {t.activo === false && <span title={`Retirado el ${fmtFechaISO(t.fechaRetiro)}; la marca vence el ${fmtFechaISO((marcaVigentePorId.get(t.id) || {}).hasta)}`} style={{ marginLeft: 6, padding: "1px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: C.violetBg, color: C.violet }}>retirado · sigue viniendo</span>}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: C.slate }}>{t.activo === false ? `Retiro ${fmtFechaISO(t.fechaRetiro)} · ${t.tipoNomina || ""}` : (t.zona || t.cargo || "")}</div>
                         {ausencia && (
                           <div style={{ fontSize: 10, color: C.violet, fontWeight: 700, marginTop: 2 }}>🗓️ Permiso: {ausencia.motivo}</div>
                         )}
@@ -19804,6 +19893,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const [agregadasPD, setAgregadasPD] = useState([]); // (2026-12-17) personas agregadas a «Por días» por quincena (lista compartida)
   const [liquidacionesRetiro, setLiquidacionesRetiro] = useState([]);
   const [cartasRetiro, setCartasRetiro] = useState([]);
+  const [retiradosVienen, setRetiradosVienen] = useState([]); // (2026-12-22) marcas «retirado · sigue viniendo» del Tabulador de Asistencia
   const [prestacionesLiq, setPrestacionesLiq] = useState([]); // (2026-12-21) «Prestaciones a pagar»: liquidaciones de prestaciones guardadas (sin retiro)
   const [retirosLote, setRetirosLote] = useState([]); // (2026-12-21) Retiro en lote «solo retirar»: registro por persona + liquidación subida después
   const [prestamos, setPrestamos] = useState([]);
@@ -19883,6 +19973,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
       onSnapshot(collection(db, "nomina_por_dias_agregadas"), (snap) => setAgregadasPD(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (snap) => setLiquidacionesRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
       onSnapshot(collection(db, "nomina_cartas_retiro"), (snap) => setCartasRetiro(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
+      onSnapshot(collection(db, "nomina_retirados_vienen"), (snap) => setRetiradosVienen(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_liquidaciones_prestaciones"), (snap) => setPrestacionesLiq(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_retiros_lote"), (snap) => setRetirosLote(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}),
       onSnapshot(collection(db, "nomina_prestamos"), (snap) => setPrestamos(snap.docs.map((d) => ({ ...d.data(), id: d.id })))),
@@ -20184,6 +20275,10 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const produccionVisible = areaLider ? produccion.filter((p) => trabajadoresVisibles.some((t) => t.id === p.trabajadorId)) : produccion;
   const horasVisibles = areaLider ? horas.filter((h) => trabajadoresVisibles.some((t) => t.id === h.trabajadorId)) : horas;
   const ausenciasVisibles = areaLider ? ausencias.filter((a) => trabajadoresVisibles.some((t) => t.id === a.trabajadorId)) : ausencias;
+  // (2026-12-22) Calendario de permisos e Historial de asistencia de una líder: su gente activa + los retirados que ella marcó como «sigue viniendo» (vigentes).
+  const idsRetiradosVienen = new Set((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= today()).map((m) => m.trabajadorId));
+  const trabajadoresAsistencia = areaLider ? trabajadoresVisibles.filter((t) => t.activo !== false || idsRetiradosVienen.has(t.id)) : trabajadoresVisibles;
+  const ausenciasAsistencia = areaLider ? ausenciasVisibles.filter((a) => trabajadoresAsistencia.some((t) => t.id === a.trabajadorId)) : ausenciasVisibles;
   const anomaliasVisibles = areaLider ? anomaliasHuellero.filter((a) => (a.area || "Sin asignar") === areaLider) : anomaliasHuellero;
   const retardosVisibles = areaLider ? retardosHuellero.filter((r) => (r.area || "Sin asignar") === areaLider) : retardosHuellero;
   async function guardarTrabajador(t) {
@@ -20231,6 +20326,16 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   // solo que acá es UN día a la vez (no un rango de archivo) y la llave es
   // `${trabajadorId}__${fecha}` en vez de `${idHuellero}__${fecha}` -- ver
   // coincideHuellero, que ya sabe leer ambas.
+  // (2026-12-22) Marca o desmarca retirados que siguen viniendo (solo del área indicada). Cada marca dura 30 días; no toca al trabajador.
+  async function guardarRetiradosVienen(area, marcar, quitarIds) {
+    const quien = currentUser?.name || currentUser?.username || "";
+    const ahora = new Date().toISOString();
+    const hasta = isoDate(addDays(today(), DIAS_MARCA_RETIRADO_VIENE));
+    for (const t of marcar) {
+      await fsSave("nomina_retirados_vienen", t.id, { trabajadorId: t.id, nombre: t.nombre, area: t.area || "Sin asignar", tipoNomina: t.tipoNomina || "", fechaRetiro: t.fechaRetiro || "", hasta, marcadoPor: quien, marcadoEn: ahora });
+    }
+    for (const id of quitarIds) await fsDelete("nomina_retirados_vienen", id);
+  }
   async function guardarAsistenciaManual(fecha, filas) {
     const batch = writeBatch(db);
     let nRetardos = 0;
@@ -21013,14 +21118,14 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "ausencias" && !areaLider && <AusenciasView ausencias={ausencias} trabajadores={trabajadores} currentUser={currentUser} areasNomina={areasNomina} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} motivosDisponibles={nombresMotivosDisponibles} onSave={guardarAusencia} onDelete={borrarAusencia} />}
           {subView === "asistencia" && !areaLider && <ReporteAsistenciaView ausencias={ausencias} trabajadores={trabajadores} turnos={turnos} areasNomina={areasNomina} anomaliasHuellero={anomaliasHuellero} onGuardarTrabajador={guardarTrabajador} />}
           {subView === "codigos_permiso" && puedeCodigosPermiso && !areaLider && <CodigosPermisoView trabajadores={trabajadores} ausencias={ausencias} tope={topePermisos} />}
-          {subView === "permisos" && <PermisosCalendarioView trabajadores={trabajadoresVisibles} produccion={produccionVisible} horas={horasVisibles} ausencias={ausenciasVisibles} currentUser={currentUser} isAdmin={isAdmin} motivosDisponibles={nombresMotivosDisponibles} motivoIcono={iconoPorMotivo} onSave={guardarAusencia} onDelete={borrarAusencia} />}
+          {subView === "permisos" && <PermisosCalendarioView trabajadores={trabajadoresAsistencia} produccion={produccionVisible} horas={horasVisibles} ausencias={ausenciasAsistencia} currentUser={currentUser} isAdmin={isAdmin} motivosDisponibles={nombresMotivosDisponibles} motivoIcono={iconoPorMotivo} onSave={guardarAusencia} onDelete={borrarAusencia} />}
           {subView === "reposicion_horas" && <ReposicionHorasView trabajadores={trabajadoresVisibles} ausencias={ausenciasVisibles} reposiciones={reposiciones} horasExtras={horasExtras} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} onRegistrar={registrarReposicionHoras} onQuitar={quitarReposicionHoras} />}
           {subView === "anomalias_huellero" && puedeVerAnomaliasHuellero && <AnomaliasHuelleroView anomalias={anomaliasVisibles} retardos={retardosVisibles} onAjustar={ajustarAnomaliaHuellero} />}
-          {subView === "historial_asistencia_area" && <HistorialAsistenciaAreaView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} areaLider={areaLider} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausenciasVisibles} anomalias={anomaliasVisibles} retardos={retardosVisibles} turnos={turnos} />}
+          {subView === "historial_asistencia_area" && <HistorialAsistenciaAreaView areasNomina={areasNomina} trabajadores={trabajadoresAsistencia} areaLider={areaLider} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausenciasAsistencia} anomalias={anomaliasVisibles} retardos={retardosVisibles} turnos={turnos} />}
           {subView === "incapacidades_cobrar" && !areaLider && <IncapacidadesPorCobrarView ausencias={ausencias} trabajadores={trabajadores} recobros={recobrosIncap} onGuardarRecobro={guardarRecobroIncapacidad} />}
           {subView === "retardos_mes" && <RetardosMesView retardos={retardosVisibles} trabajadores={trabajadoresVisibles} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} areaLider={areaLider || ""} onSincronizar={areaLider ? undefined : sincronizarCobrosRetardos} decisiones={decisionesRetardos} puedeMarcar={!areaLider && (!!currentUser?.isAdmin || !!puedeMarcarRetardos)} areasNomina={areasNomina} turnos={turnos} onMarcar={marcarRetardoManual} onDecidir={decidirDescuentoRetardo} onQuitarRetardo={quitarRetardoManual} />}
           {subView === "estadisticas_permisos" && <EstadisticasPermisosView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} ausencias={ausenciasVisibles} faltas={areaLider ? faltasSinJustificar.filter((f) => areaDeRegistro(f, trabajadoresVisibles) === areaLider) : faltasSinJustificar} retardos={retardosVisibles} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} areaLider={areaLider || ""} />}
-          {subView === "tabulador_asistencia" && <TabuladorAsistenciaView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} areaLider={areaLider} turnos={turnos} ausencias={ausenciasVisibles} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} onGuardar={guardarAsistenciaManual} />}
+          {subView === "tabulador_asistencia" && <TabuladorAsistenciaView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} areaLider={areaLider} turnos={turnos} ausencias={ausenciasVisibles} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} onGuardar={guardarAsistenciaManual} retiradosVienen={retiradosVienen} onGuardarRetiradosVienen={guardarRetiradosVienen} />}
           {subView === "fiscal" && !areaLider && !soloNovedades && <NominaFiscalView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesF} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionF} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} turnos={turnos} horas={horas} deduccionesTrabajador={deduccionesTrabajador} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionF} />}
           {subView === "historial_fiscal" && !areaLider && !soloNovedades && <HistorialFiscalView liquidaciones={liquidacionesF} trabajadores={trabajadores} />}
           {subView === "fiscal_destajo" && !areaLider && !soloNovedades && <NominaFiscalDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesFD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionFD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} turnos={turnos} horas={horas} deduccionesTrabajador={deduccionesTrabajador} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionFD} />}
