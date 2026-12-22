@@ -12689,11 +12689,13 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       totalHorasExtra: s.totalHorasExtra + (f.calculo.totalHorasExtra || 0), bonificacionPuntual: s.bonificacionPuntual + (f.calculo.bonificacionPuntual || 0),
       descuentoCobros: s.descuentoCobros + (f.calculo.descuentoCobros || 0), descuentoDeducciones: s.descuentoDeducciones + (f.calculo.descuentoDeducciones || 0), neto: s.neto + f.calculo.netoAPagar,
     }), { dias: 0, pagoDias: 0, totalHoras: 0, totalHorasExtra: 0, bonificacionPuntual: 0, descuentoCobros: 0, descuentoDeducciones: 0, neto: 0 });
+    const partes = sumaPartesCobros(filas.map((f) => f.calculo));
+    t.bodega = partes.bodega; t.permisos = partes.permisos; t.retardos = partes.retardos;
     // «Por días» ya no descuenta seguros; la columna solo sale si alguna liquidación ya guardada la trae.
     const conSeg = t.descuentoDeducciones > 0;
-    const encabezado = ["Nombre", "Sueldo", "Subsidio transporte", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", ...(conSeg ? ["Descuento seguros"] : []), "Neto a pagar"];
-    const filasHoja = filas.map((f) => [f.trabajador.nombre, Number(f.trabajador.sueldo) || 0, Number(f.trabajador.auxilioTransporte) || 0, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, f.calculo.descuentoCobros, ...(conSeg ? [f.calculo.descuentoDeducciones] : []), f.calculo.netoAPagar]);
-    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.descuentoCobros, ...(conSeg ? [t.descuentoDeducciones] : []), t.neto]]);
+    const encabezado = ["Nombre", "Sueldo", "Subsidio transporte", "Valor día", "Días (huellero)", "Días pagados", "Pago por días", "Horas sueltas", "Horas extras", "Bonificación", "Descuento cobros Bodega", "Desc. permisos (horas)", "Desc. retardos", ...(conSeg ? ["Descuento seguros"] : []), "Neto a pagar"];
+    const filasHoja = filas.map((f) => [f.trabajador.nombre, Number(f.trabajador.sueldo) || 0, Number(f.trabajador.auxilioTransporte) || 0, f.calculo.valorDia, f.calculo.diasHuellero == null ? "" : f.calculo.diasHuellero, f.calculo.diasPagados, f.calculo.pagoDias, f.calculo.totalHoras, f.calculo.totalHorasExtra, f.calculo.bonificacionPuntual, ...filaPartesCobros(f.calculo), ...(conSeg ? [f.calculo.descuentoDeducciones] : []), f.calculo.netoAPagar]);
+    await descargarExcel(`Nomina_PorDias_${periodoId}.xlsx`, "Por días", [[`NÓMINA POR DÍAS — QUINCENA ${periodoId}`], [], encabezado, ...filasHoja, [], ["TOTAL", "", "", "", t.dias, t.pagoDias, t.totalHoras, t.totalHorasExtra, t.bonificacionPuntual, t.bodega, t.permisos, t.retardos, ...(conSeg ? [t.descuentoDeducciones] : []), t.neto]]);
   }
 
   return (
@@ -12957,7 +12959,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
             {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && <KPI icon="🚪" label="Retirados que vienen por días" value={String(resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length)} color={C.violet} bg={C.violetBg} />}
             {totales.totalHorasExtra > 0 && <KPI icon="🕐" label="Horas Extras pagadas" value={fmtMoney(totales.totalHorasExtra)} color={C.amber} bg={C.amberBg} />}
             {totales.bonificacionPuntual > 0 && <KPI icon="🎯" label="Bonificación puntual" value={fmtMoney(totales.bonificacionPuntual)} color={C.green} bg={C.greenBg} />}
-            <KPI icon="🔻" label="Descuento cobros de Bodega" value={fmtMoney(totales.descuentoCobros)} color={C.red} bg={C.redBg} />
+            <KPI icon="🔻" label="Descuento cobros de Bodega" value={fmtMoney(sumaPartesCobros(resultados.map((r) => r.calculo)).bodega)} color={C.red} bg={C.redBg} />
+            <KPI icon="⏱" label="Descuento permisos (horas)" value={fmtMoney(sumaPartesCobros(resultados.map((r) => r.calculo)).permisos)} color={C.violet} bg={C.violetBg} />
+            <KPI icon="🕒" label="Descuento retardos" value={fmtMoney(sumaPartesCobros(resultados.map((r) => r.calculo)).retardos)} color={C.amber} bg={C.amberBg} />
             {totales.descuentoDeducciones > 0 && <KPI icon="🛡️" label="Descuento seguros/deducciones (liquidación ya guardada)" value={fmtMoney(totales.descuentoDeducciones)} color={C.red} bg={C.redBg} />}
           </div>
           {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && (
@@ -13028,9 +13032,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               { key: "totalHoras", label: "Horas sueltas", align: "right", render: (f) => (f.calculo.totalHoras || 0) > 0 ? fmtMoney(f.calculo.totalHoras) : <span style={{ color: C.slate }}>—</span> },
               { key: "totalHorasExtra", label: "Horas Extra", align: "right", render: (f) => (f.calculo.totalHorasExtra || 0) > 0 ? <span style={{ color: C.amber, fontWeight: 700 }}>{fmtMoney(f.calculo.totalHorasExtra)}</span> : <span style={{ color: C.slate }}>—</span> },
               { key: "bonificacionPuntual", label: "Bonificación", align: "right", render: (f) => (f.calculo.bonificacionPuntual || 0) > 0 ? <span style={{ color: C.green, fontWeight: 700 }}>{fmtMoney(f.calculo.bonificacionPuntual)}</span> : <span style={{ color: C.slate }}>—</span> },
-              { key: "descuentoCobros", label: "Descuento cobros Bodega", align: "right", render: (f) => f.calculo.descuentoCobros > 0 ? (
-                <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.cobrosDetalle || []).map((c) => `Lote ${c.numLote}: ${c.tipo || "cobro"} ${fmtMoney(c.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoCobros)}</span>
-              ) : <span style={{ color: C.slate }}>—</span> },
+              ...colsDescuentosCobros((f) => f.calculo),
               ...(totales.descuentoDeducciones > 0 ? [
               { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.calculo.descuentoDeducciones > 0 ? (
                 <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoDeducciones)}</span>
