@@ -13258,8 +13258,15 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   // (2026-12-21, a pedido de Fredy) Un Destajo retirado sigue por operación: entra a la
   // quincena solo si tiene producción registrada en ese periodo (así no salen los retirados en cero).
   const idsConProduccionQuincena = new Set(produccion.filter((p) => p.fecha >= inicio && p.fecha <= fin).map((p) => p.trabajadorId));
-  const personas = trabajadores.filter((t) => t.tipoNomina === "Destajo" && (t.activo !== false || idsConProduccionQuincena.has(t.id)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   const periodoId = `${anio}-${mes}-Q${quincena}`;
+  // (2026-12-22, a pedido de Fredy) Un Destajo RETIRADO sigue saliendo en la quincena si trabajó en ella: (a) tiene producción registrada,
+  // (b) su fecha de retiro cae dentro de la quincena, (c) ya tiene un pago guardado ahí, o (d) tiene Causación Manual cargada ahí (MAQUILA no
+  // usa producción). Antes solo contaba (a) y MAQUILA desaparecía en todos los meses. Solo cambia a quién se muestra; no toca fichas ni liquidaciones.
+  const retiradoEnQuincena = (t) => t.activo === false && !!t.fechaRetiro && t.fechaRetiro >= inicio && t.fechaRetiro <= fin;
+  const idsConPagoGuardadoQuincena = new Set((liquidaciones || []).filter((l) => l.periodoId === periodoId).map((l) => l.trabajadorId));
+  const sufijoCausacion = `__${periodoId}`;
+  const idsConCausacionQuincena = new Set((causacionManual || []).filter((c) => typeof c.id === "string" && c.id.endsWith(sufijoCausacion)).map((c) => c.id.slice(0, -sufijoCausacion.length)));
+  const personas = trabajadores.filter((t) => t.tipoNomina === "Destajo" && (t.activo !== false || idsConProduccionQuincena.has(t.id) || retiradoEnQuincena(t) || idsConPagoGuardadoQuincena.has(t.id) || idsConCausacionQuincena.has(t.id)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   // (2026-09-22, a pedido de Fredy) yaLiquidado y la recarga de "lo ya
   // guardado" deben respetar los mismos filtros (Área/Empresa) que
   // "personas" -- si no, al confirmar con un filtro puesto, la pantalla
