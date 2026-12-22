@@ -12270,7 +12270,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
 // (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
 // y bonificación puntual, menos los cobros de Bodega (sin descuento de seguros). Valor del día propuesto = (sueldo + subsidio) ÷ 30. Sin seguridad social,
 // sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
-function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [] }) {
+function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [], areasNomina = [] }) {
   const hoy = new Date();
   const [anio, setAnio] = useState(String(hoy.getFullYear()));
   const [mes, setMes] = useState(String(hoy.getMonth() + 1).padStart(2, "0"));
@@ -12279,6 +12279,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const [guardando, setGuardando] = useState(false);
   const [guardadoOk, setGuardadoOk] = useState(false);
   const [empresaFiltro, setEmpresaFiltro] = useState("");
+  const [areaFiltro, setAreaFiltro] = useState(""); // (2026-12-22, a pedido de Fredy) filtro opcional por área, igual que en Fiscal/Destajo
   const [busqueda, setBusqueda] = useState("");
   const periodoId = `${anio}-${mes}-Q${quincena}`;
   // (2026-12-16, a pedido de Fredy) «＋ Agregar persona»: se puede pagar por días, solo en esta quincena, a cualquier trabajador (activo o
@@ -12324,7 +12325,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   const personasTodas = trabajadores
     .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-  const personas = personasTodas.filter((t) => !empresaFiltro || t.empleador === empresaFiltro);
+  const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro));
   const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
   // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
   // sigue sumando) -- se pueden borrar desde aquí, igual que en las otras nóminas.
@@ -12347,7 +12348,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     } else if (!yaLiquidado) {
       setResultados(null);
     }
-  }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, empresaFiltro]);
+  }, [periodoId, yaLiquidado, estaAbierta, liquidaciones, trabajadores, empresaFiltro, areaFiltro]);
 
   // Si otra persona agrega o borra a alguien mientras esta pantalla ya está calculada, las filas se ponen al día solas (sin tocar las demás).
   const personasKey = personasTodas.map((t) => t.id).join("|");
@@ -12355,7 +12356,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     if (!resultados || bloqueada) return;
     const ids = new Set(personasTodas.map((t) => t.id));
     const tiene = new Set(resultados.map((r) => r.trabajador.id));
-    const faltan = personasTodas.filter((t) => !tiene.has(t.id) && (!empresaFiltro || t.empleador === empresaFiltro));
+    const faltan = personasTodas.filter((t) => !tiene.has(t.id) && (!empresaFiltro || t.empleador === empresaFiltro) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro));
     const sobran = resultados.some((r) => !ids.has(r.trabajador.id));
     if (!faltan.length && !sobran) return;
     setResultados((rs) => [...(rs || []).filter((r) => ids.has(r.trabajador.id)), ...faltan.map(armarFila)].sort((a, b) => a.trabajador.nombre.localeCompare(b.trabajador.nombre, "es")));
@@ -12422,6 +12423,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const ahora = new Date().toISOString();
     // Si hay un filtro de empresa puesto y alguna de las personas es de la otra empresa, se quita el filtro para que se vean todas.
     if (empresaFiltro && lista.some((t) => t.empleador !== empresaFiltro)) setEmpresaFiltro("");
+    if (areaFiltro && lista.some((t) => (t.area || "Sin asignar") !== areaFiltro)) setAreaFiltro("");
     // Se guarda en la lista compartida; las filas se agregan solas (ver el efecto de arriba). Si ya estuvo borrada, se vuelve a activar con su historial.
     lista.forEach((t) => {
       const id = `${periodoId}__${t.id}`;
@@ -12569,6 +12571,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         </div>
       )}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap" }}>
+        <Field label="Área (opcional, para filtrar)">
+          <FSel value={areaFiltro} onChange={setAreaFiltro} options={[...new Set([...(areasNomina || []).map((a) => a.nombre), ...trabajadores.map((t) => t.area || "Sin asignar")])].sort((a, b) => a.localeCompare(b, "es"))} placeholder="Todas las áreas" />
+        </Field>
         <Field label="Empresa (opcional, para filtrar)">
           <div style={{ display: "flex", gap: 6 }}>
             <Btn small variant={!empresaFiltro ? "primary" : "secondary"} onClick={() => setEmpresaFiltro("")}>Todas</Btn>
@@ -21015,7 +21020,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_fiscal_destajo" && !areaLider && !soloNovedades && <HistorialFiscalDestajoView liquidaciones={liquidacionesFD} trabajadores={trabajadores} />}
           {subView === "prestacion_servicios" && !areaLider && !soloNovedades && <NominaPrestacionServicioView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPS} onGuardarLiquidacion={guardarLiquidacionPS} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPS} />}
           {subView === "historial_prestacion_servicios" && !areaLider && !soloNovedades && <HistorialPrestacionServicioView liquidaciones={liquidacionesPS} trabajadores={trabajadores} />}
-          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
+          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
           {subView === "destajo" && !areaLider && !soloNovedades && <NominaDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} produccion={produccion} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} ajustesDestajo={ajustesDestajo} onGuardarAjusteDestajo={guardarAjusteDestajo} puedeAjustarDestajo={isAdmin || !!puedeAjustarDestajo} horas={horas} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionD} />}
           {subView === "historial_destajo" && !areaLider && !soloNovedades && <HistorialDestajoView liquidaciones={liquidacionesD} trabajadores={trabajadores} />}
           {subView === "deducciones" && !areaLider && !soloNovedades && <DeduccionesNominaView lotesConCobros={lotesConCobrosTotal} trabajadores={trabajadores} puedeAgregarCobrosManual={isAdmin || !!puedeAgregarCobrosManual} onAgregarCobroManual={agregarCobroManual} isAdmin={isAdmin} onBorrarCobroManual={borrarCobroManual} onRevertirCobro={revertirCobroAPendiente} onMarcarCobroManual={marcarCobroComoCobradoManual} liquidaciones={[...liquidacionesF.map((l) => ({ ...l, _tipoNomina: "Fiscal" })), ...liquidacionesFD.map((l) => ({ ...l, _tipoNomina: "Fiscal destajo" })), ...liquidacionesD.map((l) => ({ ...l, _tipoNomina: "Destajo" })), ...liquidacionesPS.map((l) => ({ ...l, _tipoNomina: "Prestación de servicios" }))]} onRepararCobros={repararCobrosMarcadosMal} onSincronizarPermisos={sincronizarPermisosHoras} />}
