@@ -498,10 +498,6 @@ export function normalizarNombreParaComparar(v) {
 export function mismaArea(a, b) {
   return normalizarNombreParaComparar(a || "Sin asignar") === normalizarNombreParaComparar(b || "Sin asignar");
 }
-// (2026-12-22, a pedido de Fredy) Estas áreas de Destajo se siguen pagando POR PRODUCCIÓN en Nómina Destajo (aunque estén retiradas y sigan
-// viniendo); por eso NO entran solas a Nómina Por Días (sería pagarles dos veces).
-const AREAS_DESTAJO_POR_PRODUCCION = ["ZONA CALOR", "CONTROL DE CALIDAD"];
-const esAreaDestajoPorProduccion = (area) => AREAS_DESTAJO_POR_PRODUCCION.some((a) => mismaArea(area, a));
 // Clasificación de nómina (BASE DE DATOS PERSONAL COPIA FINAL, 25/08/2026):
 // Fiscal = nómina completa en TNS (seg. social + parafiscales). Fiscal
 // Destajo = sueldo fijo como Fiscal pero SIN seguridad social, SÍ
@@ -12405,15 +12401,13 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   // nómina: basta con que tenga llegadas en el huellero DESPUÉS de su fecha de retiro dentro de la quincena. Solo cuentan esos días
   // (lo anterior es de su liquidación o de Destajo). Si alguien lo borró de esta quincena (`quitada`) no vuelve a entrar.
   const idsQuitadasQuincena = new Set(agregadas.filter((a) => a.periodoId === periodoId && a.quitada).map((a) => a.trabajadorId));
-  // (2026-12-22, a pedido de Fredy) También entran solos los retirados de Fiscal / Fiscal Destajo que están MARCADOS «sigue viniendo» en el
+  // (2026-12-22, a pedido de Fredy) Entran solos SOLO los retirados de Fiscal / Fiscal Destajo que están MARCADOS «sigue viniendo» en el
   // Tabulador de Asistencia (marca vigente en la quincena), con los días del huellero posteriores a su retiro. Sin marca no entran (marcas por
-  // trámites). Los Destajo de Zona Calor y Control de calidad no entran: se pagan por producción en Nómina Destajo.
+  // trámites). Los Destajo retirados que siguen viniendo se pagan SIEMPRE en Nómina Destajo (producción o Causación Manual), nunca por días
+  // (antes, 2026-12-21, entraban solos aquí con sueldo ÷ 30; se quitó para no pagar un Destajo con sueldo como si fuera por días).
   const idsMarcadosVienen = new Set((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= inicio).map((m) => m.trabajadorId));
   const idsRetiradosDestajoPorDias = useMemo(() => {
-    const retirados = trabajadores.filter((t) => t.activo === false && (
-      (t.tipoNomina === "Destajo" && !esAreaDestajoPorProduccion(t.area))
-      || ((t.tipoNomina === "Fiscal" || t.tipoNomina === "Fiscal Destajo") && idsMarcadosVienen.has(t.id))
-    ));
+    const retirados = trabajadores.filter((t) => t.activo === false && (t.tipoNomina === "Fiscal" || t.tipoNomina === "Fiscal Destajo") && idsMarcadosVienen.has(t.id));
     if (!retirados.length || !(diasTrabajados || []).length) return new Set();
     const enQuincena = diasTrabajados.filter((d) => d.fecha >= inicio && d.fecha <= fin);
     if (!enQuincena.length) return new Set();
@@ -12535,7 +12529,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
     const agregadaManual = !idsBase.has(t.id);
-    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? (t.tipoNomina === "Destajo" ? { retiradoDestajoPorDias: true } : { retiradoDestajoPorDias: true, retiradoMarcadoViene: true }) : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
+    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? { retiradoDestajoPorDias: true, retiradoMarcadoViene: true } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
   }
   function calcular() {
     setResultados(personas.map(armarFila));
@@ -12966,7 +12960,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
           </div>
           {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && (
             <div style={{ padding: "10px 14px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
-              🚪 Entraron solos {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length} retirado(s) (Destajo con llegadas en el huellero, o Fiscal / Fiscal Destajo marcados «sigue viniendo») después de su fecha de retiro: {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).map((r) => r.trabajador.nombre).join(", ")}. Solo cuentan los días posteriores al retiro. Si no corresponde pagarle a alguien, usa 🗑 Borrar en su fila.
+              🚪 Entraron solos {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length} retirado(s) de Fiscal / Fiscal Destajo marcados «sigue viniendo» en el Tabulador, con llegadas en el huellero después de su fecha de retiro: {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).map((r) => r.trabajador.nombre).join(", ")}. Solo cuentan los días posteriores al retiro. Si no corresponde pagarle a alguien, usa 🗑 Borrar en su fila.
             </div>
           )}
           {resultados.filter((r) => r.calculo.agregadaManual && otraLiquidacionDe(r.trabajador.id)).length > 0 && (
