@@ -498,6 +498,10 @@ export function normalizarNombreParaComparar(v) {
 export function mismaArea(a, b) {
   return normalizarNombreParaComparar(a || "Sin asignar") === normalizarNombreParaComparar(b || "Sin asignar");
 }
+// (2026-12-22, a pedido de Fredy) Estas áreas de Destajo se siguen pagando POR PRODUCCIÓN en Nómina Destajo (aunque estén retiradas y sigan
+// viniendo); por eso NO entran solas a Nómina Por Días (sería pagarles dos veces).
+const AREAS_DESTAJO_POR_PRODUCCION = ["ZONA CALOR", "CONTROL DE CALIDAD"];
+const esAreaDestajoPorProduccion = (area) => AREAS_DESTAJO_POR_PRODUCCION.some((a) => mismaArea(area, a));
 // Clasificación de nómina (BASE DE DATOS PERSONAL COPIA FINAL, 25/08/2026):
 // Fiscal = nómina completa en TNS (seg. social + parafiscales). Fiscal
 // Destajo = sueldo fijo como Fiscal pero SIN seguridad social, SÍ
@@ -12364,7 +12368,7 @@ function NominaPrestacionServicioView({ puedeAbrirQuincena = false, trabajadores
 // (días trabajados según el huellero de la quincena, corregibles a mano) × (Valor día de su ficha), más horas sueltas, horas extras
 // y bonificación puntual, menos los cobros de Bodega (sin descuento de seguros). Valor del día propuesto = (sueldo + subsidio) ÷ 30. Sin seguridad social,
 // sin cesantías/prima/vacaciones. Guarda en nomina_por_dias_liquidaciones (ver calcularLiquidacionPorDias en nomina-por-dias.js).
-function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [], areasNomina = [] }) {
+function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaciones, onGuardarLiquidacion, lotesConCobros, onMarcarCobrosCobrados, deduccionesTrabajador, horasExtras, bonificaciones, isAdmin, onAbrirQuincena, onEliminarLiquidacion, diasTrabajados, horas, otrasLiquidaciones, agregadas = [], onGuardarAgregada, usuario = "", faltas = [], ausencias = [], areasNomina = [], retiradosVienen = [] }) {
   const hoy = new Date();
   const [anio, setAnio] = useState(String(hoy.getFullYear()));
   const [mes, setMes] = useState(String(hoy.getMonth() + 1).padStart(2, "0"));
@@ -12401,8 +12405,15 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
   // nómina: basta con que tenga llegadas en el huellero DESPUÉS de su fecha de retiro dentro de la quincena. Solo cuentan esos días
   // (lo anterior es de su liquidación o de Destajo). Si alguien lo borró de esta quincena (`quitada`) no vuelve a entrar.
   const idsQuitadasQuincena = new Set(agregadas.filter((a) => a.periodoId === periodoId && a.quitada).map((a) => a.trabajadorId));
+  // (2026-12-22, a pedido de Fredy) También entran solos los retirados de Fiscal / Fiscal Destajo que están MARCADOS «sigue viniendo» en el
+  // Tabulador de Asistencia (marca vigente en la quincena), con los días del huellero posteriores a su retiro. Sin marca no entran (marcas por
+  // trámites). Los Destajo de Zona Calor y Control de calidad no entran: se pagan por producción en Nómina Destajo.
+  const idsMarcadosVienen = new Set((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= inicio).map((m) => m.trabajadorId));
   const idsRetiradosDestajoPorDias = useMemo(() => {
-    const retirados = trabajadores.filter((t) => t.tipoNomina === "Destajo" && t.activo === false);
+    const retirados = trabajadores.filter((t) => t.activo === false && (
+      (t.tipoNomina === "Destajo" && !esAreaDestajoPorProduccion(t.area))
+      || ((t.tipoNomina === "Fiscal" || t.tipoNomina === "Fiscal Destajo") && idsMarcadosVienen.has(t.id))
+    ));
     if (!retirados.length || !(diasTrabajados || []).length) return new Set();
     const enQuincena = diasTrabajados.filter((d) => d.fecha >= inicio && d.fecha <= fin);
     if (!enQuincena.length) return new Set();
@@ -12413,7 +12424,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       if (enQuincena.some((d) => d.fecha > desde && coincideHuellero(d, t, nombreNorm))) ids.add(t.id);
     });
     return ids;
-  }, [trabajadores, diasTrabajados, inicio, fin]);
+  }, [trabajadores, diasTrabajados, inicio, fin, retiradosVienen]);
   const idsAutoRetirados = new Set([...idsRetiradosDestajoPorDias].filter((id) => !idsQuitadasQuincena.has(id)));
   const idsManualGuardadas = new Set(liquidaciones.filter((l) => l.periodoId === periodoId && l.agregadaManual).map((l) => l.trabajadorId));
   const personasTodas = trabajadores
@@ -12524,7 +12535,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
     const agregadaManual = !idsBase.has(t.id);
-    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? { retiradoDestajoPorDias: true } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
+    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? (t.tipoNomina === "Destajo" ? { retiradoDestajoPorDias: true } : { retiradoDestajoPorDias: true, retiradoMarcadoViene: true }) : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
   }
   function calcular() {
     setResultados(personas.map(armarFila));
@@ -12943,7 +12954,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
             <KPI icon="💵" label="Neto a pagar (total)" value={fmtMoney(totales.neto)} color={C.green} bg={C.greenBg} />
             <KPI icon="📅" label="Días pagados" value={String(totales.dias)} color={C.blue} bg={C.blueBg} />
-            {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && <KPI icon="🚪" label="Destajo retirados que vienen por días" value={String(resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length)} color={C.violet} bg={C.violetBg} />}
+            {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && <KPI icon="🚪" label="Retirados que vienen por días" value={String(resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length)} color={C.violet} bg={C.violetBg} />}
             {totales.totalHorasExtra > 0 && <KPI icon="🕐" label="Horas Extras pagadas" value={fmtMoney(totales.totalHorasExtra)} color={C.amber} bg={C.amberBg} />}
             {totales.bonificacionPuntual > 0 && <KPI icon="🎯" label="Bonificación puntual" value={fmtMoney(totales.bonificacionPuntual)} color={C.green} bg={C.greenBg} />}
             <KPI icon="🔻" label="Descuento cobros de Bodega" value={fmtMoney(totales.descuentoCobros)} color={C.red} bg={C.redBg} />
@@ -12951,7 +12962,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
           </div>
           {resultados.some((r) => r.calculo.retiradoDestajoPorDias) && (
             <div style={{ padding: "10px 14px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
-              🚪 Entraron solos {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length} Destajo retirado(s) con llegadas en el huellero después de su fecha de retiro: {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).map((r) => r.trabajador.nombre).join(", ")}. Solo cuentan los días posteriores al retiro. Si no corresponde pagarle a alguien, usa 🗑 Borrar en su fila.
+              🚪 Entraron solos {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).length} retirado(s) (Destajo con llegadas en el huellero, o Fiscal / Fiscal Destajo marcados «sigue viniendo») después de su fecha de retiro: {resultados.filter((r) => r.calculo.retiradoDestajoPorDias).map((r) => r.trabajador.nombre).join(", ")}. Solo cuentan los días posteriores al retiro. Si no corresponde pagarle a alguien, usa 🗑 Borrar en su fila.
             </div>
           )}
           {resultados.filter((r) => r.calculo.agregadaManual && otraLiquidacionDe(r.trabajador.id)).length > 0 && (
@@ -21184,7 +21195,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_fiscal_destajo" && !areaLider && !soloNovedades && <HistorialFiscalDestajoView liquidaciones={liquidacionesFD} trabajadores={trabajadores} />}
           {subView === "prestacion_servicios" && !areaLider && !soloNovedades && <NominaPrestacionServicioView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} trabajadores={trabajadores} liquidaciones={liquidacionesPS} onGuardarLiquidacion={guardarLiquidacionPS} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPS} />}
           {subView === "historial_prestacion_servicios" && !areaLider && !soloNovedades && <HistorialPrestacionServicioView liquidaciones={liquidacionesPS} trabajadores={trabajadores} />}
-          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
+          {subView === "por_dias" && !areaLider && !soloNovedades && <NominaPorDiasView retiradosVienen={retiradosVienen} puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} faltas={faltasSinJustificar} ausencias={ausencias} agregadas={agregadasPD} onGuardarAgregada={guardarAgregadaPD} usuario={currentUser?.name || currentUser?.username || ""} trabajadores={trabajadores} liquidaciones={liquidacionesPD} onGuardarLiquidacion={guardarLiquidacionPD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} deduccionesTrabajador={deduccionesTrabajador} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionPD} diasTrabajados={diasTrabajadosHuellero} horas={horas} otrasLiquidaciones={[...liquidacionesF.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal" })), ...liquidacionesFD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Fiscal Destajo" })), ...liquidacionesD.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Destajo" })), ...liquidacionesPS.map((l) => ({ trabajadorId: l.trabajadorId, periodoId: l.periodoId, tipo: "Prestación de Servicios" }))]} />}
           {subView === "destajo" && !areaLider && !soloNovedades && <NominaDestajoView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} produccion={produccion} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesD} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionD} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} ajustesDestajo={ajustesDestajo} onGuardarAjusteDestajo={guardarAjusteDestajo} puedeAjustarDestajo={isAdmin || !!puedeAjustarDestajo} horas={horas} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionD} />}
           {subView === "historial_destajo" && !areaLider && !soloNovedades && <HistorialDestajoView liquidaciones={liquidacionesD} trabajadores={trabajadores} />}
           {subView === "deducciones" && !areaLider && !soloNovedades && <DeduccionesNominaView lotesConCobros={lotesConCobrosTotal} trabajadores={trabajadores} puedeAgregarCobrosManual={isAdmin || !!puedeAgregarCobrosManual} onAgregarCobroManual={agregarCobroManual} isAdmin={isAdmin} onBorrarCobroManual={borrarCobroManual} onRevertirCobro={revertirCobroAPendiente} onMarcarCobroManual={marcarCobroComoCobradoManual} liquidaciones={[...liquidacionesF.map((l) => ({ ...l, _tipoNomina: "Fiscal" })), ...liquidacionesFD.map((l) => ({ ...l, _tipoNomina: "Fiscal destajo" })), ...liquidacionesD.map((l) => ({ ...l, _tipoNomina: "Destajo" })), ...liquidacionesPS.map((l) => ({ ...l, _tipoNomina: "Prestación de servicios" }))]} onRepararCobros={repararCobrosMarcadosMal} onSincronizarPermisos={sincronizarPermisosHoras} />}
