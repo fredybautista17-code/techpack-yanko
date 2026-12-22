@@ -493,6 +493,11 @@ export function normalizarNombreParaComparar(v) {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/\s+/g, " ");
 }
+// (2026-12-22, a pedido de Fredy) Dos áreas son la MISMA aunque cambien mayúsculas, tildes o espacios («Contabilidad», «CONTABILIDAD», «Contabilidad »).
+// Sin área = «Sin asignar».
+export function mismaArea(a, b) {
+  return normalizarNombreParaComparar(a || "Sin asignar") === normalizarNombreParaComparar(b || "Sin asignar");
+}
 // Clasificación de nómina (BASE DE DATOS PERSONAL COPIA FINAL, 25/08/2026):
 // Fiscal = nómina completa en TNS (seg. social + parafiscales). Fiscal
 // Destajo = sueldo fijo como Fiscal pero SIN seguridad social, SÍ
@@ -8066,7 +8071,7 @@ function RetardosMesView({ retardos, trabajadores, cobrosManuales, mostrarDinero
   const [guardandoMarcar, setGuardandoMarcar] = useState(false);
 
   const rige = mes >= FECHA_INICIO_DESCUENTO_RETARDOS.slice(0, 7);
-  const gruposMes = retardosDelMesPorPersona(retardos, trabajadores, mes, decisiones).filter((g) => !areaLider || g.area === areaLider);
+  const gruposMes = retardosDelMesPorPersona(retardos, trabajadores, mes, decisiones).filter((g) => !areaLider || mismaArea(g.area, areaLider));
   const areasDisponibles = [...new Set(gruposMes.map((g) => g.area))].sort((a, b) => a.localeCompare(b));
   const q = normalizarBusqueda(busqueda);
   const grupos = gruposMes
@@ -12415,13 +12420,36 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     .filter((t) => idsBase.has(t.id) || extraIds.includes(t.id) || idsManualGuardadas.has(t.id) || idsAutoRetirados.has(t.id))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   // (2026-12-22, a pedido de Fredy) El filtro de Área filtra a TODOS (también a los agregados a mano); si deja la lista vacía se avisa (abajo).
-  const pasaAreaFiltro = (t) => !areaFiltro || (t.area || "Sin asignar") === areaFiltro;
+  const pasaAreaFiltro = (t) => !areaFiltro || mismaArea(t.area, areaFiltro);
   const personas = personasTodas.filter((t) => (!empresaFiltro || t.empleador === empresaFiltro) && pasaAreaFiltro(t));
   // «＋ Traer a todos los de esta área»: activos del área elegida (y de la empresa elegida, si hay) que todavía no están en la quincena.
   // No vuelve a traer a quien se borró de esta quincena (`quitada`).
   const traerArea = areaFiltro
-    ? trabajadores.filter((t) => t.activo !== false && (t.area || "Sin asignar") === areaFiltro && (!empresaFiltro || t.empleador === empresaFiltro)
+    ? trabajadores.filter((t) => t.activo !== false && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)
       && !personasTodas.some((x) => x.id === t.id) && !idsQuitadasQuincena.has(t.id)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
+    : [];
+  // (2026-12-22, a pedido de Fredy) Áreas del filtro con cuántos ACTIVOS tiene cada una («Contabilidad (0)»). Las áreas que solo difieren en
+  // mayúsculas, tildes o espacios se juntan en una sola.
+  const areasConConteo = (() => {
+    const mapa = new Map();
+    const tocar = (nombre) => {
+      const n = nombre || "Sin asignar";
+      const k = normalizarNombreParaComparar(n);
+      if (!mapa.has(k)) mapa.set(k, { nombre: String(n).trim(), activos: 0, retirados: 0 });
+      return mapa.get(k);
+    };
+    (areasNomina || []).forEach((a) => tocar(a.nombre));
+    trabajadores.forEach((t) => { const f = tocar(t.area); if (t.activo === false) f.retirados += 1; else f.activos += 1; });
+    return [...mapa.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  })();
+  const opcionesAreaFiltro = areasConConteo.map((a) => ({ value: a.nombre, label: `${a.nombre} (${a.activos})` }));
+  const infoAreaFiltro = areaFiltro ? areasConConteo.find((a) => mismaArea(a.nombre, areaFiltro)) : null;
+  // Por qué «Traer a todos» está en 0 y qué áreas parecidas existen (p. ej. «Contabilidad y Finanzas»).
+  const motivoSinTraer = !areaFiltro || traerArea.length ? "" : (!infoAreaFiltro || infoAreaFiltro.activos === 0
+    ? `Ningún trabajador activo tiene Área = ${areaFiltro}${infoAreaFiltro && infoAreaFiltro.retirados ? ` (hay ${infoAreaFiltro.retirados} retirado${infoAreaFiltro.retirados === 1 ? "" : "s"})` : ""}.`
+    : `Los ${infoAreaFiltro.activos} activos de ${areaFiltro} ya están en esta quincena${empresaFiltro ? " (con la empresa elegida)" : ""}.`);
+  const areasParecidas = areaFiltro && infoAreaFiltro && infoAreaFiltro.activos === 0
+    ? areasConConteo.filter((a) => a !== infoAreaFiltro && a.activos > 0 && (normalizarNombreParaComparar(a.nombre).includes(normalizarNombreParaComparar(areaFiltro)) || normalizarNombreParaComparar(areaFiltro).includes(normalizarNombreParaComparar(a.nombre))))
     : [];
   const yaLiquidado = personas.some((t) => liquidaciones.some((l) => l.periodoId === periodoId && l.trabajadorId === t.id));
   // Registros huérfanos: liquidaciones guardadas en esta quincena de personas que ya cambiaron de tipo de nómina (Financiera los
@@ -12520,7 +12548,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const ahora = new Date().toISOString();
     // Si hay un filtro de empresa puesto y alguna de las personas es de la otra empresa, se quita el filtro para que se vean todas.
     if (empresaFiltro && lista.some((t) => t.empleador !== empresaFiltro)) setEmpresaFiltro("");
-    if (areaFiltro && lista.some((t) => (t.area || "Sin asignar") !== areaFiltro)) setAreaFiltro("");
+    if (areaFiltro && lista.some((t) => !mismaArea(t.area, areaFiltro))) setAreaFiltro("");
     // Se guarda en la lista compartida; las filas se agregan solas (ver el efecto de arriba). Si ya estuvo borrada, se vuelve a activar con su historial.
     lista.forEach((t) => {
       const id = `${periodoId}__${t.id}`;
@@ -12664,7 +12692,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       </div>
       {personas.length === 0 && !bloqueada && ((areaFiltro || empresaFiltro) && personasTodas.length > 0 ? (
         <div style={{ padding: "12px 16px", background: C.amberBg, borderRadius: 8, color: C.amber, fontSize: 13, fontWeight: 600, marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <span>El filtro ({[areaFiltro && `Área = ${areaFiltro}`, empresaFiltro && `Empresa = ${empresaFiltro === "YANKO" ? "Yanko" : "Indutex"}`].filter(Boolean).join(" · ")}) deja a 0 de {personasTodas.length} {personasTodas.length === 1 ? "persona" : "personas"} de esta quincena.</span>
+          <span>El filtro ({[areaFiltro && `Área = ${areaFiltro}`, empresaFiltro && `Empresa = ${empresaFiltro === "YANKO" ? "Yanko" : "Indutex"}`].filter(Boolean).join(" · ")}) deja a 0 de {personasTodas.length} {personasTodas.length === 1 ? "persona" : "personas"} de esta quincena.{motivoSinTraer ? ` ${motivoSinTraer}` : ""}{areasParecidas.length ? ` Áreas parecidas: ${areasParecidas.map((a) => `${a.nombre} (${a.activos})`).join(", ")}.` : ""}</span>
           <Btn small variant="secondary" onClick={() => { setAreaFiltro(""); setEmpresaFiltro(""); }}>Quitar filtros</Btn>
         </div>
       ) : (
@@ -12674,7 +12702,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       ))}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap" }}>
         <Field label="Área (opcional, para filtrar)">
-          <FSel value={areaFiltro} onChange={setAreaFiltro} options={[...new Set([...(areasNomina || []).map((a) => a.nombre), ...trabajadores.map((t) => t.area || "Sin asignar")])].sort((a, b) => a.localeCompare(b, "es"))} placeholder="Todas las áreas" />
+          <FSel value={areaFiltro} onChange={setAreaFiltro} options={opcionesAreaFiltro} placeholder="Todas las áreas" />
         </Field>
         <Field label="Empresa (opcional, para filtrar)">
           <div style={{ display: "flex", gap: 6 }}>
@@ -12694,6 +12722,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         {areaFiltro && (
           <Btn variant="secondary" onClick={() => agregarVarias(traerArea)} disabled={bloqueada || !traerArea.length}>＋ Traer a todos los de {areaFiltro} ({traerArea.length})</Btn>
         )}
+        {motivoSinTraer && <span style={{ fontSize: 12, color: C.slate, maxWidth: 360, alignSelf: "center" }}>{motivoSinTraer}{areasParecidas.length ? ` Áreas parecidas: ${areasParecidas.map((a) => `${a.nombre} (${a.activos})`).join(", ")}.` : ""}</span>}
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
       {!resultados && !bloqueada && agregadasDeEstaQuincena.length > 0 && (
@@ -20287,7 +20316,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const NAV_PLANO = NAV.flatMap((item) => (item.items ? item.items : [item])).flatMap((item) => (item.historial ? [item, item.historial] : [item]));
   // Con líder de área, todo lo que ve/registra queda limitado a su propia
   // gente — así Anny no ve ni toca la producción de Sarai y viceversa.
-  const trabajadoresVisibles = areaLider ? trabajadores.filter((t) => (t.area || "Sin asignar") === areaLider) : trabajadores;
+  const trabajadoresVisibles = areaLider ? trabajadores.filter((t) => mismaArea(t.area, areaLider)) : trabajadores;
   const produccionVisible = areaLider ? produccion.filter((p) => trabajadoresVisibles.some((t) => t.id === p.trabajadorId)) : produccion;
   const horasVisibles = areaLider ? horas.filter((h) => trabajadoresVisibles.some((t) => t.id === h.trabajadorId)) : horas;
   const ausenciasVisibles = areaLider ? ausencias.filter((a) => trabajadoresVisibles.some((t) => t.id === a.trabajadorId)) : ausencias;
@@ -20295,8 +20324,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   const idsRetiradosVienen = new Set((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= today()).map((m) => m.trabajadorId));
   const trabajadoresAsistencia = areaLider ? trabajadoresVisibles.filter((t) => t.activo !== false || idsRetiradosVienen.has(t.id)) : trabajadoresVisibles;
   const ausenciasAsistencia = areaLider ? ausenciasVisibles.filter((a) => trabajadoresAsistencia.some((t) => t.id === a.trabajadorId)) : ausenciasVisibles;
-  const anomaliasVisibles = areaLider ? anomaliasHuellero.filter((a) => (a.area || "Sin asignar") === areaLider) : anomaliasHuellero;
-  const retardosVisibles = areaLider ? retardosHuellero.filter((r) => (r.area || "Sin asignar") === areaLider) : retardosHuellero;
+  const anomaliasVisibles = areaLider ? anomaliasHuellero.filter((a) => mismaArea(a.area, areaLider)) : anomaliasHuellero;
+  const retardosVisibles = areaLider ? retardosHuellero.filter((r) => mismaArea(r.area, areaLider)) : retardosHuellero;
   async function guardarTrabajador(t) {
     const actual = trabajadores.find((x) => x.id === t.id);
     if (actual && t.area !== undefined && (t.area || "Sin asignar") !== (actual.area || "Sin asignar")) {
@@ -21140,7 +21169,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "historial_asistencia_area" && <HistorialAsistenciaAreaView areasNomina={areasNomina} trabajadores={trabajadoresAsistencia} areaLider={areaLider} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} ausencias={ausenciasAsistencia} anomalias={anomaliasVisibles} retardos={retardosVisibles} turnos={turnos} />}
           {subView === "incapacidades_cobrar" && !areaLider && <IncapacidadesPorCobrarView ausencias={ausencias} trabajadores={trabajadores} recobros={recobrosIncap} onGuardarRecobro={guardarRecobroIncapacidad} />}
           {subView === "retardos_mes" && <RetardosMesView retardos={retardosVisibles} trabajadores={trabajadoresVisibles} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} areaLider={areaLider || ""} onSincronizar={areaLider ? undefined : sincronizarCobrosRetardos} decisiones={decisionesRetardos} puedeMarcar={!areaLider && (!!currentUser?.isAdmin || !!puedeMarcarRetardos)} areasNomina={areasNomina} turnos={turnos} onMarcar={marcarRetardoManual} onDecidir={decidirDescuentoRetardo} onQuitarRetardo={quitarRetardoManual} />}
-          {subView === "estadisticas_permisos" && <EstadisticasPermisosView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} ausencias={ausenciasVisibles} faltas={areaLider ? faltasSinJustificar.filter((f) => areaDeRegistro(f, trabajadoresVisibles) === areaLider) : faltasSinJustificar} retardos={retardosVisibles} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} areaLider={areaLider || ""} />}
+          {subView === "estadisticas_permisos" && <EstadisticasPermisosView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} ausencias={ausenciasVisibles} faltas={areaLider ? faltasSinJustificar.filter((f) => mismaArea(areaDeRegistro(f, trabajadoresVisibles), areaLider)) : faltasSinJustificar} retardos={retardosVisibles} turnos={turnos} reposiciones={reposiciones} cobrosManuales={cobrosManuales} mostrarDinero={!areaLider} areaLider={areaLider || ""} />}
           {subView === "tabulador_asistencia" && <TabuladorAsistenciaView areasNomina={areasNomina} trabajadores={trabajadoresVisibles} areaLider={areaLider} turnos={turnos} ausencias={ausenciasVisibles} diasTrabajados={diasTrabajadosHuellero} faltas={faltasSinJustificar} onGuardar={guardarAsistenciaManual} retiradosVienen={retiradosVienen} onGuardarRetiradosVienen={guardarRetiradosVienen} />}
           {subView === "fiscal" && !areaLider && !soloNovedades && <NominaFiscalView puedeAbrirQuincena={isAdmin || !!puedeCerrarQuincena} areasNomina={areasNomina} trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} diasTrabajados={diasTrabajadosHuellero} liquidaciones={liquidacionesF} onGuardarTrabajador={guardarTrabajador} onGuardarLiquidacion={guardarLiquidacionF} lotesConCobros={lotesConCobrosTotal} onMarcarCobrosCobrados={marcarCobrosComoCobrados} isAdmin={isAdmin} onAbrirQuincena={abrirQuincenaParaEditar} turnos={turnos} horas={horas} deduccionesTrabajador={deduccionesTrabajador} causacionManual={causacionManual} horasExtras={horasExtras} bonificaciones={bonificaciones} onEliminarLiquidacion={eliminarLiquidacionF} />}
           {subView === "historial_fiscal" && !areaLider && !soloNovedades && <HistorialFiscalView liquidaciones={liquidacionesF} trabajadores={trabajadores} />}
