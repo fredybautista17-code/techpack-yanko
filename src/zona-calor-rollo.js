@@ -28,6 +28,20 @@ export const PROCESO_BUSINT_PIEZAS = "SUBLIMACION";
 export function esProcesoCalandrar(proceso) {
   return normaliza(proceso).startsWith(PROCESO_CALANDRAR);
 }
+// (2026-12-23, a pedido de Fredy) Precio máximo de CALANDRAR calculado en ATLAS cuando la ficha de Busint no trae el insumo «CALANDRAR»: metros de papel por pieza de la
+// ficha × mano de obra por metro de pieza a pieza (Reglas y precios) del mes de la fecha del registro. Es la misma cuenta del registro automático
+// (Math.round(metros × tarifa)). `datos` = calandrarAtlas de getCostosProcesoDesdeBusintPorReferencia: { metros, tarifaBase, tarifas: [{ desde: "AAAA-MM-01", valor }] }.
+// Devuelve { precio, metros, tarifa, desde } o null si no hay metros o tarifa.
+export function precioCalandrarAtlas(datos, fechaISO) {
+  const metros = NUM(datos?.metros);
+  if (!(metros > 0)) return null;
+  const tope = `${String(fechaISO || "").slice(0, 7)}-01`;
+  const lista = (datos?.tarifas || []).filter((t) => t && /^\d{4}-\d{2}-\d{2}$/.test(String(t.desde || "")) && NUM(t.valor) > 0 && t.desde <= tope).sort((a, b) => b.desde.localeCompare(a.desde));
+  const t = lista[0] || null;
+  const tarifa = t ? NUM(t.valor) : NUM(datos?.tarifaBase);
+  if (!(tarifa > 0)) return null;
+  return { precio: Math.round(metros * tarifa), metros, tarifa, desde: t ? t.desde : null };
+}
 // Nombre con el que Busint conoce el proceso (para buscar sus piezas por lote). Los demás procesos se llaman igual en los dos lados.
 export function procesoBusintDe(proceso) {
   return esProcesoCalandrar(proceso) ? PROCESO_BUSINT_PIEZAS : proceso;

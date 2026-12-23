@@ -7609,10 +7609,32 @@ exports.getCostosProcesoDesdeBusintPorReferencia = onCallAuth(
       });
     }
     const procesos = [...porInsumo.values()];
+    // (2026-12-23, a pedido de Fredy) CALANDRAR (sublimación pieza a pieza): si la ficha no trae el insumo «CALANDRAR», ATLAS calcula el precio máximo igual que el
+    // registro automático: metros de papel por pieza de la ficha × mano de obra por metro de pieza a pieza (Zona Calor → Reglas y precios). Se devuelven los metros y las
+    // tarifas por mes de vigencia para que Registrar Producción elija la del mes de la fecha del registro sin volver a consultar. Si algo falla, el resto sigue igual.
+    let calandrarAtlas = null;
+    try {
+      const auto = require("./sublimacion-automatica");
+      const reglasMod = require("./zona-calor-reglas");
+      const filasRef = todas.filter((f) => normalizarRefComparacion(f?.Ref) === normBuscada && f?.Insumo);
+      const m = auto.metrosPapelPorReferencia(filasRef, normalizarRefComparacion).get(normBuscada);
+      if (m && Number(m.metros) > 0) {
+        const snapReg = await db.collection("zona_calor_reglas").get();
+        const tarifas = snapReg.docs
+          .map((d) => d.data())
+          .filter((h) => /^\d{4}-\d{2}-\d{2}$/.test(String(h?.desde || "")) && Number.isFinite(Number(h?.reglas?.manoObraMetroPieza)))
+          .map((h) => ({ desde: String(h.desde), valor: Number(h.reglas.manoObraMetroPieza) }))
+          .sort((a, b) => b.desde.localeCompare(a.desde));
+        calandrarAtlas = { metros: Number(m.metros), insumo: m.insumo, tarifaBase: reglasMod.REGLAS_BASE.manoObraMetroPieza, tarifas };
+      }
+    } catch (err) {
+      logger.warn("getCostosProcesoDesdeBusintPorReferencia: no se pudo calcular el precio de CALANDRAR de ATLAS", { ref, error: String(err) });
+    }
     return {
       ref,
       encontrada: procesos.length > 0,
       procesos,
+      calandrarAtlas,
       _debug: {
         normBuscada,
         totalFilas: todas.length,

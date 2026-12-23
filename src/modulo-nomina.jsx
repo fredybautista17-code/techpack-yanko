@@ -26,7 +26,7 @@ import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./n
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { RetiroLoteView, SubirLiquidacionModal } from "./retiro-lote";
 import { PrestacionesPagarView } from "./prestaciones-pagar";
-import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, precioCalandrarAtlas, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
   authDomain: "techpack-yanko-f37b8.firebaseapp.com",
@@ -15976,8 +15976,15 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // «CALANDRAR» de la referencia (sale por costoBusintProceso, como cualquier proceso) y el tope de piezas es lo que Busint tiene como «SUBLIMACION» del lote en la
   // planta 1018 (entradaBusintProceso, vía procesoBusintDe) -- NO la cantidad cortada del lote, que no dice cuántas piezas se sublimaron.
   const esCalandrar = esProcesoCalandrar(proceso);
+  // (2026-12-23, a pedido de Fredy) Si la ficha de Busint no trae el insumo «CALANDRAR», el precio máximo lo calcula ATLAS: metros de papel por pieza de la ficha × mano de
+  // obra por metro de pieza a pieza (Reglas y precios, del mes de la fecha del registro) -- la misma cuenta del registro automático. Busint sigue mandando si lo trae.
+  const calandrarAtlas = esCalandrar && !costoBusintProceso && referencia.trim() && costosProcesoBusint && costosProcesoBusint._ref === referencia.trim() && !costosProcesoBusint.error
+    ? precioCalandrarAtlas(costosProcesoBusint.calandrarAtlas, fecha)
+    : null;
   const costoAplicaA = costoBusintProceso
     ? { costoFT: Number(costoBusintProceso.cant), _ref: referencia.trim(), _origen: "busint_vivo" }
+    : calandrarAtlas
+    ? { costoFT: calandrarAtlas.precio, _ref: referencia.trim(), _origen: "atlas_calandrar" }
     : costoProcesoEspecifico
     ? { costoFT: costoProcesoEspecifico.costoFT, _ref: referencia.trim(), _origen: "lote_proceso" }
     : costoRefProceso
@@ -16105,6 +16112,11 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
     if (s != null && s > 0) setCantidad(String(s));
     if (v && !precioReal && costoAplicaA) setPrecioReal(String(costoAplicaA.costoFT));
   }
+  // (2026-12-23) Con el precio de ATLAS el «Precio real» se llena solo (si está vacío); se puede bajar, nunca pasar de ese máximo.
+  const precioAtlasAuto = calandrarAtlas ? calandrarAtlas.precio : 0;
+  useEffect(() => {
+    if (precioAtlasAuto > 0 && !precioReal) setPrecioReal(String(precioAtlasAuto));
+  }, [precioAtlasAuto]);
   const puedeGuardar = trabajadorId && proceso && Number(cantidad) > 0 && Number(precioReal) > 0 && !guardando && !excedeCostoTeorico && (esRollo ? !faltaEntradaRollo && !excedeEntradaRollo : !loteBloqueado && !registroPrevio && !excedeCantidadLote && !faltaPiezasCalandrar);
   // (2026-08-31) Fredy pidió que cuando un proceso no tenga NINGÚN precio
   // máximo configurado (ni Busint en vivo, ni Excel, ni catálogo), se avise
@@ -16115,7 +16127,7 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // de no repetir el aviso para la misma Referencia+Proceso.
   const sinPrecioMaximoAlguno = !!(
     proceso && referencia.trim() &&
-    !costoBusintProceso && !costoProcesoEspecifico && !costoRefProceso && !costoProcesoGenerico &&
+    !costoBusintProceso && !calandrarAtlas && !costoProcesoEspecifico && !costoRefProceso && !costoProcesoGenerico &&
     !buscandoCosto && !buscandoCostosProcesoBusint &&
     // (2026-12-01) Solo se avisa cuando ya se consultó la ficha de Busint de ESTA referencia: sin esto el aviso salía a la vez que arrancaba la consulta
     // (los dos esperan 700 ms) y le llegaba a Diseño un «falta precio» falso aunque la ficha sí lo tuviera (ej. CALANDRAR).
@@ -16364,6 +16376,13 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
         {costoBusintProceso ? (
           <div style={{ fontSize: 11, color: C.green, fontWeight: 700, marginBottom: 4 }}>
             🌐 Precio máximo permitido para "{proceso}" en esta referencia (Busint, en vivo): {fmtMoney(Number(costoBusintProceso.cant))}.
+          </div>
+        ) : calandrarAtlas ? (
+          <div style={{ fontSize: 11, color: C.green, fontWeight: 700, marginBottom: 4 }}>
+            🧮 Precio máximo permitido para "{proceso}" en esta referencia: {fmtMoney(calandrarAtlas.precio)} por pieza <span style={{ background: C.greenBg, borderRadius: 99, padding: "1px 7px", marginLeft: 4 }}>precio de ATLAS</span>
+            <div style={{ fontWeight: 600, color: C.slate, marginTop: 3 }}>
+              {fmtNum(calandrarAtlas.metros)} m de papel por pieza (ficha técnica de la referencia en Busint) × {fmtMoney(calandrarAtlas.tarifa)}/m (Zona Calor → Reglas y precios, pieza a pieza). La ficha de Busint no trae el insumo «CALANDRAR».
+            </div>
           </div>
         ) : costoProcesoEspecifico ? (
           <div style={{ fontSize: 11, color: C.blue, fontWeight: 700, marginBottom: 4 }}>

@@ -1,5 +1,5 @@
 // Sublimación rollo a rollo registrada por ENTRADA (zona-calor-rollo.js en la pantalla; functions/sublimacion-busint.js en la auditoría).
-import { esProcesoRollo, esProcesoCalandrar, procesoBusintDe, registradoPorEntrada, saldoDeEntrada, saldosEntradasRollo } from "./zona-calor-rollo";
+import { esProcesoRollo, esProcesoCalandrar, precioCalandrarAtlas, procesoBusintDe, registradoPorEntrada, saldoDeEntrada, saldosEntradasRollo } from "./zona-calor-rollo";
 import { produccionDePersonas } from "./zona-calor-sublimacion";
 
 const sub = require("../functions/sublimacion-busint");
@@ -69,8 +69,8 @@ describe("entradasParaRegistro (functions/sublimacion-busint.js)", () => {
   ];
   test("une las líneas de una entrada, deja solo las sublimadas con fecha y desde octubre, de la más nueva a la más vieja", () => {
     expect(sub.entradasParaRegistro(crudas)).toEqual([
-      { entrada: "29987", fecha: "2026-11-28", salida: "30318", metros: 80 },
-      { entrada: "29977", fecha: "2026-11-27", salida: "", metros: 72 },
+      { entrada: "29987", fecha: "2026-11-28", salida: "30318", metros: 80, cobro: null },
+      { entrada: "29977", fecha: "2026-11-27", salida: "", metros: 72, cobro: null },
     ]);
   });
   test("tolera vacío", () => { expect(sub.entradasParaRegistro(null)).toEqual([]); });
@@ -145,4 +145,28 @@ describe("CALANDRAR (sublimación pieza a pieza): Nómina «CALANDRAR» ↔ Busi
     expect(r[2]).toMatchObject({ numLote: "7603", proceso: "CALANDRAR", total: 2040, valorTotal: 0, soloCantidad: true });
   });
   test("conAliasCalandrar tolera vacío", () => { expect(sub.conAliasCalandrar(null)).toEqual([]); });
+});
+
+describe("precio máximo de CALANDRAR calculado en ATLAS (cuando la ficha de Busint no trae el insumo)", () => {
+  const datos = { metros: 0.45, tarifaBase: 1400, tarifas: [{ desde: "2026-12-01", valor: 1600 }, { desde: "2026-06-01", valor: 1200 }] };
+  test("metros de papel × tarifa de pieza a pieza del mes del registro, redondeado", () => {
+    expect(precioCalandrarAtlas(datos, "2026-12-23")).toEqual({ precio: 720, metros: 0.45, tarifa: 1600, desde: "2026-12-01" });
+    expect(precioCalandrarAtlas(datos, "2026-08-15")).toMatchObject({ precio: 540, tarifa: 1200, desde: "2026-06-01" });
+  });
+  test("sin cambios guardados que rijan ese mes usa la regla inicial ($1.400)", () => {
+    expect(precioCalandrarAtlas(datos, "2026-03-10")).toEqual({ precio: 630, metros: 0.45, tarifa: 1400, desde: null });
+    expect(precioCalandrarAtlas({ metros: 0.45, tarifaBase: 1400, tarifas: [] }, "2026-12-23").precio).toBe(630);
+  });
+  test("sin metros de papel o sin tarifa no hay precio (sigue el aviso a Diseño)", () => {
+    expect(precioCalandrarAtlas(null, "2026-12-23")).toBeNull();
+    expect(precioCalandrarAtlas({ metros: 0, tarifaBase: 1400, tarifas: [] }, "2026-12-23")).toBeNull();
+    expect(precioCalandrarAtlas({ metros: 0.45, tarifaBase: 0, tarifas: [] }, "2026-12-23")).toBeNull();
+  });
+  test("la cuenta es la misma del registro automático (functions/sublimacion-automatica)", () => {
+    const auto = require("../functions/sublimacion-automatica");
+    const filas = [{ Ref: "UNI-04", Insumo: "SUBLIMATION PAPER", Cant: 0.45, ID: 1 }, { Ref: "UNI-04", Insumo: "BOTON", Cant: 4, ID: 2 }];
+    const m = auto.metrosPapelPorReferencia(filas, (x) => String(x).replace(/[^A-Z0-9]/gi, "").toUpperCase()).get("UNI04");
+    expect(m.metros).toBe(0.45);
+    expect(precioCalandrarAtlas({ metros: m.metros, tarifaBase: 1400, tarifas: [] }, "2026-12-23").precio).toBe(Math.round(m.metros * 1400));
+  });
 });
