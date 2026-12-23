@@ -6068,11 +6068,23 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
   // modulo-nomina.jsx) -- para sacar el costo/valor REAL de los
   // trabajadores tipo "Destajo" (Maquila) en vez de Registrar Producción /
   // sueldo cargado. Ver hayDestajoReal y el useMemo de "filas" más abajo.
-  const [liquidacionesDestajo, setLiquidacionesDestajo] = useState([]);
+  const [liquidacionesDestajoCrudo, setLiquidacionesDestajoCrudo] = useState([]);
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, "nomina_destajo_liquidaciones"), (snap) => setLiquidacionesDestajo(snap.docs.map((d) => ({ ...d.data(), id: d.id }))));
+    const unsub = onSnapshot(collection(db, "nomina_destajo_liquidaciones"), (snap) => setLiquidacionesDestajoCrudo(snap.docs.map((d) => ({ ...d.data(), id: d.id }))));
     return () => unsub();
   }, []);
+  // (2026-12-23, a pedido de Fredy) Los Destajo RETIRADOS que siguen viniendo se agregan y se pagan en «Por días» (por su producción, marcados `destajoRetirado`).
+  // Se suman a las liquidaciones de Destajo para que Valor producido y Costo nómina causado no los pierdan. Si la misma persona tiene pago en las dos colecciones
+  // en una quincena, manda la de Destajo (va primero en la lista).
+  const [liquidacionesPorDiasCC, setLiquidacionesPorDiasCC] = useState([]);
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, "nomina_por_dias_liquidaciones"), (snap) => setLiquidacionesPorDiasCC(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => setLiquidacionesPorDiasCC([]));
+    return () => unsub();
+  }, []);
+  const liquidacionesDestajo = useMemo(
+    () => [...liquidacionesDestajoCrudo, ...liquidacionesPorDiasCC.filter((l) => l.destajoRetirado === true)],
+    [liquidacionesDestajoCrudo, liquidacionesPorDiasCC]
+  );
   // (2026-11-18, a pedido de Fredy) Nómina de quincenas anteriores subida desde el Excel («📤 Subir nómina de la quincena»): por persona y quincena trae
   // producido, ayuda («AUXILIO») y pagado reales. Una quincena sin liquidación en ATLAS pero con Excel usa estos datos en vez de estimar.
   const [nominaQuincenaCC, setNominaQuincenaCC] = useState([]);
