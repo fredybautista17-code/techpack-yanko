@@ -12569,8 +12569,14 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       const produccionReal = causacionDoc
         ? (Number(causacionDoc.valor) || 0)
         : (produccion || []).filter((p) => p.trabajadorId === t.id && p.fecha >= inicio && p.fecha <= fin).reduce((acc, p) => acc + (Number(p.total) || 0), 0);
-      const baseDR = calcularLiquidacionPorDias({ valorDia: 0, diasPagados: 0, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
-      return { trabajador: t, calculo: { ...baseDR, pagoPorDia: false, pagoPorProduccion: true, destajoRetirado: true, sinValorDia: false, diasEditados: false, produccionReal, causacionManual: !!causacionDoc, netoAPagar: produccionReal + totalHoras + totalHorasExtra + bonificacionPuntual - descuentoCobros - descuentoDeducciones, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual: true, tipoNominaFicha: "Destajo", diasInasistencia, fechasLlegada: llegadas, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } };
+      // (2026-12-23, a pedido de Fredy) A una persona de Destajo NO se le descuentan los permisos por horas (se queda con lo que produjo). Los permisos pendientes no se
+      // descuentan y, al confirmar, se marcan como «no descontados» (igual que Nómina Destajo cuando no los descuenta) para que no se le cobren en otra quincena.
+      // Los cobros de Bodega y los retardos sí se descuentan.
+      const cobrosDR = cobrosDetalle.filter((c) => c.origen !== "permiso");
+      const cobrosNoDescontadosDR = cobrosDetalle.filter((c) => c.origen === "permiso").map((c) => String(c.loteId || "").replace(/^manual__/, ""));
+      const descuentoCobrosDR = sumaCobrosPendientes(cobrosDR);
+      const baseDR = calcularLiquidacionPorDias({ valorDia: 0, diasPagados: 0, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros: descuentoCobrosDR, descuentoDeducciones });
+      return { trabajador: t, calculo: { ...baseDR, pagoPorDia: false, pagoPorProduccion: true, destajoRetirado: true, sinValorDia: false, diasEditados: false, produccionReal, causacionManual: !!causacionDoc, netoAPagar: produccionReal + totalHoras + totalHorasExtra + bonificacionPuntual - descuentoCobrosDR - descuentoDeducciones, horasDetalle, horasCant, cobrosDetalle: cobrosDR, deduccionesDetalle, cobrosNoDescontados: cobrosNoDescontadosDR, agregadaManual: true, tipoNominaFicha: "Destajo", diasInasistencia, fechasLlegada: llegadas, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } };
     }
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
     const agregadaManual = !idsBase.has(t.id);
