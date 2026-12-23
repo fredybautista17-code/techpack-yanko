@@ -47,6 +47,7 @@ import { getStorage, ref as storageRef, uploadString, getDownloadURL } from "fir
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, updatePassword, EmailAuthProvider, reauthenticateWithCredential, setPersistence, browserSessionPersistence } from "firebase/auth";
 import PuntosRevisionAdmin from "./revision-diseno-puntos-admin";
 import { PUNTOS_REVISION_BASE, puntosRevision } from "./revision-diseno-puntos";
+import { registroIvaCapsulas, precioCapsulaIva } from "./precio-capsula-iva";
 // (2026-11-19, a pedido de Fredy) Carga por demanda: cada módulo grande es un archivo aparte que se descarga al entrar a él
 // (index.js muestra «Cargando módulo…» mientras llega y precarga Planeación y Corte en segundo plano).
 const ModuloCorte = React.lazy(() => import("./modulo-corte"));
@@ -3188,9 +3189,10 @@ function DetailView({ item, kind, role, perms, capsulas, onBack, onUpdateItem, o
                 {item.precioCotizacion != null ? (
                   <button
                     onClick={() => setShowPrecioCotizacion(true)}
-                    style={{ padding: "9px 18px", background: T.violetBg, color: T.violet, border: `1.5px solid ${T.violet}`, borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: "pointer" }}
+                    title="Precio antes de IVA (con IVA va debajo)"
+                    style={{ padding: "6px 18px", background: T.violetBg, color: T.violet, border: `1.5px solid ${T.violet}`, borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: "pointer", textAlign: "left", lineHeight: 1.25 }}
                   >
-                    💲 {fmtCOP(item.precioCotizacion)}
+                    <PrecioCapsulaTextos item={item} kind={kind} color={T.violet} />
                   </button>
                 ) : (
                   <Btn variant="ghost" onClick={() => setShowPrecioCotizacion(true)}>💲 Precio</Btn>
@@ -3468,7 +3470,7 @@ function Card({ item, kind, onClick, onPromote, onPasarAPreorden, onDeshacerEnvi
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}><Avatar name={item.assignedTo || "?"} size={22} /><span style={{ fontSize: 11, color: T.slate }}>{item.assignedTo}</span></div>
       </div>
       {item.precioCotizacion != null && (
-        <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: T.jade }}>💲 {fmtCOP(item.precioCotizacion)}</div>
+        <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: T.jade, lineHeight: 1.3 }} title="Precio antes de IVA (con IVA va debajo)"><PrecioCapsulaTextos item={item} kind={kind} color={T.slate} /></div>
       )}
       {kind === "proto" && item.status === "aprobado" && !item.promotedTo && item.enProduccion && <div style={{ marginTop: 8, fontSize: 11, fontWeight: 800, color: T.coral }}>⚠ Ya en producción, sin cápsula</div>}
       {kind === "proto" && item.status === "aprobado" && !item.promotedTo && perms?.editar && (
@@ -17580,6 +17582,20 @@ function semaforo2(fechaDespacho) {
 }
 function fmtNum(n) { return Number(n || 0).toLocaleString("es-CO"); }
 function fmtCOP(n) { return `$${fmtNum(Math.round(n || 0))}`; }
+// (2026-12-23, a pedido de Fredy) Los precios de las cápsulas son ANTES de IVA: se rotulan «sin IVA» y se muestra el precio con IVA debajo. El registro (tasa de IVA de
+// la cotización aplicada y referencias cuyo precio quedó con IVA) lo llena App desde `cotizaciones`; sin permiso o sin cotización se usa el 19 %.
+let REGISTRO_IVA_CAPSULAS = new Map();
+function PrecioCapsulaTextos({ item, kind, color }) {
+  const r = precioCapsulaIva(item.precioCotizacion, REGISTRO_IVA_CAPSULAS.get(`${kind}:${item.id}`));
+  return (
+    <>
+      <span style={{ display: "block" }}>💲 {fmtCOP(r.sinIva)} <span style={{ fontSize: "0.82em", fontWeight: 700, opacity: 0.85 }}>{r.revisar ? "¿con IVA?" : "sin IVA"}</span></span>
+      <span style={{ display: "block", fontSize: "0.82em", fontWeight: 600, color: r.revisar ? T.amber : (color || T.slate) }}>
+        {r.revisar ? "revisar en «Precios aplicados con IVA»" : r.lleva ? `con IVA ${fmtCOP(r.conIva)}` : "esta venta no lleva IVA"}
+      </span>
+    </>
+  );
+}
 function refsAprobadasPendientesDePedido(capsulas, pedidos) { return []; }
 function capsulasPendientesDePedido(capsulas, pedidos) { return []; }
 
@@ -21512,6 +21528,15 @@ function AppInner() {
       setCotPorAprobar(snap.docs.filter((d) => { if (d.data().eliminado) return false; const vs = d.data().versiones || []; return vs[vs.length - 1]?.estado === "aprobacion"; }).length);
     }, () => {});
   }, [canAprobarCotizacion]);
+  // (2026-12-23) Tasa de IVA y referencias con precio aplicado CON IVA, para rotular el precio de las cápsulas («sin IVA» + «con IVA»). Solo quien ve Cotizaciones las puede leer.
+  const [, setTickIvaCapsulas] = useState(0);
+  useEffect(() => {
+    if (!canAccessCotizador) { REGISTRO_IVA_CAPSULAS = new Map(); return undefined; }
+    return onSnapshot(collection(db, "cotizaciones"), (snap) => {
+      REGISTRO_IVA_CAPSULAS = registroIvaCapsulas(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
+      setTickIvaCapsulas((n) => n + 1);
+    }, () => {});
+  }, [canAccessCotizador]);
   const canAccessBitacora = moduloVisible(userRoleData, "bitacora", currentUser?.isAdmin) && moduloVisibleParaCliente(currentUser, "bitacora");
   // (2026-09-24, a pedido de Fredy) "Producción": pantalla pensada para
   // exponerse directamente a un usuario Cliente puntual (agrupado por
