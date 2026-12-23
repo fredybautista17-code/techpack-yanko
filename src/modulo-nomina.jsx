@@ -12478,7 +12478,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     trabajadores.forEach((t) => { const f = tocar(t.area); if (t.activo === false) f.retirados += 1; else f.activos += 1; });
     return [...mapa.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   })();
-  const opcionesAreaFiltro = areasConConteo.map((a) => ({ value: a.nombre, label: `${a.nombre} (${a.activos})` }));
+  // (2026-12-23, a pedido de Fredy) La lista del filtro de Área sale solo con el nombre, sin el número de activos.
+  const opcionesAreaFiltro = areasConConteo.map((a) => ({ value: a.nombre, label: a.nombre }));
   const infoAreaFiltro = areaFiltro ? areasConConteo.find((a) => mismaArea(a.nombre, areaFiltro)) : null;
   // Por qué «Traer a todos» está en 0 y qué áreas parecidas existen (p. ej. «Contabilidad y Finanzas»).
   const destajoDelArea = areaFiltro ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina === "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).length : 0;
