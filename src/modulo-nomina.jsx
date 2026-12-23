@@ -9224,9 +9224,9 @@ function cobrosPendientesDeTrabajador(lotesConCobros, trabajadorId, hastaFecha) 
 function sumaCobrosPendientes(cobrosDetalle) {
   return (cobrosDetalle || []).reduce((s, c) => s + (Number(c.valor) || 0), 0);
 }
-// (2026-12-04, a pedido de Fredy) Destajo: los permisos por horas solo se descuentan si el trabajador NO tiene «Salario mínimo garantizado» y produjo
-// (producción + horas sueltas) MENOS que el mínimo de la quincena (SMMLV ÷ 2 + auxilio de la ficha ÷ 2). Con mínimo garantizado, o si produjo
-// igual o más, el permiso no se descuenta en esa quincena: queda «No descontado, superó el mínimo» (se marca al cerrar la quincena). Los retardos
+// (2026-12-04, a pedido de Fredy) Destajo: el permiso por horas SÍ se descuenta a quien tiene «Salario mínimo garantizado» (así lo confirmó Fredy el 2026-12-23; el código
+// siempre lo hizo así aunque este comentario decía lo contrario) y a quien no lo tiene pero produjo (producción + horas sueltas) MENOS que el mínimo de la quincena
+// (SMMLV ÷ 2 + auxilio de la ficha ÷ 2). Si no tiene mínimo garantizado y produjo igual o más, el permiso no se descuenta en esa quincena: queda «No descontado, superó el mínimo» (se marca al cerrar la quincena). Los retardos
 // y los cobros de Bodega siempre se descuentan. «Pagar por día» no usa esta regla.
 function minimoQuincenaDestajo(trabajador) {
   return SMMLV_2026 / 2 + (Number(trabajador?.auxilioTransporte) || 0) / 2;
@@ -12569,11 +12569,12 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       const produccionReal = causacionDoc
         ? (Number(causacionDoc.valor) || 0)
         : (produccion || []).filter((p) => p.trabajadorId === t.id && p.fecha >= inicio && p.fecha <= fin).reduce((acc, p) => acc + (Number(p.total) || 0), 0);
-      // (2026-12-23, a pedido de Fredy) A una persona de Destajo NO se le descuentan los permisos por horas (se queda con lo que produjo). Los permisos pendientes no se
-      // descuentan y, al confirmar, se marcan como «no descontados» (igual que Nómina Destajo cuando no los descuenta) para que no se le cobren en otra quincena.
-      // Los cobros de Bodega y los retardos sí se descuentan.
-      const cobrosDR = cobrosDetalle.filter((c) => c.origen !== "permiso");
-      const cobrosNoDescontadosDR = cobrosDetalle.filter((c) => c.origen === "permiso").map((c) => String(c.loteId || "").replace(/^manual__/, ""));
+      // (2026-12-23, a pedido de Fredy) A una persona de Destajo NO se le descuentan los permisos por horas (se queda con lo que produjo), SALVO que tenga «Salario mínimo
+      // garantizado» en su ficha: a esa sí se le descuentan. Los permisos que no se descuentan se marcan «no descontados» al confirmar (igual que Nómina Destajo) para que no
+      // se le cobren en otra quincena. Los cobros de Bodega y los retardos siempre se descuentan.
+      const descuentaPermisosDR = !!t.salarioMinimoGarantizado;
+      const cobrosDR = descuentaPermisosDR ? cobrosDetalle : cobrosDetalle.filter((c) => c.origen !== "permiso");
+      const cobrosNoDescontadosDR = descuentaPermisosDR ? [] : cobrosDetalle.filter((c) => c.origen === "permiso").map((c) => String(c.loteId || "").replace(/^manual__/, ""));
       const descuentoCobrosDR = sumaCobrosPendientes(cobrosDR);
       const baseDR = calcularLiquidacionPorDias({ valorDia: 0, diasPagados: 0, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros: descuentoCobrosDR, descuentoDeducciones });
       return { trabajador: t, calculo: { ...baseDR, pagoPorDia: false, pagoPorProduccion: true, destajoRetirado: true, sinValorDia: false, diasEditados: false, produccionReal, causacionManual: !!causacionDoc, netoAPagar: produccionReal + totalHoras + totalHorasExtra + bonificacionPuntual - descuentoCobrosDR - descuentoDeducciones, horasDetalle, horasCant, cobrosDetalle: cobrosDR, deduccionesDetalle, cobrosNoDescontados: cobrosNoDescontadosDR, agregadaManual: true, tipoNominaFicha: "Destajo", diasInasistencia, fechasLlegada: llegadas, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } };
