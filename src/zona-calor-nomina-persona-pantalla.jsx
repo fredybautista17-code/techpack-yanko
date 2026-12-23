@@ -148,6 +148,89 @@ function NominaDePersonaVista({ p, ctx, unica }) {
   );
 }
 
+// (2026-12-23, a pedido de Fredy) Sección plegable: el detalle queda a un clic y la pantalla se ve más simple.
+export function Plegable({ titulo, nota, abierto = false, children }) {
+  return (
+    <details open={abierto} style={{ marginBottom: 12 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 13.5, color: C.ink, padding: "10px 14px", background: C.white, border: `1px solid ${C.border}`, borderRadius: 12 }}>
+        {titulo}{nota ? <span style={{ fontWeight: 500, color: C.slate, fontSize: 12, marginLeft: 8 }}>{nota}</span> : null}
+      </summary>
+      <div style={{ marginTop: 10 }}>{children}</div>
+    </details>
+  );
+}
+
+// (2026-12-23, a pedido de Fredy) Franja «Operador» arriba de Sublimación (rollo a rollo y pieza a pieza): cuánto lleva causado en el mes, contra su sueldo, repartido por
+// concepto, y cuánto de eso ya suma en Nómina y cuánto falta registrar. Usa el mismo modelo de «Nómina de la persona» (zona-calor-nomina-persona.js).
+function FranjaDePersona({ p, ctx, unica }) {
+  const m = nominaDePersona({ p, piezas: ctx.piezas, entradasRollo: ctx.entradasRollo, reglas: ctx.reglas, unica });
+  const nombre = (p.nombre || "").trim() || "Operador";
+  const iniciales = nombre.split(/\s+/).slice(0, 2).map((x) => x[0]).join("").toUpperCase();
+  const suma = (fn) => m.filas.filter(fn).reduce((s, f) => s + f.enNomina + f.falta, 0);
+  const partes = [
+    { k: "Rollo a rollo", v: suma((f) => f.id === "rollo"), c: C.violet, det: `${fmt1(m.metros.rollo)} m` },
+    { k: "Pieza a pieza", v: suma((f) => f.id === "pieza"), c: C.green, det: `${fmt1(m.metros.piezasRegistradas + m.metros.piezasFalta)} pzs` },
+    { k: "Otros procesos", v: suma((f) => f.grupo === "Otros procesos"), c: "#D79A3D", det: "" },
+  ].filter((x) => x.v > 0);
+  const pct = (v) => `${Math.max(0, Math.min(100, (v / m.escala) * 100))}%`;
+  const porcentaje = m.sueldo > 0 ? Math.round((m.total / m.sueldo) * 100) : null;
+  return (
+    <div style={{ ...caja, marginBottom: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 20, alignItems: "center" }}>
+      <div>
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div style={{ width: 44, height: 44, borderRadius: "50%", background: C.violetBg, color: C.violet, fontWeight: 800, display: "grid", placeItems: "center", flexShrink: 0 }}>{iniciales}</div>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 15 }}>
+              {nombre}
+              {p.retirado && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>retirado · sueldo fijo</span>}
+              {p.extra && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>asignada por la encargada</span>}
+            </div>
+            <div style={{ fontSize: 12, color: C.slate }}>Operador · {etiquetaMes(ctx.mm)} · {p.diasPasados} de {p.diasMes} días de trabajo</div>
+          </div>
+        </div>
+        <div style={{ marginTop: 12, fontSize: 11.5, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: 0.4 }}>Lleva causado en el mes</div>
+        <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.15 }}>
+          {fmt(m.total)}
+          {m.sueldo > 0 && <span style={{ fontSize: 13, fontWeight: 600, color: C.slate }}> de {fmt(m.sueldo)} de sueldo{porcentaje !== null ? ` · ${porcentaje} %` : ""}</span>}
+        </div>
+        {m.sueldo > 0 && <div style={{ fontSize: 12.5, fontWeight: 700, color: m.cubreSueldo ? C.green : C.red, marginTop: 2 }}>{m.cubreSueldo ? `Ya cubre su sueldo: lo supera por ${fmt(m.diferencia)}` : `Le faltan ${fmt(-m.diferencia)} para cubrir su sueldo`}</div>}
+      </div>
+      <div>
+        {m.total <= 0 ? (
+          <div style={{ fontSize: 12.5, color: C.slate }}>Todavía no hay producción registrada ni por registrar este mes. {!ctx.datos && !ctx.piezasBusint ? "Pulsa «Traer datos de Busint» para ver lo que ya regresó sublimado." : ""}</div>
+        ) : (
+          <>
+            <div style={{ position: "relative", margin: "22px 0 6px" }}>
+              <div role="img" aria-label={`Causado ${fmt(m.total)}, sueldo ${fmt(m.sueldo)}`} style={{ display: "flex", height: 16, borderRadius: 99, background: C.canvas, border: `1px solid ${C.border}`, overflow: "hidden" }}>
+                {partes.map((x) => <div key={x.k} title={`${x.k}: ${fmt(x.v)}`} style={{ width: pct(x.v), background: x.c, borderRight: `2px solid ${C.white}` }} />)}
+              </div>
+              {m.sueldo > 0 && (
+                <div style={{ position: "absolute", left: pct(m.sueldo), top: -18, bottom: -4, borderLeft: `2px dashed ${C.ink}` }}>
+                  <span style={{ position: "absolute", top: -2, ...(m.sueldo / m.escala > 0.6 ? { right: 6 } : { left: 6 }), fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>Sueldo {fmt(m.sueldo)}</span>
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px", fontSize: 12, color: C.slate }}>
+              {partes.map((x) => <span key={x.k}><i style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: x.c, marginRight: 5 }} />{x.k} <b style={{ color: C.ink }}>{fmt(x.v)}</b>{x.det ? ` · ${x.det}` : ""}</span>)}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 18, marginTop: 10, fontSize: 12.5 }}>
+              <span>Ya en Nómina <b style={{ color: C.green, fontSize: 15 }}>{fmt(m.enNomina)}</b></span>
+              <span>Falta registrar <b style={{ color: m.falta > 0 ? C.amber : C.slate, fontSize: 15 }}>{fmt(m.falta)}</b></span>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function FranjaOperador({ ctx }) {
+  const lista = ctx.produccionPersonas || [];
+  if (!lista.length) return null;
+  const unica = lista.filter((x) => !x.extra).length === 1;
+  return <>{lista.map((p) => <FranjaDePersona key={p.id} p={p} ctx={ctx} unica={unica && !p.extra} />)}</>;
+}
+
 export function TarjetaProduccion({ ctx }) {
   const lista = ctx.produccionPersonas || [];
   if (!lista.length) return <div style={caja}><div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Nómina de la persona de Sublimación</div><div style={{ fontSize: 12.5, color: C.slate }}>Asigna a una persona con sueldo a Sublimación en Nómina para ver lo que produjo contra su sueldo.</div></div>;

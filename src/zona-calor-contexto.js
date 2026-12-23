@@ -100,7 +100,7 @@ export function useZonaCalor(trabajadores, produccion = []) {
     const registros = (produccion || []).some((p) => p && (esProcesoRollo(p.proceso) || esProcesoCalandrar(p.proceso)) && String(p.fecha || "").slice(0, 7) === mm);
     return metros || piezas || registros;
   }, [datos, piezasBusint, produccion, mm]);
-  const { personas, sueldoDia } = useMemo(() => personasDeProceso(trabajadores, anio, mes, PROCESO_SUBLIMACION, { hayActividad }), [trabajadores, anio, mes, hayActividad]);
+  const { personas, sueldoDia } = useMemo(() => personasDeProceso(trabajadores, anio, mes, PROCESO_SUBLIMACION, { hayActividad: hayActividad || (!datos && !piezasBusint) }), [trabajadores, anio, mes, hayActividad, datos, piezasBusint]);
 
   // Papel gastado: el de las salidas de la planta 1018 en Busint; si Busint no trae líneas de papel se usan los metros sublimados.
   const hayPapelBusint = Object.keys(datos?.papelPorDia || {}).length > 0;

@@ -5,7 +5,7 @@
 // El papel protector NO cuenta aquí (solo se usa en pieza a pieza).
 import React, { useState } from "react";
 import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaDia, fmtFecha, caja } from "./zona-calor-ui";
-import { TarjetaProduccion } from "./zona-calor-nomina-persona-pantalla";
+import { TarjetaProduccion, FranjaOperador, Plegable } from "./zona-calor-nomina-persona-pantalla";
 
 export function AvisosZona({ ctx }) {
   return (
@@ -169,6 +169,7 @@ export function PanelSublimacion({ ctx }) {
         </div>
       )}
       <AvisosZona ctx={ctx} />
+      <FranjaOperador ctx={ctx} />
       {!ctx.datos && <SinDatos ctx={ctx} />}
       {ctx.sinDatosBusint && (
         <div style={{ padding: "10px 14px", background: C.amberBg, color: C.amber, borderRadius: 10, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
@@ -195,7 +196,10 @@ export function PanelSublimacion({ ctx }) {
             ))}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16, marginBottom: 16 }}>
+          <EntradasPorRegistrar ctx={ctx} />
+
+          <Plegable titulo="De dónde sale cada cifra y costo por metro" nota="papel, tinta, repuestos y mano de obra">
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16 }}>
             <div style={caja}>
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>De dónde sale cada cifra</div>
               <div style={{ overflowX: "auto" }}>
@@ -229,14 +233,16 @@ export function PanelSublimacion({ ctx }) {
               <div style={{ fontSize: 11.5, color: C.slate }}>│ línea negra = {fmt(R.precioCobro)} que se cobra por metro</div>
             </div>
           </div>
+          </Plegable>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16, marginBottom: 16 }}>
+          <Plegable titulo="Detalle de lo que causó el operador" nota="en Nómina y por registrar, y estándar de la encargada">
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16 }}>
             <TarjetaProduccion ctx={ctx} />
             <TarjetaEstandar ctx={ctx} />
           </div>
-          <EntradasPorRegistrar ctx={ctx} />
+          </Plegable>
 
-          <div style={{ fontWeight: 700, fontSize: 13, color: C.ink, marginBottom: 6 }}>Día a día</div>
+          <Plegable titulo="Día a día" nota="metros, producido y saldo de cada día">
           <div style={{ overflow: "auto", maxHeight: 360, border: `1px solid ${C.border}`, borderRadius: 10, background: C.white }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 760 }}>
               <thead>
@@ -263,6 +269,7 @@ export function PanelSublimacion({ ctx }) {
             </table>
           </div>
           <div style={{ fontSize: 11.5, color: C.slate, marginTop: 6 }}>Insumos y otros costos (papel, tinta, luz, papel marrón y diseño) del mes se reparten por los metros sublimados de cada día. Sueldo del día = (sueldo + auxilio de transporte) ÷ días de trabajo del mes; no cuenta domingos ni festivos.</div>
+          </Plegable>
         </>
       )}
     </div>

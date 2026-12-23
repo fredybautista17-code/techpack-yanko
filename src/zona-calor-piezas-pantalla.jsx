@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { httpsCallable } from "firebase/functions";
 import { C, fmt, pill, btn, btnClaro, fmtFecha, caja, etiquetaMes } from "./zona-calor-ui";
-import { TarjetaProduccion, TarjetaConsumosPapel } from "./zona-calor-nomina-persona-pantalla";
+import { TarjetaProduccion, TarjetaConsumosPapel, FranjaOperador, Plegable } from "./zona-calor-nomina-persona-pantalla";
 
 const ESTADO = { sin_registrar: ["Sin registrar", C.redBg, C.red], parcial: ["Parcial", C.amberBg, C.amber], completa: ["Completo", C.greenBg, C.green], excedida: ["Registrado de más", C.redBg, C.red] };
 const num = (n) => (Number(n) || 0).toLocaleString("es-CO", { maximumFractionDigits: 2 });
@@ -147,7 +147,8 @@ export function PanelPiezas({ ctx }) {
   if (!piezas.leidas) {
     return (
       <div>
-        <RegistroAutomatico ctx={ctx} />
+        <FranjaOperador ctx={ctx} />
+        <Plegable titulo="Registro automático de las 6:30" nota="última corrida, simular y generar"><RegistroAutomatico ctx={ctx} /></Plegable>
         {piezasError && <div style={{ padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>{piezasError}</div>}
         <div style={{ padding: "14px 16px", background: C.canvas, borderRadius: 10, fontSize: 13, color: C.slate }}>
           {cargandoPiezas ? "Consultando en Busint las piezas sublimadas…" : "Pulsa «Traer piezas de Busint» para ver las piezas que regresaron sublimadas por lote. Es solo lectura: no cambia nada en Busint."}
@@ -166,7 +167,8 @@ export function PanelPiezas({ ctx }) {
 
   return (
     <div>
-      <RegistroAutomatico ctx={ctx} />
+      <FranjaOperador ctx={ctx} />
+        <Plegable titulo="Registro automático de las 6:30" nota="última corrida, simular y generar"><RegistroAutomatico ctx={ctx} /></Plegable>
       {piezasError && <div style={{ padding: "8px 12px", background: C.redBg, color: C.red, borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>{piezasError}</div>}
       {piezas.fichaError && <div style={{ padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 12 }}>No se pudo leer la ficha técnica de Busint (papel por pieza): {piezas.fichaError}</div>}
       {t.lotes === 0 ? (
@@ -245,6 +247,7 @@ export function PanelPiezas({ ctx }) {
       )}
 
       {t.lotes > 0 && <div style={{ fontSize: 11.5, color: C.slate, marginBottom: 16 }}>Cobro Busint, Costo real y Nómina son valores por pieza. Piezas = lo que Busint tiene como «SUBLIMACION» del lote en la planta 1018. Los metros por pieza salen de la ficha técnica de Busint. Costo real = metros × (papel y tinta de las facturas + otros fijos + mano de obra del operador de Reglas y precios); en rojo cuando pasa lo que Busint cobra.{t.lotesSinCosto > 0 ? " Faltan facturas de papel o tinta para calcular el costo real de algunos lotes." : ""}{t.costoReal > 0 ? <> En total, con costo real: cobro <b>{fmt(t.valorBusintConCosto)}</b> contra costo <b>{fmt(t.costoReal)}</b> ({t.valorBusintConCosto - t.costoReal >= 0 ? "margen" : "pérdida"} de <b>{fmt(Math.abs(t.valorBusintConCosto - t.costoReal))}</b>).</> : null}</div>}
+      <Plegable titulo="Detalle de lo que causó el operador y referencias" nota="en Nómina, por registrar y valor por referencia">
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14 }}>
         <TarjetaProduccion ctx={ctx} />
         {t.lotes > 0 && (
@@ -269,7 +272,8 @@ export function PanelPiezas({ ctx }) {
           </div>
         )}
       </div>
-      <TarjetaConsumosPapel ctx={ctx} />
+      </Plegable>
+      {(piezas.lista || []).length > 0 && <Plegable titulo="Consumo de papel por referencia" nota="¿la ficha de Busint es creíble?"><TarjetaConsumosPapel ctx={ctx} /></Plegable>}
       <div style={{ fontSize: 11.5, color: C.slate, marginTop: 12 }}>Se registra en Nómina → Registrar Producción, proceso «CALANDRAR»: eliges el lote y la persona; el precio máximo sale de la ficha técnica y no deja pasar de las piezas que Busint tiene como sublimadas. Con el registro automático ya no hace falta hacerlo a mano: la mano de obra de cada pieza = metros de papel de la ficha × la mano de obra por metro de pieza a pieza (Reglas y precios).</div>
     </div>
   );
