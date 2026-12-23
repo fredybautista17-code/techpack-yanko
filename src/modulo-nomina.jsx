@@ -12561,6 +12561,9 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const descuentoDeducciones = 0;
     const totalHorasExtra = sumaHorasExtraTrabajador(horasExtras, t.id, inicio, fin);
     const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
+    // (2026-12-23, a pedido de Fredy) Aviso «N con permiso · X h» junto a los días del huellero (igual que en las otras nóminas); solo informativo. De un retirado solo cuentan los días posteriores a su retiro.
+    const desdePermiso = retirado && t.fechaRetiro && t.fechaRetiro >= inicio ? (() => { const d = new Date(`${t.fechaRetiro}T12:00:00`); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); })() : inicio;
+    const permisoMarcado = resumenPermisoMarcado(t, desdePermiso, fin, diasTrabajados, ausencias);
     // (2026-12-23, a pedido de Fredy) Destajo RETIRADO que sigue viniendo: se agrega aquí, pero NO se paga por días sino por su PRODUCCIÓN de la quincena
     // (Registrar Producción, o Causación Manual si la tiene: reemplaza a la producción, igual que en Nómina Destajo), más horas sueltas, horas extra y bonificación,
     // menos cobros. Sin cesantías, prima ni vacaciones, sin auxilio de transporte y sin «Salario mínimo garantizado». Solo cuentan los días del huellero posteriores al retiro (informativo).
@@ -12577,11 +12580,11 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
       const cobrosNoDescontadosDR = descuentaPermisosDR ? [] : cobrosDetalle.filter((c) => c.origen === "permiso").map((c) => String(c.loteId || "").replace(/^manual__/, ""));
       const descuentoCobrosDR = sumaCobrosPendientes(cobrosDR);
       const baseDR = calcularLiquidacionPorDias({ valorDia: 0, diasPagados: 0, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros: descuentoCobrosDR, descuentoDeducciones });
-      return { trabajador: t, calculo: { ...baseDR, pagoPorDia: false, pagoPorProduccion: true, destajoRetirado: true, sinValorDia: false, diasEditados: false, produccionReal, causacionManual: !!causacionDoc, netoAPagar: produccionReal + totalHoras + totalHorasExtra + bonificacionPuntual - descuentoCobrosDR - descuentoDeducciones, horasDetalle, horasCant, cobrosDetalle: cobrosDR, deduccionesDetalle, cobrosNoDescontados: cobrosNoDescontadosDR, agregadaManual: true, tipoNominaFicha: "Destajo", diasInasistencia, fechasLlegada: llegadas, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } };
+      return { trabajador: t, calculo: { ...baseDR, pagoPorDia: false, pagoPorProduccion: true, destajoRetirado: true, sinValorDia: false, diasEditados: false, produccionReal, causacionManual: !!causacionDoc, netoAPagar: produccionReal + totalHoras + totalHorasExtra + bonificacionPuntual - descuentoCobrosDR - descuentoDeducciones, horasDetalle, horasCant, cobrosDetalle: cobrosDR, deduccionesDetalle, cobrosNoDescontados: cobrosNoDescontadosDR, permisoMarcado, agregadaManual: true, tipoNominaFicha: "Destajo", diasInasistencia, fechasLlegada: llegadas, diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } };
     }
     const base = calcularLiquidacionPorDias({ valorDia: valorDiaDeFicha(t), diasPagados: diasHuellero, diasHuellero, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones });
     const agregadaManual = !idsBase.has(t.id);
-    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? { retiradoDestajoPorDias: true, retiradoMarcadoViene: true } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
+    return { trabajador: t, calculo: { ...base, horasDetalle, horasCant, cobrosDetalle, deduccionesDetalle, cobrosNoDescontados: [], permisoMarcado, agregadaManual, diasInasistencia, fechasLlegada: llegadas, ...(retirado ? { diasAntesRetiro, fechaRetiro: t.fechaRetiro || "" } : {}), ...(retiradoDestajo ? { retiradoDestajoPorDias: true, retiradoMarcadoViene: true } : {}), ...(agregadaManual ? { tipoNominaFicha: t.tipoNomina || "" } : {}) } };
   }
   function calcular() {
     setResultados(personas.map(armarFila));
@@ -13114,6 +13117,7 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
               { key: "diasHuellero", label: "Días trabajados (huellero)", align: "right", render: (f) => (
                 <span>
                   <span style={{ fontWeight: 700, color: C.green }}>{f.calculo.diasHuellero == null ? "—" : f.calculo.diasHuellero}</span>
+                  {f.calculo.permisoMarcado && f.calculo.permisoMarcado.dias > 0 && <span style={{ marginLeft: 8 }}><ChipPermisoMarcado pm={f.calculo.permisoMarcado} /></span>}
                   {(f.calculo.fechasLlegada || []).length > 0 && (
                     <button type="button" onClick={() => setVerLlegadas({ nombre: f.trabajador.nombre, fechas: f.calculo.fechasLlegada, fechaRetiro: f.calculo.fechaRetiro || "" })} style={{ marginLeft: 8, border: 0, background: "none", color: C.blue, fontWeight: 700, fontSize: 11.5, cursor: "pointer", textDecoration: "underline", padding: 0, fontFamily: "inherit" }}>ver llegadas</button>
                   )}
