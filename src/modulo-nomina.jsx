@@ -12465,6 +12465,15 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     ? trabajadores.filter((t) => t.activo !== false && t.tipoNomina !== "Destajo" && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)
       && !personasTodas.some((x) => x.id === t.id) && !idsQuitadasQuincena.has(t.id)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
     : [];
+  // (2026-12-23, a pedido de Fredy) Con un área elegida que deja a 0 personas en la quincena (p. ej. «Sin asignar»), se muestra quiénes tienen esa área y aún no están agregados,
+  // para agregarlos de a uno o todos. Entran los activos (de cualquier tipo) y los Destajo retirados; el Destajo ACTIVO sale marcado «va en Nómina Destajo», sin botón.
+  const candidatosAreaVacia = (areaFiltro && personas.length === 0)
+    ? trabajadores
+      .filter((t) => (t.activo !== false || t.tipoNomina === "Destajo") && mismaArea(t.area, areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro) && !personasTodas.some((x) => x.id === t.id))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
+    : [];
+  const sePuedeAgregarAreaVacia = (t) => !(t.tipoNomina === "Destajo" && t.activo !== false);
+  const agregablesAreaVacia = candidatosAreaVacia.filter(sePuedeAgregarAreaVacia);
   // (2026-12-22, a pedido de Fredy) Áreas del filtro con cuántos ACTIVOS tiene cada una («Contabilidad (0)»). Las áreas que solo difieren en
   // mayúsculas, tildes o espacios se juntan en una sola.
   const areasConConteo = (() => {
@@ -12807,6 +12816,34 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
         {motivoSinTraer && <span style={{ fontSize: 12, color: C.slate, maxWidth: 360, alignSelf: "center" }}>{motivoSinTraer}{areasParecidas.length ? ` Áreas parecidas: ${areasParecidas.map((a) => `${a.nombre} (${a.activos})`).join(", ")}.` : ""}</span>}
         <Btn onClick={calcular} disabled={personas.length === 0 || bloqueada}>🧮 Calcular</Btn>
       </div>
+      {candidatosAreaVacia.length > 0 && !bloqueada && (
+        <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 16px", marginBottom: 16, maxWidth: 960 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, color: C.ink }}>Personas de «{areaFiltro}» que aún no están en esta quincena ({candidatosAreaVacia.length})</div>
+          <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 8px" }}>Agrégalas a esta quincena una por una o todas juntas; su ficha no cambia. Si quien buscas no sale aquí, tiene otra área escrita en su ficha.</div>
+          <div style={{ maxHeight: 340, overflow: "auto" }}>
+            {candidatosAreaVacia.slice(0, 60).map((t) => {
+              const otra = otraLiquidacionDe(t.id);
+              const pill = (txt, fondo, color) => <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 9px", borderRadius: 999, background: fondo, color }}>{txt}</span>;
+              return (
+                <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "8px 4px", borderTop: `1px solid ${C.border}` }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13, color: C.ink }}>{t.nombre}</div>
+                    <div style={{ fontSize: 11.5, color: C.slate }}>{t.cedula || "sin cédula"} · {t.area || "Sin asignar"} · {t.tipoNomina || "sin tipo"} · {estadoDeTrabajador(t)}</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    {otra && pill(`ya liquidada en ${otra.tipo}`, C.amberBg, C.amber)}
+                    {t.tipoNomina === "Destajo" && t.activo !== false && pill("Destajo: va en Nómina Destajo", C.violetBg, C.violet)}
+                    {t.tipoNomina === "Destajo" && t.activo === false && pill("se paga por producción", C.violetBg, C.violet)}
+                    {sePuedeAgregarAreaVacia(t) && <Btn small onClick={() => agregarVarias([t])}>＋ Agregar</Btn>}
+                  </div>
+                </div>
+              );
+            })}
+            {candidatosAreaVacia.length > 60 && <div style={{ fontSize: 12, color: C.slate, padding: "8px 4px" }}>Se muestran las primeras 60. Usa «＋ Agregar persona» para buscar a otra por nombre.</div>}
+          </div>
+          {agregablesAreaVacia.length > 1 && <div style={{ marginTop: 10 }}><Btn small variant="secondary" onClick={() => agregarVarias(agregablesAreaVacia)}>＋ Traer a todos ({agregablesAreaVacia.length})</Btn></div>}
+        </div>
+      )}
       {avisoDestajo && (
         <div style={{ padding: "10px 14px", background: C.violetBg, borderRadius: 8, color: C.violet, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>{avisoDestajo}</div>
       )}
