@@ -12653,13 +12653,24 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     const q = normalizarNombreParaComparar(busquedaAgregar);
     return trabajadores.filter((t) => (incluirRetirados || t.activo !== false) && (!q || normalizarNombreParaComparar(t.nombre).includes(q) || String(t.cedula || "").replace(/\D/g, "").includes(q.replace(/\D/g, "") || "§")));
   })();
+  // (2026-12-23, a pedido de Fredy) Un solo botón por área (las que solo difieren en mayúsculas, tildes o espacios se juntan: «Contabilidad» y
+  // «CONTABILIDAD») y sin números. El nombre que se muestra es el del catálogo de áreas si existe, o el más usado entre las personas.
   const areasAgregar = (() => {
-    const conteo = new Map();
-    candidatosBase.forEach((t) => { const a = t.area || "Sin asignar"; conteo.set(a, (conteo.get(a) || 0) + 1); });
-    return [...conteo.entries()].sort((a, b) => a[0].localeCompare(b[0], "es"));
+    const porClave = new Map();
+    candidatosBase.forEach((t) => {
+      const a = String(t.area || "Sin asignar").trim() || "Sin asignar";
+      const k = normalizarNombreParaComparar(a);
+      if (!porClave.has(k)) porClave.set(k, new Map());
+      const variantes = porClave.get(k);
+      variantes.set(a, (variantes.get(a) || 0) + 1);
+    });
+    const catalogo = new Map((areasNomina || []).map((a) => [normalizarNombreParaComparar(a.nombre), String(a.nombre).trim()]));
+    return [...porClave.entries()]
+      .map(([k, variantes]) => catalogo.get(k) || [...variantes.entries()].sort((x, y) => y[1] - x[1])[0][0])
+      .sort((a, b) => a.localeCompare(b, "es"));
   })();
   const candidatosAgregar = candidatosBase
-    .filter((t) => !areaAgregar || (t.area || "Sin asignar") === areaAgregar)
+    .filter((t) => !areaAgregar || mismaArea(t.area, areaAgregar))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"))
     .slice(0, 300);
   const seleccionables = candidatosAgregar.filter((t) => !yaEstanIds.has(t.id) && t.tipoNomina !== "Destajo");
@@ -12872,11 +12883,11 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
             style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, fontFamily: "inherit", outline: "none", marginBottom: 10 }}
           />
           <div role="group" aria-label="Filtrar por área" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-            {[["", candidatosBase.length], ...areasAgregar].map(([nombre, n]) => {
-              const activa = areaAgregar === nombre;
+            {["", ...areasAgregar].map((nombre) => {
+              const activa = nombre === "" ? areaAgregar === "" : areaAgregar !== "" && mismaArea(areaAgregar, nombre);
               return (
                 <button key={nombre || "todas"} type="button" aria-pressed={activa} onClick={() => setAreaAgregar(nombre)} style={{ padding: "5px 11px", borderRadius: 999, border: `1.5px solid ${activa ? C.ink : C.border}`, background: activa ? C.ink : C.white, color: activa ? C.white : C.ink, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-                  {nombre || "Todas"} <span style={{ fontWeight: 600, opacity: 0.7 }}>{n}</span>
+                  {nombre || "Todas"}
                 </button>
               );
             })}
