@@ -104,3 +104,22 @@ describe("vínculo entrada → salida por NumOC (lo que se vio en Busint)", () =
   });
 });
 
+
+describe("cobro de sublimación por entrada (columna Costos)", () => {
+  const cab = [{ Entrada: 700, Codplanta: 1018, Fecha: "2026-12-02T00:00:00", NumOC: 800 }, { Entrada: 701, Codplanta: 1018, Fecha: "2026-12-03T00:00:00", NumOC: 801 }];
+  const det = [
+    { Entrada: 700, Codcomp: 6029, Cant: 100, Costos: 4000 },
+    { Entrada: 700, Codcomp: 6029, Cant: 50, Costos: 3500 },
+    { Entrada: 701, Codcomp: 6029, Cant: 30 }, // sin Costos
+  ];
+  const r = s.calcularSublimacion({ cabEntradas: cab, detEntradas: det, cabSalidas: [], detSalidas: [], nombresComp: nombres });
+  test("cada línea de entrada trae su cobro", () => {
+    expect(r.entradas.map((e) => [e.numero, e.metros, e.cobro])).toEqual([["700", 100, 4000], ["700", 50, 3500], ["701", 30, 0]]);
+  });
+  test("entradasParaRegistro da el cobro promedio por metro (null si Busint no lo trae)", () => {
+    const e = s.entradasParaRegistro(r.entradas, "2026-12-01");
+    expect(e.find((x) => x.entrada === "700")).toMatchObject({ metros: 150, cobro: 3833.33 });
+    expect(e.find((x) => x.entrada === "701").cobro).toBeNull();
+    expect(Object.keys(e[0])).not.toContain("valorCobro");
+  });
+});

@@ -103,7 +103,7 @@ function calcularSublimacion({ cabEntradas, detEntradas, cabSalidas, detSalidas,
     // blanca: caso entrada 29987 (76 m de AMORELA, Costos 3500) que completa los 148 m de la salida 30318 con la 29977 (72 m).
     const cCostos = col(f, /^costos$/i);
     const sublimada = RE_SUBLIMADA.test(nomResultado) || RE_SUBLIMADA.test(nomBlanca) || (cCostos ? NUM(f[cCostos]) > 0 : false);
-    entradas.push({ numero: clave(f[cNum]), fecha: cab.fecha, salida: cab.numOC, codcomp: clave(f[cCod]), metros: cant, sublimada });
+    entradas.push({ numero: clave(f[cNum]), fecha: cab.fecha, salida: cab.numOC, codcomp: clave(f[cCod]), metros: cant, sublimada, cobro: cCostos ? NUM(f[cCostos]) : 0 });
     if (sublimada) {
       if (!cab.fecha) sinFecha += cant;
       else porDia[cab.fecha] = (porDia[cab.fecha] || 0) + cant;
@@ -197,12 +197,14 @@ function entradasParaRegistro(entradas, desde = "2026-10-01") {
   (entradas || []).forEach((e) => {
     if (!e || !e.sublimada || !(NUM(e.metros) > 0) || !e.fecha || String(e.fecha) < desde) return;
     const k = clave(e.numero);
-    const x = porNumero.get(k) || { entrada: k, fecha: e.fecha, salida: e.salida && e.salida !== "0" ? clave(e.salida) : "", metros: 0 };
+    const x = porNumero.get(k) || { entrada: k, fecha: e.fecha, salida: e.salida && e.salida !== "0" ? clave(e.salida) : "", metros: 0, valorCobro: 0, metrosConCobro: 0 };
     x.metros += NUM(e.metros);
+    // (2026-12-23) Cobro de sublimación por metro que Busint le pone a la entrada (columna Costos de la línea): metros × cobro; el promedio por metro sale al final.
+    if (NUM(e.cobro) > 0) { x.valorCobro += NUM(e.metros) * NUM(e.cobro); x.metrosConCobro += NUM(e.metros); }
     porNumero.set(k, x);
   });
   return [...porNumero.values()]
-    .map((x) => ({ ...x, metros: redondear2(x.metros) }))
+    .map(({ valorCobro, metrosConCobro, ...x }) => ({ ...x, metros: redondear2(x.metros), cobro: metrosConCobro > 0 ? redondear2(valorCobro / metrosConCobro) : null }))
     .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.entrada) - Number(a.entrada));
 }
 

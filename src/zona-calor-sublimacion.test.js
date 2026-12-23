@@ -1,5 +1,5 @@
 import { esAreaZonaCalor, procesoDeTrabajador, PROCESOS_ZONA_CALOR } from "./zona-calor-procesos";
-import { diaADia, personasDeProceso, sueldoDiaDe, verificarSalidas } from "./zona-calor-sublimacion";
+import { cobroPorEntrada, diaADia, personasDeProceso, sueldoDiaDe, verificarSalidas } from "./zona-calor-sublimacion";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
 
 describe("proceso de cada persona", () => {
@@ -363,5 +363,30 @@ describe("detalle de precios por línea de factura (las 4 tintas y el papel)", (
     expect(p.papel.detalle).toHaveLength(1);
     expect(p.papel.detalle[0].precio).toBeCloseTo(1176.5, 1);
     expect(p.tinta.precio).toBe(120000);
+  });
+});
+
+describe("lo que se cobró, entrada por entrada", () => {
+  const entradas = [
+    { entrada: "30378", fecha: "2026-12-21", salida: "30949", metros: 44, cobro: 3500 },
+    { entrada: "30240", fecha: "2026-12-12", salida: "30789", metros: 288, cobro: 3500 },
+    { entrada: "30057", fecha: "2026-12-01", salida: "28959", metros: 308, cobro: null },
+    { entrada: "29000", fecha: "2026-11-30", salida: "1", metros: 100, cobro: 3500 }, // otro mes
+  ];
+  test("suma metros × cobro de cada entrada del mes; la que no trae cobro usa la regla", () => {
+    const r = cobroPorEntrada({ entradas, mm: "2026-12", precioRegla: 3500 });
+    expect(r.filas.map((f) => [f.entrada, f.valor, f.deBusint])).toEqual([["30378", 154000, true], ["30240", 1008000, true], ["30057", 1078000, false]]);
+    expect(r.metros).toBe(640);
+    expect(r.valor).toBe(2240000);
+    expect(r.hayDeRegla).toBe(true);
+    expect(r.difiere).toBe(false);
+  });
+  test("si Busint cobró distinto a la regla, avisa la diferencia", () => {
+    const r = cobroPorEntrada({ entradas: [{ entrada: "1", fecha: "2026-12-02", metros: 100, cobro: 4000 }], mm: "2026-12", precioRegla: 3500 });
+    expect(r).toMatchObject({ valor: 400000, valorRegla: 350000, difiere: true });
+  });
+  test("respeta hastaISO y no falla sin entradas", () => {
+    expect(cobroPorEntrada({ entradas, mm: "2026-12", hastaISO: "2026-12-15", precioRegla: 3500 }).filas.length).toBe(2);
+    expect(cobroPorEntrada({ entradas: undefined, mm: "2026-12" })).toMatchObject({ filas: [], metros: 0, valor: 0 });
   });
 });

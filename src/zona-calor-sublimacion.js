@@ -133,6 +133,25 @@ export function preciosDeInsumos(facturas, hastaISO) {
   return { papel: buscar("papel"), tinta: buscar("tinta") };
 }
 
+// (2026-12-23, a pedido de Fredy) Lo que se cobró en el mes, ENTRADA por entrada: en Busint la entrada de vuelta a bodega lleva el cobro de sublimación por metro (columna Costos),
+// así que las entradas son la guía. Cada fila: metros × cobro por metro; si Busint no trae el cobro de una entrada se usa el de Reglas y precios (`deBusint: false`).
+// entradas: de getSublimacionBusint (entrada, fecha, salida, metros, cobro|null). Solo las del mes `mm` (hasta `hastaISO`). Devuelve { filas, metros, valor, valorRegla, hayDeRegla, difiere }.
+export function cobroPorEntrada({ entradas, mm, hastaISO = null, precioRegla = PRECIO_REFERENCIA_METRO }) {
+  const regla = NUM(precioRegla);
+  const filas = (entradas || [])
+    .filter((e) => e && NUM(e.metros) > 0 && String(e.fecha || "").slice(0, 7) === mm && (!hastaISO || String(e.fecha) <= hastaISO))
+    .map((e) => {
+      const deBusint = NUM(e.cobro) > 0;
+      const cobro = deBusint ? NUM(e.cobro) : regla;
+      return { entrada: String(e.entrada), fecha: e.fecha, salida: e.salida || "", metros: redondear2(e.metros), cobro, deBusint, valor: Math.round(NUM(e.metros) * cobro) };
+    })
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.entrada) - Number(a.entrada));
+  const metros = redondear2(filas.reduce((s, f) => s + f.metros, 0));
+  const valor = filas.reduce((s, f) => s + f.valor, 0);
+  const valorRegla = Math.round(metros * regla);
+  return { filas, metros, valor, valorRegla, hayDeRegla: filas.some((f) => !f.deBusint), difiere: Math.abs(valor - valorRegla) > filas.length };
+}
+
 // Costo real de un mes de Sublimación rollo a rollo: papel + tinta + mano de obra, por metro sublimado, contra lo que se cobra.
 // (2026-11-30) litrosPorMetro, otrosPorMetro (luz, papel marrón, diseño por metro sublimado) y manoEstandarMetro (mano de obra del operador por metro en el Excel de costos)
 // vienen de «Reglas y precios» (editables). capacidadNoUsada = sueldo real − metros × mano de obra estándar: lo que se pagó y no se aprovechó (negativo = produjo de más).

@@ -4,7 +4,7 @@
 // que Nómina tiene asignadas a Sublimación. Cálculo puro en zona-calor-sublimacion.js (con pruebas); el estado compartido sale de useZonaCalor (zona-calor-contexto.js).
 // El papel protector NO cuenta aquí (solo se usa en pieza a pieza).
 import React, { useState } from "react";
-import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaDia, fmtFecha, caja } from "./zona-calor-ui";
+import { C, fmt, fmt1, pill, btn, btnClaro, etiquetaDia, etiquetaMes, fmtFecha, caja } from "./zona-calor-ui";
 import { TarjetaProduccion, FranjaOperador, Plegable } from "./zona-calor-nomina-persona-pantalla";
 
 export function AvisosZona({ ctx }) {
@@ -147,7 +147,68 @@ function TarjetaEstandar({ ctx }) {
   );
 }
 
+// (2026-12-23, a pedido de Fredy) Desglose de la tarjeta «Producido»: lo que se cobró, ENTRADA por entrada (las entradas son la guía: en Busint la entrada de vuelta a bodega
+// lleva el cobro de sublimación por metro). Cálculo en cobroPorEntrada (zona-calor-sublimacion.js, con pruebas).
+function DesgloseCobro({ ctx, onCerrar }) {
+  const c = ctx.cobroEntradas;
+  const R = ctx.reglas;
+  const iguales = c.filas.length > 0 && c.filas.every((f) => f.cobro === c.filas[0].cobro);
+  const maximo = Math.max(1, ...c.filas.map((f) => f.valor));
+  return (
+    <div style={{ ...caja, marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "flex-start" }}>
+        <div>
+          <div style={{ fontWeight: 800, fontSize: 16 }}>💲 Lo que se cobró en {etiquetaMes(ctx.mm)}</div>
+          <div style={{ fontSize: 12.5, color: C.slate, marginTop: 2 }}>Cada entrada de la planta 1018 que regresó sublimada, con el cobro de sublimación por metro que le puso Busint.</div>
+        </div>
+        <button style={{ ...btnClaro(false), padding: "5px 12px", fontSize: 12 }} onClick={onCerrar}>Cerrar</button>
+      </div>
+      {!c.leidas ? (
+        <div style={{ marginTop: 10, fontSize: 13, color: C.slate }}>Pulsa «Traer datos de Busint» para ver las entradas del mes.</div>
+      ) : !c.filas.length ? (
+        <div style={{ marginTop: 10, fontSize: 13, color: C.slate }}>Busint no trae entradas sublimadas en este mes.</div>
+      ) : (
+        <>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline", background: C.greenBg, borderRadius: 12, padding: "12px 16px", margin: "12px 0" }}>
+            <b style={{ fontSize: 20 }}>{fmt1(c.metros)} m</b>
+            {iguales ? <><span style={{ color: C.slate, fontWeight: 700 }}>×</span><b style={{ fontSize: 20 }}>{fmt(c.filas[0].cobro)}</b><span style={{ color: C.slate }}>por metro</span></> : <span style={{ color: C.slate }}>en {c.filas.length} entradas, con cobro de {fmt(Math.min(...c.filas.map((f) => f.cobro)))} a {fmt(Math.max(...c.filas.map((f) => f.cobro)))} por metro</span>}
+            <span style={{ color: C.slate, fontWeight: 700 }}>=</span><b style={{ fontSize: 20, color: C.green }}>{fmt(c.valor)}</b>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 620 }}>
+              <thead><tr style={{ color: C.slate, fontSize: 11.5, textTransform: "uppercase", letterSpacing: 0.3 }}>
+                {["Entrada", "Fecha", "Responde a la salida", "Metros", "Cobro por metro", "Cobrado", "Peso en el mes"].map((h, i) => <th key={h} style={{ textAlign: i >= 3 && i <= 5 ? "right" : "left", padding: "7px 8px", whiteSpace: "nowrap" }}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {c.filas.map((f) => (
+                  <tr key={f.entrada} style={{ borderTop: `1px solid ${C.border}` }}>
+                    <td style={{ padding: "8px", fontWeight: 700 }}>{f.entrada}</td>
+                    <td style={{ padding: "8px" }}>{fmtFecha(f.fecha)}</td>
+                    <td style={{ padding: "8px", color: C.slate }}>{f.salida || "—"}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{fmt1(f.metros)}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{fmt(f.cobro)}{!f.deBusint && <span style={{ ...pill(C.amberBg, C.amber), marginLeft: 6 }}>regla</span>}</td>
+                    <td style={{ padding: "8px", textAlign: "right", fontWeight: 700 }}>{fmt(f.valor)}</td>
+                    <td style={{ padding: "8px", minWidth: 100 }}><div style={{ height: 8, background: C.canvas, borderRadius: 99, overflow: "hidden" }}><div style={{ width: `${Math.round((f.valor / maximo) * 100)}%`, height: "100%", background: C.green, borderRadius: 99 }} /></div></td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr style={{ borderTop: `2px solid ${C.ink}`, fontWeight: 800 }}>
+                <td colSpan={3} style={{ padding: "8px" }}>Total del mes</td><td style={{ padding: "8px", textAlign: "right" }}>{fmt1(c.metros)} m</td><td /><td style={{ padding: "8px", textAlign: "right", fontSize: 14 }}>{fmt(c.valor)}</td><td />
+              </tr></tfoot>
+            </table>
+          </div>
+          {c.difiere && <div style={{ marginTop: 10, padding: "8px 12px", background: C.amberBg, color: C.amber, borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}>Busint cobró {fmt(c.valor)}; la tarjeta «Producido» y el saldo usan {fmt(R.precioCobro)} por metro de Reglas y precios ({fmt(c.valorRegla)}). Diferencia: {fmt(c.valor - c.valorRegla)}.</div>}
+          <div style={{ fontSize: 11.5, color: C.slate, marginTop: 10 }}>
+            El cobro de cada entrada es el que Busint le puso a esa entrada (columna Costos){c.hayDeRegla ? "; las filas con «regla» no lo traen y usan el de Reglas y precios" : ""}. Ejemplo: tela que sale a $8.000 + sublimación $4.000 = entrada a $12.000; aquí solo se muestra la parte de sublimación.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function PanelSublimacion({ ctx }) {
+  const [verCobro, setVerCobro] = useState(false);
   const t = ctx.calculo.totales;
   const k = ctx.costo;
   const R = ctx.reglas; // reglas y precios que rigen el mes (editables en Reglas y precios)
@@ -155,7 +216,7 @@ export function PanelSublimacion({ ctx }) {
   const escala = Math.max(k.costoPorMetro, R.precioCobro, R.estandarEncargadaMetro) * 1.05;
   const tarjetas = [
     { k: "Metros sublimados", v: `${fmt1(t.metros)} m`, s: `promedio ${fmt1(t.metrosPorDia)} m por día de trabajo`, bg: C.violetBg, col: C.violet },
-    { k: `Producido (a ${fmt(R.precioCobro)}/m)`, v: fmt(t.producido), s: "valor que se cobra", bg: C.greenBg, col: C.green },
+    { k: `Producido (a ${fmt(R.precioCobro)}/m)`, v: fmt(t.producido), s: "lo que se cobró · pulsa para ver el desglose", bg: C.greenBg, col: C.green, abre: "cobro" },
     { k: "Papel y tinta", v: k.faltaFactura ? "Falta factura" : fmt(k.papel + k.tinta), s: k.faltaFactura ? "sube la factura del proveedor" : `papel ${fmt(k.papel)} · tinta ${fmt(k.tinta)}`, bg: k.faltaFactura ? C.amberBg : C.white, col: k.faltaFactura ? C.amber : C.slate },
     { k: "Mano de obra", v: fmt(t.sueldo), s: ctx.hayPersonas ? `${ctx.personas.length} persona${ctx.personas.length === 1 ? "" : "s"} · ${t.diasDeTrabajo} días de trabajo` : "sin personas asignadas", bg: C.white, col: C.slate },
     { k: "Saldo del mes", v: fmt(t.saldo), s: ctx.calculo.cubre ? "cubre sus costos" : "no cubre sus costos", bg: ctx.calculo.cubre ? C.greenBg : C.redBg, col: ctx.calculo.cubre ? C.green : C.red },
@@ -188,14 +249,16 @@ export function PanelSublimacion({ ctx }) {
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, marginBottom: 16 }}>
             {tarjetas.map((x) => (
-              <div key={x.k} style={{ background: x.bg, border: `1px solid ${x.bg === C.white ? C.border : "transparent"}`, borderRadius: 12, padding: "11px 13px" }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: x.col, textTransform: "uppercase", letterSpacing: 0.3 }}>{x.k}</div>
+              <div key={x.k} {...(x.abre ? { role: "button", tabIndex: 0, onClick: () => setVerCobro((v) => !v), onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setVerCobro((v) => !v); } } } : {})}
+                style={{ background: x.bg, border: `1px solid ${x.bg === C.white ? C.border : "transparent"}`, borderRadius: 12, padding: "11px 13px", ...(x.abre ? { cursor: "pointer", outline: `2px solid ${verCobro ? C.green : "transparent"}`, outlineOffset: 2 } : {}) }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: x.col, textTransform: "uppercase", letterSpacing: 0.3 }}>{x.k}{x.abre ? <span style={{ float: "right" }}>{verCobro ? "▾" : "›"}</span> : null}</div>
                 <div style={{ fontSize: 21, fontWeight: 800, color: C.ink }}>{x.v}</div>
                 <div style={{ fontSize: 11.5, color: C.slate }}>{x.s}</div>
               </div>
             ))}
           </div>
 
+          {verCobro && <DesgloseCobro ctx={ctx} onCerrar={() => setVerCobro(false)} />}
           <EntradasPorRegistrar ctx={ctx} />
 
           <Plegable titulo="De dónde sale cada cifra y costo por metro" nota="papel, tinta, repuestos y mano de obra">
@@ -206,7 +269,7 @@ export function PanelSublimacion({ ctx }) {
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 380 }}>
                   <thead><tr style={{ color: C.slate, fontSize: 11.5 }}>{["Concepto", "Cantidad", "Precio", "Valor"].map((h, i) => <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
                   <tbody>
-                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel{ctx.hayPapelBusint ? "" : " (metros sublimados)"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.papelMetros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.papel ? `${fmt(ctx.precios.papel.precio)}/m` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.papel)}</td></tr>
+                    <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Papel (1 m por metro sublimado)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.papelMetros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.papel ? `${fmt(ctx.precios.papel.precio)}/m` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.papel)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Tinta ({String(R.litrosTintaPorMetro).replace(".", ",")} L por metro)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(k.litros)} L</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.precios.tinta ? `${fmt(ctx.precios.tinta.precio)}/L` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.tinta)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Otros (luz, papel marrón, diseño)</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt1(t.metros)} m</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.otrosPorMetro)}/m</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.otros)}</td></tr>
                     <tr style={{ borderTop: `1px solid ${C.border}` }}><td style={{ padding: "6px" }}>Repuestos de Zona Calor (REPCA)</td><td style={{ padding: "6px", textAlign: "right" }}>{ctx.repuestos.facturas.length ? `${ctx.repuestos.facturas.length} factura${ctx.repuestos.facturas.length === 1 ? "" : "s"}` : "—"}</td><td style={{ padding: "6px", textAlign: "right" }}>—</td><td style={{ padding: "6px", textAlign: "right" }}>{fmt(k.repuestos)}</td></tr>
@@ -220,7 +283,7 @@ export function PanelSublimacion({ ctx }) {
                 {ctx.precios.papel || ctx.precios.tinta
                   ? <>Precios de la factura guardada más reciente a esa fecha: <b>{[ctx.precios.papel && `${ctx.precios.papel.factura} (${fmtFecha(ctx.precios.papel.fecha)})`, ctx.precios.tinta && ctx.precios.tinta.factura !== ctx.precios.papel?.factura && `${ctx.precios.tinta.factura} (${fmtFecha(ctx.precios.tinta.fecha)})`].filter(Boolean).join(" y ")}</b>. Sin IVA y neto de descuento.</>
                   : <>No hay factura guardada con fecha hasta este mes{ctx.facturas === null ? " (no se pudieron leer las facturas)" : ""}: los costos de papel y tinta quedan en $0.</>}
-                {!ctx.hayPapelBusint && " Busint no trajo líneas de papel en las salidas; se usaron los metros sublimados como papel gastado."}
+                {" El papel es metro a metro: 1 m por cada metro que regresó sublimado (las entradas son la guía)."}{ctx.papelSalidoMes > 0 && ` Busint registra ${fmt1(ctx.papelSalidoMes)} m de papel saliendo a la planta este mes; no cuentan en el costo hasta que regrese su tela.`}
               </div>
               <RepuestosDetalle rep={ctx.repuestos} iva={R.ivaRepuestosPct} />
             </div>

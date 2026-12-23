@@ -4,7 +4,7 @@ import { useMemo, useState, useCallback, useEffect } from "react";
 import { getApps } from "firebase/app";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
-import { personasDeProceso, sueldoDiaDe, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
+import { cobroPorEntrada, personasDeProceso, sueldoDiaDe, diaADia, verificarSalidas, preciosDeInsumos, costoRealMes, cuadreInsumos, finDeMesISO, produccionDePersonas, repuestosDelMes } from "./zona-calor-sublimacion";
 import { reglasDeMes, otrosPorMetro, costoEstandarMetro } from "./zona-calor-reglas";
 import { PROCESO_SUBLIMACION } from "./zona-calor-procesos";
 import { esProcesoRollo, esProcesoCalandrar, saldosEntradasRollo } from "./zona-calor-rollo";
@@ -118,15 +118,21 @@ export function useZonaCalor(trabajadores, produccion = []) {
   const calculo = useMemo(() => {
     const metrosPorDia = datos?.metrosPorDia || {};
     const base = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro });
-    const papelMetros = Object.entries(papelPorDia).reduce((s, [f, m]) => (f.slice(0, 7) === mm && (!hastaISO || f <= hastaISO) ? s + (Number(m) || 0) : s), 0);
+    // (2026-12-23, a pedido de Fredy) El papel es metro a metro y la guía son las ENTRADAS: el costo cuenta 1 m de papel por cada metro que regresó sublimado.
+    // El papel que Busint registra saliendo a la planta (papelSalidoMes) es solo informativo: no cuenta hasta que regrese su tela.
+    const papelMetros = base.totales.metros;
     const costo = costoRealMes({
-      metrosSublimados: base.totales.metros, papelMetros, papelDeSalidas: hayPapelBusint, precios, manoDeObra: base.totales.sueldo,
+      metrosSublimados: base.totales.metros, papelMetros, papelDeSalidas: false, precios, manoDeObra: base.totales.sueldo,
       precioCobro: reglas.precioCobro, litrosPorMetro: reglas.litrosTintaPorMetro, otrosPorMetro: otrosPorMetro(reglas), manoEstandarMetro: reglas.manoObraMetro, repuestos: repuestos.total,
     });
     // En el día a día, «insumos» = papel y tinta + los otros costos por metro (luz, papel marrón, diseño), para que el saldo acumulado cierre igual que el del mes.
     const dd = diaADia({ anio, mes, hastaISO, metrosPorDia, sueldoDia, precioMetro: reglas.precioCobro, insumoMetro: costo.insumosPorMetro + costo.otrosPorMetro + costo.repuestosPorMetro });
     return { dd, costo };
-  }, [anio, mes, hastaISO, mm, datos, sueldoDia, papelPorDia, hayPapelBusint, precios, reglas, repuestos]);
+  }, [anio, mes, hastaISO, mm, datos, sueldoDia, precios, reglas, repuestos]);
+  // Papel que Busint registra saliendo a la planta 1018 en el mes (informativo).
+  const papelSalidoMes = useMemo(() => Object.entries(datos?.papelPorDia || {}).reduce((s, [f, m]) => (f.slice(0, 7) === mm && (!hastaISO || f <= hastaISO) ? s + (Number(m) || 0) : s), 0), [datos, mm, hastaISO]);
+  // Lo que se cobró en el mes, entrada por entrada (desglose de la tarjeta «Producido»).
+  const cobroEntradas = useMemo(() => ({ ...cobroPorEntrada({ entradas: datos?.entradas || [], mm, hastaISO, precioRegla: reglas.precioCobro }), leidas: Array.isArray(datos?.entradas) }), [datos, mm, hastaISO, reglas]);
 
   const verificacion = useMemo(() => verificarSalidas(datos?.salidas || [], hoy, reglas.diasAlertaSinRegresar), [datos, hoy, reglas]);
   // Papel que se gastó en pieza a pieza (piezas × metros de la ficha): Busint no lo trae en las salidas, así que se suma al cuadre mensual de insumos.
@@ -172,7 +178,7 @@ export function useZonaCalor(trabajadores, produccion = []) {
     fx, hoy, anio, mes, mm, cambiarMes, esMesActual, cargando, error, datos, facturas, inicios, cargar, actualizarFacturas,
     reglas, reglasInfo, reglasHist, actualizarReglas, guardadosCargados, cargarGuardados, estandar, produccionPersonas, entradasRollo, repuestos, piezas, costoMetroPieza, piezasBusint, cargandoPiezas, piezasError, cargarPiezas, papelPiezasMes,
     personas, sueldoDia, hayPersonas: personas.length > 0,
-    calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, verificacion, cuadre,
+    calculo: calculo.dd, costo: calculo.costo, precios, hayPapelBusint, papelSalidoMes, cobroEntradas, verificacion, cuadre,
     sinDatosBusint: !!datos && Object.keys(datos.metrosPorDia || {}).length === 0,
   };
 }
