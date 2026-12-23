@@ -481,7 +481,7 @@ function PanelPersonas({ ctx }) {
               <tbody>
                 {ctx.personas.map((p) => (
                   <tr key={p.id || p.nombre} style={{ borderTop: `1px solid ${C.border}` }}>
-                    <td style={{ padding: "8px" }}>{p.nombre}</td>
+                    <td style={{ padding: "8px" }}>{p.nombre}{p.retirado && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>retirado · sigue con sueldo fijo</span>}</td>
                     <td style={{ padding: "8px" }}><span style={pill(C.amberBg, C.amber)}>Sublimación · rollo a rollo</span></td>
                     <td style={{ padding: "8px", textAlign: "right" }}>{fmt(p.mensual)}</td>
                     <td style={{ padding: "8px", textAlign: "right" }}>{fmt(p.sueldoDia)}</td>

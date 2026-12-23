@@ -66,9 +66,17 @@ const esAreaZonaCalor = (a) => { const x = normaliza(a); return x === "ZONA CALO
 const esSublimacion = (t) => !!t && esAreaZonaCalor(t.area) && normaliza(t.procesoZonaCalor) === "SUBLIMACION";
 
 // La persona a la que se acreditan los registros: la ÚNICA activa asignada a Sublimación. Con ninguna o con varias no se genera nada y se avisa.
+// (2026-12-23, a pedido de Fredy) Si no hay ninguna activa, se acredita a la persona RETIRADA con Sublimación en su ficha que siga sublimando con sueldo fijo
+// (caso Víctor): la de fecha de retiro más reciente; si dos empatan, no se escoge ninguna.
 // Devuelve { persona: {id, nombre}|null, motivo: ""|"sin_persona"|"varias_personas", candidatas: [nombres] }.
 function personaDeSublimacion(trabajadores) {
-  const candidatas = (trabajadores || []).filter((t) => t && t.activo !== false && esSublimacion(t));
+  const todas = (trabajadores || []).filter((t) => t && esSublimacion(t));
+  let candidatas = todas.filter((t) => t.activo !== false);
+  if (!candidatas.length) {
+    const retiradas = todas.filter((t) => t.activo === false);
+    const ultima = retiradas.reduce((m, t) => (String(t.fechaRetiro || "") > m ? String(t.fechaRetiro || "") : m), "");
+    candidatas = retiradas.filter((t) => String(t.fechaRetiro || "") === ultima);
+  }
   if (candidatas.length === 1) return { persona: { id: candidatas[0].id, nombre: candidatas[0].nombre || "" }, motivo: "", candidatas: [candidatas[0].nombre || ""] };
   return { persona: null, motivo: candidatas.length ? "varias_personas" : "sin_persona", candidatas: candidatas.map((t) => t.nombre || "") };
 }

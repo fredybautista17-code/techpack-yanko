@@ -93,7 +93,14 @@ export function useZonaCalor(trabajadores, produccion = []) {
   const mm = `${anio}-${String(mes).padStart(2, "0")}`;
   const esMesActual = mm === hoy.slice(0, 7);
   const hastaISO = esMesActual ? hoy : null;
-  const { personas, sueldoDia } = useMemo(() => personasDeProceso(trabajadores, anio, mes, PROCESO_SUBLIMACION), [trabajadores, anio, mes]);
+  // ¿Hay sublimación en el mes? (metros de rollo o piezas de Busint, o registros de sublimación/calandrar en Nómina). Sirve para seguir contando a quien ya está retirado y sigue sublimando.
+  const hayActividad = useMemo(() => {
+    const metros = Object.entries(datos?.metrosPorDia || {}).some(([f, m]) => f.slice(0, 7) === mm && Number(m) > 0);
+    const piezas = (piezasBusint?.lotes || []).some((l) => String(l?.fecha || "").slice(0, 7) === mm && Number(l?.piezas) > 0);
+    const registros = (produccion || []).some((p) => p && (esProcesoRollo(p.proceso) || esProcesoCalandrar(p.proceso)) && String(p.fecha || "").slice(0, 7) === mm);
+    return metros || piezas || registros;
+  }, [datos, piezasBusint, produccion, mm]);
+  const { personas, sueldoDia } = useMemo(() => personasDeProceso(trabajadores, anio, mes, PROCESO_SUBLIMACION, { hayActividad }), [trabajadores, anio, mes, hayActividad]);
 
   // Papel gastado: el de las salidas de la planta 1018 en Busint; si Busint no trae líneas de papel se usan los metros sublimados.
   const hayPapelBusint = Object.keys(datos?.papelPorDia || {}).length > 0;

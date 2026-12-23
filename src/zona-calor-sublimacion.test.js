@@ -36,6 +36,24 @@ describe("sueldo del día y personas de Sublimación", () => {
     expect(r.personas.map((p) => p.id)).toEqual(["a", "d"]);
     expect(r.sueldoDia).toBe(200000);
   });
+  test("retirado que sigue sublimando con sueldo fijo (caso Víctor)", () => {
+    const base = { area: "ZONA CALOR", procesoZonaCalor: "Sublimación", sueldo: 1750905, auxilioTransporte: 249095 };
+    const v = { id: "v", nombre: "Víctor", ...base, activo: false, fechaRetiro: "2026-11-30" };
+    // mes de su retiro y anteriores: cuenta aunque no haya actividad (trabajaba)
+    expect(personasDeProceso([v], 2026, 11).personas.map((p) => p.id)).toEqual(["v"]);
+    expect(personasDeProceso([v], 2026, 10).personas.map((p) => p.id)).toEqual(["v"]);
+    // después del retiro: solo si hay sublimación en el mes
+    expect(personasDeProceso([v], 2026, 12).personas).toEqual([]);
+    const r = personasDeProceso([v], 2026, 12, "Sublimación", { hayActividad: true });
+    expect(r.personas.map((p) => [p.id, p.retirado])).toEqual([["v", true]]);
+    expect(r.sueldoDia).toBeGreaterThan(0);
+    // con una activa, la retirada de antes del mes no cuenta
+    expect(personasDeProceso([v, { id: "a", nombre: "A", ...base }], 2026, 12, "Sublimación", { hayActividad: true }).personas.map((p) => p.id)).toEqual(["a"]);
+    // varias retiradas: solo la más reciente; empate: ninguna
+    const o = { id: "o", nombre: "Otra", ...base, activo: false, fechaRetiro: "2025-02-01" };
+    expect(personasDeProceso([v, o], 2026, 12, "Sublimación", { hayActividad: true }).personas.map((p) => p.id)).toEqual(["v"]);
+    expect(personasDeProceso([v, { ...o, fechaRetiro: "2026-11-30" }], 2026, 12, "Sublimación", { hayActividad: true }).personas).toEqual([]);
+  });
 });
 
 describe("día a día", () => {

@@ -42,7 +42,14 @@ describe("personaDeSublimacion", () => {
   test("ninguna o varias: no hay persona y se dice por qué", () => {
     expect(A.personaDeSublimacion([t("2", "Ana", { procesoZonaCalor: "DTF" })])).toMatchObject({ persona: null, motivo: "sin_persona" });
     expect(A.personaDeSublimacion([t("1", "Víctor"), t("2", "Ana")])).toMatchObject({ persona: null, motivo: "varias_personas", candidatas: ["Víctor", "Ana"] });
-    expect(A.personaDeSublimacion([t("1", "Víctor", { activo: false })])).toMatchObject({ persona: null, motivo: "sin_persona" });
+  });
+  test("sin activas, se acredita a la retirada que sigue con Sublimación (la de retiro más reciente)", () => {
+    expect(A.personaDeSublimacion([t("1", "Víctor", { activo: false, fechaRetiro: "2026-11-30" })]).persona).toEqual({ id: "1", nombre: "Víctor" });
+    expect(A.personaDeSublimacion([t("1", "Víctor", { activo: false, fechaRetiro: "2026-11-30" }), t("2", "Ana", { activo: false, fechaRetiro: "2025-03-01" })]).persona).toEqual({ id: "1", nombre: "Víctor" });
+    expect(A.personaDeSublimacion([t("1", "Víctor", { activo: false, fechaRetiro: "2026-11-30" }), t("2", "Ana", { activo: false, fechaRetiro: "2026-11-30" })])).toMatchObject({ persona: null, motivo: "varias_personas" });
+  });
+  test("con una activa, la retirada no cuenta", () => {
+    expect(A.personaDeSublimacion([t("1", "Víctor", { activo: false, fechaRetiro: "2026-11-30" }), t("2", "Ana")]).persona).toEqual({ id: "2", nombre: "Ana" });
   });
 });
 

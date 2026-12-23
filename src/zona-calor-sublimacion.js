@@ -25,11 +25,26 @@ export function sueldoDiaDe(trabajador, anio, mes) {
   return mensual > 0 && dias > 0 ? mensual / dias : 0;
 }
 
-// Personas activas de Zona Calor asignadas al proceso (por defecto Sublimación) y su sueldo del día.
-export function personasDeProceso(trabajadores, anio, mes, proceso = PROCESO_SUBLIMACION) {
-  const personas = (trabajadores || [])
-    .filter((t) => t && t.activo !== false && procesoDeTrabajador(t) === proceso)
-    .map((t) => ({ id: t.id, nombre: t.nombre || "", mensual: NUM(t.sueldo) + NUM(t.auxilioTransporte), sueldoDia: sueldoDiaDe(t, anio, mes) }));
+// Personas de Zona Calor asignadas al proceso (por defecto Sublimación) y su sueldo del día.
+// (2026-12-23, a pedido de Fredy) También cuenta a quien ya está retirado y sigue sublimando con sueldo fijo (caso Víctor):
+//  · el retirado que aún trabajaba en el mes (fecha de retiro dentro del mes o después) cuenta, como cuando estaba activo;
+//  · el retirado ANTES del mes cuenta solo si ese mes hay sublimación (`hayActividad`: metros o piezas de Busint, o registros en Nómina) y no hay ninguna persona
+//    activa ni retirada en el mes con ese proceso; si hay varias retiradas, solo la de retiro más reciente (con empate no se escoge ninguna).
+export function personasDeProceso(trabajadores, anio, mes, proceso = PROCESO_SUBLIMACION, { hayActividad = false } = {}) {
+  const todas = (trabajadores || []).filter((t) => t && procesoDeTrabajador(t) === proceso);
+  const inicioMes = `${anio}-${pad(mes)}-01`;
+  const activas = todas.filter((t) => t.activo !== false);
+  const retiradas = todas.filter((t) => t.activo === false);
+  const delMes = retiradas.filter((t) => t.fechaRetiro && String(t.fechaRetiro) >= inicioMes);
+  let siguen = [];
+  if (hayActividad && !activas.length && !delMes.length) {
+    const antes = retiradas.filter((t) => !(t.fechaRetiro && String(t.fechaRetiro) >= inicioMes));
+    const ultima = antes.reduce((m, t) => (String(t.fechaRetiro || "") > m ? String(t.fechaRetiro || "") : m), "");
+    const ultimas = antes.filter((t) => String(t.fechaRetiro || "") === ultima);
+    siguen = ultimas.length === 1 ? ultimas : [];
+  }
+  const personas = [...activas, ...delMes, ...siguen]
+    .map((t) => ({ id: t.id, nombre: t.nombre || "", mensual: NUM(t.sueldo) + NUM(t.auxilioTransporte), sueldoDia: sueldoDiaDe(t, anio, mes), retirado: t.activo === false }));
   return { personas, sueldoDia: personas.reduce((s, p) => s + p.sueldoDia, 0) };
 }
 

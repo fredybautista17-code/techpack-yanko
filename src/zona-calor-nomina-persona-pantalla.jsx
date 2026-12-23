@@ -49,6 +49,7 @@ function NominaDePersonaVista({ p, ctx, unica }) {
     <div style={{ marginBottom: 16 }}>
       <div style={{ fontWeight: 800, fontSize: 14 }}>
         Nómina de {nombre} · {etiquetaMes(ctx.mm)}
+        {p.retirado && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>retirado · sigue con sueldo fijo</span>}
         {p.extra && <span style={{ ...pill(C.canvas, C.slate), marginLeft: 8, fontWeight: 600 }}>asignada por la encargada · no está en Sublimación en su ficha</span>}
       </div>
       <div style={{ fontSize: 12, color: C.slate, margin: "2px 0 10px" }}>{p.diasPasados} de {p.diasMes} días de trabajo · sueldo del día <b style={{ color: C.ink }}>{fmt(p.sueldoDia)}</b></div>
