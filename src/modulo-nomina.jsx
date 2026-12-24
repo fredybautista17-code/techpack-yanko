@@ -17,6 +17,7 @@ import { getStorage, ref as storageRef, uploadString, getDownloadURL } from "fir
 import { claveArea } from "./centro-costo-historico-parser";
 import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, diasPagadosEnDinero } from "./vacaciones-exceso";
 import { retiradosConVacaciones } from "./vacaciones-retirados";
+import { estadoPagoAlSubir } from "./liquidacion-estado-pago";
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import DashboardAusenciasView from "./ausencias-dashboard-view";
@@ -19317,6 +19318,80 @@ function VacacionesView({ trabajadores, ausencias, faltas, areasNomina, turnos, 
     </div>
   );
 }
+// (2026-12-24, a pedido de Fredy) Liquidar en ATLAS a un retirado «Falta liquidación»: se guarda la liquidación que calcula ATLAS (misma fórmula de Liquidación de Trabajador), ya Pagada o No pagada,
+// sin subir archivo; después se descarga el recibo (🖨) desde el Historial. El total NO se edita aquí: si algo sale distinto se corrige primero en ATLAS (ingreso, ausencias, etc.).
+function LiquidarEnAtlasModal({ registro, trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro, currentUser, onGuardarLiquidacionRetiro, onGuardarRetiroLote, onClose }) {
+  const r = registro;
+  const t = trabajadores.find((x) => x.id === r.trabajadorId);
+  const [pagada, setPagada] = useState(true);
+  const [fechaPago, setFechaPago] = useState(today());
+  const [nota, setNota] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  const previas = (liquidacionesRetiro || []).filter((l) => l.trabajadorId === r.trabajadorId);
+  const { calculo, errorCalculo } = useMemo(() => {
+    if (!t || !t.fechaIngreso) return { calculo: null, errorCalculo: "Esta persona no tiene fecha de ingreso en su ficha: complétala primero para que ATLAS pueda calcular la liquidación." };
+    try {
+      return { calculo: calcularLiquidacionRetiro(t, r.fechaRetiro, ausencias, faltas, areasNomina, turnos, previas), errorCalculo: "" };
+    } catch (e) {
+      return { calculo: null, errorCalculo: `ATLAS no pudo calcular la liquidación: ${e?.message || e}` };
+    }
+  }, [t, r.fechaRetiro, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro]);
+  async function guardar() {
+    if (!calculo || !t) return;
+    const pago = estadoPagoAlSubir({ pagada, fechaPago });
+    if (pago.error) { setError(pago.error); return; }
+    const conflicto = previas.find((l) => l.fechaIngreso <= calculo.fechaCorte && calculo.fechaIngreso <= l.fechaCorte);
+    if (conflicto) { setError(`Ya existe una liquidación de ${t.nombre} entre ${fmtFechaISO(conflicto.fechaIngreso)} y ${fmtFechaISO(conflicto.fechaCorte)} que se cruza con este rango. Bórrala primero desde el Historial si es un error.`); return; }
+    setGuardando(true);
+    setError("");
+    try {
+      const liqId = uid();
+      const ahora = new Date().toISOString();
+      await onGuardarLiquidacionRetiro({
+        id: liqId, trabajadorId: t.id, nombre: t.nombre, tipoNomina: t.tipoNomina, area: t.area || "Sin asignar", empleador: t.empleador || "",
+        ...calculo, estadoPago: pago.estadoPago, pagadaEn: pago.pagadaEn, notaLiquidacion: nota.trim(), generadaEn: ahora, origen: "retiro_lote", loteRetiroId: r.loteId || "", liquidadaEnAtlas: true,
+      });
+      await onGuardarRetiroLote({ ...r, liquidacion: { liquidacionId: liqId, origen: "atlas", fecha: today(), total: Number(calculo.totalAPagar) || 0, nota: nota.trim(), subidaPor: currentUser?.name || currentUser?.username || "", subidaEn: ahora } });
+      onClose();
+    } catch (err) {
+      setError(`No se pudo guardar: ${err?.message || err}. Revisa tu conexión e inténtalo de nuevo.`);
+    } finally {
+      setGuardando(false);
+    }
+  }
+  return (
+    <Modal title={`Liquidar en ATLAS — ${r.nombre}`} onClose={() => !guardando && onClose()} width={520}>
+      <div style={{ fontSize: 12.5, color: C.slate, marginBottom: 10 }}>Retiro: {fmtFechaISO(r.fechaRetiro)} · {r.causa === "renuncia" ? "Renuncia voluntaria" : "Otra"}</div>
+      {errorCalculo ? (
+        <div style={{ fontSize: 13, color: C.red, fontWeight: 600, marginBottom: 12 }}>{errorCalculo}</div>
+      ) : (
+        <div style={{ background: C.canvas, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".05em", textTransform: "uppercase", color: C.slate }}>Total a pagar (calculado por ATLAS)</div>
+          <div style={{ fontSize: 26, fontWeight: 800, color: C.ink }}>{fmtMoney(calculo.totalAPagar)}</div>
+          <div style={{ fontSize: 11.5, color: C.slate }}>Del {fmtFechaISO(calculo.fechaIngreso)} al {fmtFechaISO(calculo.fechaCorte)}. El desglose queda en el recibo (🖨) del Historial. Si algo no cuadra, corrígelo primero en ATLAS.</div>
+        </div>
+      )}
+      <div style={{ display: "grid", gap: 10, marginBottom: 12 }}>
+        <Field label="Estado de pago">
+          <div style={{ display: "flex", border: `1.5px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
+            {[[false, "No pagada", C.red, C.redBg], [true, "✓ Pagada", C.green, C.greenBg]].map(([val, txt, col, bg]) => (
+              <button key={txt} type="button" onClick={() => setPagada(val)} aria-pressed={pagada === val}
+                style={{ flex: 1, padding: "10px", border: "none", fontWeight: 800, fontSize: 13, fontFamily: "inherit", cursor: "pointer", background: pagada === val ? bg : C.white, color: pagada === val ? col : C.slate }}>{txt}</button>
+            ))}
+          </div>
+        </Field>
+        {pagada && <Field label="Fecha de pago"><FInput type="date" value={fechaPago} onChange={setFechaPago} /></Field>}
+        <Field label="Nota (opcional)"><FInput value={nota} onChange={setNota} placeholder="Ej: pagada por transferencia el 22/12" /></Field>
+      </div>
+      {error && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 10 }}>{error}</div>}
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <Btn variant="secondary" disabled={guardando} onClick={onClose}>Cancelar</Btn>
+        <Btn variant="success" disabled={guardando || !calculo} onClick={guardar}>{guardando ? "Guardando…" : "Guardar liquidación"}</Btn>
+      </div>
+    </Modal>
+  );
+}
 function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote, onSubirArchivo, ausencias, faltas, liquidacionesRetiro, prestamos, areasNomina, turnos, onGuardarLiquidacionRetiro, onGuardarTrabajador, onGuardarAusencia, onCambiarEstadoPagoLiquidacion, onCambiarEmpleadorLiquidacion, onCambiarVacacionesContinuan, onBorrarLiquidacionRetiro, currentUser }) {
   const [areaFiltro, setAreaFiltro] = useState("");
   const [trabajadorId, setTrabajadorId] = useState("");
@@ -19353,6 +19428,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // (2026-12-21, a pedido de Fredy) Retirados «solo retirar» (Retiro en lote) a quienes aún les falta subir la liquidación: aparecen en el Historial
   // como «RETIRADO · FALTA LIQUIDACIÓN» con el botón Subir. Al subirla se crea la liquidación real (No pagada) y se marca Pagada/No pagada como las demás.
   const [subiendoLiq, setSubiendoLiq] = useState(null);
+  const [liquidandoReg, setLiquidandoReg] = useState(null);
   // Carga masiva de retiros historicos (ver mas abajo) -- helpers arriba,
   // justo despues de TIPOS_NOMINA_LIQUIDABLES.
   const fileRetirosRef = useRef(null);
@@ -19730,7 +19806,8 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
                       style={{ cursor: "pointer", fontWeight: 700, fontSize: 11, padding: "2px 8px", borderRadius: 20, background: f.vacacionesContinuan ? C.violetBg : C.canvas, color: f.vacacionesContinuan ? C.violet : C.slate, border: `1px solid ${C.border}` }}
                     >🏖 {f.vacacionesContinuan ? "Continúan" : "Pagar en dinero"}</span>
                   )}
-                  {f.esPendiente && <span onClick={() => setSubiendoLiq(f.registroLote)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Subir la liquidación de este retirado">📎 Subir</span>}
+                  {f.esPendiente && <span onClick={() => setLiquidandoReg(f.registroLote)} style={{ cursor: "pointer", color: C.green, fontWeight: 800 }} title="Guardar la liquidación que calcula ATLAS, como pagada o no pagada (sin subir archivo)">✓ Liquidar</span>}
+                  {f.esPendiente && <span onClick={() => setSubiendoLiq(f.registroLote)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Subir el documento de la liquidación de este retirado (opcional)">📎 Subir</span>}
                   {!f.esPendiente && f.liquidacionSubida && f.archivoUrl && <a href={f.archivoUrl} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700, textDecoration: "none" }} title="Ver el documento de la liquidación subida">📎 Ver</a>}
                   {!f.esPendiente && !f.liquidacionSubida && <span onClick={() => descargarRecibo(f)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Descargar recibo de liquidación">🖨</span>}
                   {!f.esPendiente && onBorrarLiquidacionRetiro && <span onClick={() => setConfirmDelLiquidacion(f)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }} title="Borrar esta liquidación">🗑</span>}
@@ -19739,6 +19816,21 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
             ]}
             filas={[...pendientesLiq, ...historialFiltrado].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"))}
           />
+          {liquidandoReg && (
+            <LiquidarEnAtlasModal
+              registro={liquidandoReg}
+              trabajadores={trabajadores}
+              ausencias={ausencias}
+              faltas={faltas}
+              areasNomina={areasNomina}
+              turnos={turnos}
+              liquidacionesRetiro={liquidacionesRetiro}
+              currentUser={currentUser}
+              onGuardarLiquidacionRetiro={onGuardarLiquidacionRetiro}
+              onGuardarRetiroLote={onGuardarRetiroLote}
+              onClose={() => setLiquidandoReg(null)}
+            />
+          )}
           {subiendoLiq && onSubirArchivo && (
             <SubirLiquidacionModal
               registro={subiendoLiq}

@@ -148,7 +148,9 @@ export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onS
           <input type="file" accept="image/*,application/pdf" aria-label="Archivo de la liquidación" onChange={(e) => setForm((f) => ({ ...f, archivo: e.target.files?.[0] || null }))} />
         </Field>
         <Field label="Fecha de la liquidación"><FInput type="date" value={form.fecha} onChange={(v) => setForm((f) => ({ ...f, fecha: v }))} /></Field>
-        <Field label="Total a pagar"><FInput value={form.total} onChange={(v) => setForm((f) => ({ ...f, total: v }))} placeholder="Ej: 4552829" /></Field>
+        {r.liquidacion?.origen === "atlas"
+          ? <Field label="Total a pagar (calculado por ATLAS)"><div style={{ padding: "10px 12px", border: `1.5px solid ${C.border}`, borderRadius: 10, background: C.canvas, fontWeight: 800 }}>{fmtMoney(r.liquidacion.total)}</div></Field>
+          : <Field label="Total a pagar"><FInput value={form.total} onChange={(v) => setForm((f) => ({ ...f, total: v }))} placeholder="Ej: 4552829" /></Field>}
         {esNueva && (
           <div style={{ display: "grid", gap: 10 }}>
             <Field label="Estado de pago">
@@ -379,7 +381,7 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
               { key: "causa", label: "Causa", render: (r) => nombreCausa(r.causa) },
               { key: "total", label: "Total a pagar", align: "right", render: (r) => (r.liquidacion ? fmtMoney(r.liquidacion.total) : "—") },
               { key: "estado", label: "Estado", render: (r) => (r.liquidacion
-                ? <span style={{ fontWeight: 800, fontSize: 11.5, padding: "3px 9px", borderRadius: 99, background: C.greenBg, color: C.green }}>✓ Liquidación subida</span>
+                ? <span style={{ fontWeight: 800, fontSize: 11.5, padding: "3px 9px", borderRadius: 99, background: C.greenBg, color: C.green }}>{r.liquidacion.origen === "atlas" ? "✓ Liquidada en ATLAS" : "✓ Liquidación subida"}</span>
                 : <span style={{ fontWeight: 800, fontSize: 11.5, padding: "3px 9px", borderRadius: 99, background: C.amberBg, color: C.amber }}>Falta liquidación</span>) },
               { key: "acc", label: "", align: "right", render: (r) => (
                 <span onClick={() => setSubiendo(r)} style={{ cursor: "pointer", color: C.blue, fontWeight: 800 }}>{r.liquidacion ? "Ver / cambiar" : "Subir liquidación"}</span>
