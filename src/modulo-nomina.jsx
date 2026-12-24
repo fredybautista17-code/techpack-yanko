@@ -16,6 +16,7 @@ import { getFunctions, httpsCallable } from "firebase/functions";
 import { getStorage, ref as storageRef, uploadString, getDownloadURL } from "firebase/storage";
 import { claveArea } from "./centro-costo-historico-parser";
 import { excesoVacaciones, fechaCorteVacaciones, fmtDiasVac, inicioContinuidad, diasPagadosEnDinero } from "./vacaciones-exceso";
+import { retiradosConVacaciones } from "./vacaciones-retirados";
 import CumpleanosView from "./cumpleanos";
 import GastosTalentoHumanoView from "./talento-gastos";
 import DashboardAusenciasView from "./ausencias-dashboard-view";
@@ -19074,12 +19075,72 @@ function abrirDesprendiblesVacaciones(docs, titulo) {
   const w = window.open(url, "_blank");
   return !!w;
 }
+// (2026-12-24, a pedido de Fredy) Retirados que tienen vacaciones registradas en Motivos de Ausencia: solo lectura, no toca los cálculos de los activos.
+function RetiradosConVacaciones({ trabajadores, ausencias, areasNomina, turnos, hoy }) {
+  const [busqueda, setBusqueda] = useState("");
+  const [areaFiltro, setAreaFiltro] = useState("");
+  const [soloAviso, setSoloAviso] = useState(false);
+  const todas = useMemo(
+    () => retiradosConVacaciones({ trabajadores, ausencias, hoy, periodosDe: (t) => periodosVacaciones(t, ausencias, areasNomina, turnos) }),
+    [trabajadores, ausencias, areasNomina, turnos, hoy]
+  );
+  const areas = [...new Set(todas.map((f) => f.area))].sort((a, b) => a.localeCompare(b, "es"));
+  const q = normalizarNombreParaComparar(busqueda);
+  const filas = todas.filter((f) => (!areaFiltro || f.area === areaFiltro) && (!soloAviso || f.hayDespuesRetiro) && (!q || normalizarNombreParaComparar(f.nombre).includes(q)));
+  const colorEstado = { tomadas: [C.green, C.greenBg, "tomadas"], en_curso: [C.blue, C.blueBg, "en curso"], programadas: [C.amber, C.amberBg, "programadas"] };
+  const selStyle = { padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, color: C.ink, background: C.white, fontFamily: "inherit" };
+  const columnas = [
+    { key: "nombre", label: "Trabajador", render: (f) => (<div><div style={{ fontWeight: 700 }}>{f.nombre}</div><div style={{ fontSize: 10, color: C.slate }}>{f.area} · {f.tipo || "Sin clasificar"}</div></div>) },
+    { key: "fechaRetiro", label: "Retiro", render: (f) => (f.fechaRetiro ? fmtFechaISO(f.fechaRetiro) : <span style={{ color: C.amber, fontWeight: 700 }}>Sin fecha</span>) },
+    { key: "periodos", label: "Vacaciones registradas", render: (f) => (
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        {f.periodos.map((p) => {
+          const [col, bg, txt] = colorEstado[p.estado];
+          return (
+            <div key={p.desde} style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+              <span>{fmtFechaISO(p.desde)}{p.hasta !== p.desde ? ` → ${fmtFechaISO(p.hasta)}` : ""} · <b>{fmtNum(p.dias)} {p.dias === 1 ? "día" : "días"}</b></span>
+              <span style={{ background: bg, color: col, fontWeight: 700, fontSize: 10, padding: "2px 8px", borderRadius: 99 }}>{txt}</span>
+              {p.despuesRetiro && <span style={{ background: C.redBg, color: C.red, fontWeight: 700, fontSize: 10, padding: "2px 8px", borderRadius: 99 }}>después del retiro</span>}
+            </div>
+          );
+        })}
+      </div>
+    ) },
+    { key: "totalDias", label: "Total", align: "right", render: (f) => <b>{fmtNum(f.totalDias)} d</b> },
+  ];
+  return (
+    <div>
+      <div style={{ fontSize: 13, color: C.slate, marginBottom: 14, lineHeight: 1.5 }}>
+        Trabajadores retirados que tienen vacaciones registradas en <b>Motivos de Ausencia</b> (motivo «Vacaciones»). Los días son hábiles (lunes a viernes sin festivos, según su turno). Es solo consulta: no cambia ninguna cuenta.
+        La etiqueta roja <b style={{ color: C.red }}>después del retiro</b> marca vacaciones que terminan después de su fecha de retiro: casi siempre es un error de registro o alguien que sigue viniendo.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 14 }}>
+        <KPI icon="👤" label="Retirados con vacaciones" value={fmtNum(filas.length)} color={C.blue} bg={C.blueBg} sub={`de ${fmtNum(todas.length)} en total`} />
+        <KPI icon="📅" label="Días registrados" value={fmtNum(filas.reduce((a, f) => a + f.totalDias, 0))} color={C.ink} bg={C.canvas} sub="días hábiles" />
+        <KPI icon="⚠️" label="Después del retiro" value={fmtNum(filas.filter((f) => f.hayDespuesRetiro).length)} color={C.red} bg={C.redBg} sub="para revisar" />
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }}>
+        <div style={{ flex: "1 1 200px", minWidth: 160 }}><FInput value={busqueda} onChange={setBusqueda} placeholder="Buscar trabajador…" icon="🔍" /></div>
+        <select value={areaFiltro} onChange={(e) => setAreaFiltro(e.target.value)} style={selStyle} aria-label="Área">
+          <option value="">Todas las áreas</option>
+          {areas.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: C.slate, cursor: "pointer", userSelect: "none" }}>
+          <input type="checkbox" checked={soloAviso} onChange={(e) => setSoloAviso(e.target.checked)} />
+          Solo las que son después del retiro
+        </label>
+      </div>
+      <Tabla columnas={columnas} filas={filas} vacio="Ningún retirado tiene vacaciones registradas con este filtro." />
+    </div>
+  );
+}
 function VacacionesView({ trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro }) {
   const [busqueda, setBusqueda] = useState("");
   const [areaFiltro, setAreaFiltro] = useState("");
   const [estadoFiltro, setEstadoFiltro] = useState("");
   const [verTodos, setVerTodos] = useState(false);
   const [detalleId, setDetalleId] = useState(null);
+  const [vistaVac, setVistaVac] = useState("activos");
   const hoy = today();
   const filasBase = useMemo(() => {
     return (trabajadores || [])
@@ -19158,8 +19219,17 @@ function VacacionesView({ trabajadores, ausencias, faltas, areasNomina, turnos, 
     ) : "—") },
   ];
   const selStyle = { padding: "9px 12px", border: `1.5px solid ${C.border}`, borderRadius: 8, fontSize: 13, color: C.ink, background: C.white, fontFamily: "inherit" };
+  const barraVista = (
+    <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+      {[["activos", "Activos"], ["retirados", "Retirados con vacaciones"]].map(([k, t]) => (
+        <button key={k} onClick={() => setVistaVac(k)} style={{ padding: "8px 14px", borderRadius: 99, border: `1.5px solid ${vistaVac === k ? C.ink : C.border}`, background: vistaVac === k ? C.ink : C.white, color: vistaVac === k ? C.white : C.ink, fontWeight: 700, fontSize: 12, fontFamily: "inherit", cursor: "pointer" }}>{t}</button>
+      ))}
+    </div>
+  );
+  if (vistaVac === "retirados") return (<div>{barraVista}<RetiradosConVacaciones trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} hoy={hoy} /></div>);
   return (
     <div>
+      {barraVista}
       <div style={{ fontSize: 13, color: C.slate, marginBottom: 14, lineHeight: 1.5 }}>
         Cuánto ha ganado, cuánto ha tomado y cuánto le queda a cada trabajador activo. Los días ganados son 15 hábiles por año trabajado; los tomados salen de <b>Motivos de Ausencia</b> con motivo «Vacaciones»: cuentan lunes a viernes sin festivos; el sábado nunca cuenta (arreglo interno de la fábrica). Es la misma cuenta de la Liquidación de Trabajador, calculada a hoy.
       </div>
