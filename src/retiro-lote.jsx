@@ -3,6 +3,7 @@ import {
   C, Btn, Field, FInput, FSel, Modal, Tabla, today, uid, fmtMoney, fmtFechaISO, fmtFechaHora, empleadorRecibo, calcularLiquidacionRetiro,
   armarReciboLiquidacionRetiroHTML, AutorizacionModal, TIPOS_NOMINA_LIQUIDABLES, normalizarNombreParaComparar,
 } from "./modulo-nomina";
+import { estadoPagoAlSubir } from "./liquidacion-estado-pago";
 
 // (2026-12-17, a pedido de Fredy) Retiro en lote: retirar a varios trabajadores de una vez, con carta de renuncia que el
 // trabajador firma en pantalla (con el dedo o el mouse) y un solo archivo para imprimir con una hoja por persona.
@@ -83,11 +84,15 @@ body{padding:16px!important}
 }
 // Cuadro para firmar con el dedo o el mouse. Devuelve la firma como imagen PNG (data URL).
 // (2026-12-21) Cuadro para subir (o cambiar) la liquidación de un retirado. Se usa en la pestaña 2 de Retiro en lote y en el Historial de liquidaciones.
-// La primera vez crea la liquidación normal en el historial («No pagada», con su total) y la deja ligada al registro; después solo cambia total, archivo,
+// La primera vez crea la liquidación normal en el historial («No pagada» o, si se elige, «Pagada» con su fecha de pago; con su total) y la deja ligada al registro; después solo cambia total, archivo,
 // fecha y nota (sin tocar el estado de pago).
 export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onSubirArchivo, onGuardarRetiroLote, onGuardarLiquidacionRetiro, onClose, onGuardado }) {
   const r = registro;
   const [form, setForm] = useState({ fecha: r.liquidacion?.fecha || today(), total: r.liquidacion?.total != null ? String(r.liquidacion.total) : "", nota: r.liquidacion?.nota || "", archivo: null });
+  // (2026-12-24, a pedido de Fredy) Solo al subir por primera vez: dejar la liquidación ya como Pagada (con fecha de pago). Si ya estaba subida, el estado se cambia con el clic del Historial.
+  const esNueva = !r.liquidacion?.liquidacionId;
+  const [pagada, setPagada] = useState(false);
+  const [fechaPago, setFechaPago] = useState(today());
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
   async function guardar() {
@@ -96,6 +101,8 @@ export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onS
     if (form.archivo && form.archivo.size > 10 * 1024 * 1024) { setError("El archivo pesa más de 10 MB. Sube una foto o PDF más liviano."); return; }
     if (!form.fecha) { setError("Indica la fecha de la liquidación."); return; }
     if (form.total === "" || !Number.isFinite(total) || total < 0) { setError("Escribe el total a pagar (solo números)."); return; }
+    const pago = esNueva ? estadoPagoAlSubir({ pagada, fechaPago }) : null;
+    if (pago?.error) { setError(pago.error); return; }
     setGuardando(true);
     setError("");
     try {
@@ -116,7 +123,7 @@ export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onS
       } else {
         await onGuardarLiquidacionRetiro({
           id: liqId, trabajadorId: r.trabajadorId, nombre: r.nombre, tipoNomina: r.tipoNomina || t.tipoNomina || "", area: r.area || "Sin asignar", empleador: r.empleador || "",
-          fechaIngreso: t.fechaIngreso || "", fechaCorte: r.fechaRetiro, ...datos, estadoPago: "no_pagada", generadaEn: ahora, origen: "retiro_lote", loteRetiroId: r.loteId || "", liquidacionSubida: true,
+          fechaIngreso: t.fechaIngreso || "", fechaCorte: r.fechaRetiro, ...datos, estadoPago: pago.estadoPago, pagadaEn: pago.pagadaEn, generadaEn: ahora, origen: "retiro_lote", loteRetiroId: r.loteId || "", liquidacionSubida: true,
         });
       }
       await onGuardarRetiroLote({ ...r, liquidacion: { liquidacionId: liqId, archivoUrl, archivoNombre, fecha: form.fecha, total, nota: form.nota.trim(), subidaPor: quien, subidaEn: ahora } });
@@ -142,6 +149,19 @@ export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onS
         </Field>
         <Field label="Fecha de la liquidación"><FInput type="date" value={form.fecha} onChange={(v) => setForm((f) => ({ ...f, fecha: v }))} /></Field>
         <Field label="Total a pagar"><FInput value={form.total} onChange={(v) => setForm((f) => ({ ...f, total: v }))} placeholder="Ej: 4552829" /></Field>
+        {esNueva && (
+          <div style={{ display: "grid", gap: 10 }}>
+            <Field label="Estado de pago">
+              <div style={{ display: "flex", border: `1.5px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
+                {[[false, "No pagada", C.red, C.redBg], [true, "✓ Pagada", C.green, C.greenBg]].map(([val, txt, col, bg]) => (
+                  <button key={txt} type="button" onClick={() => setPagada(val)} aria-pressed={pagada === val}
+                    style={{ flex: 1, padding: "10px", border: "none", fontWeight: 800, fontSize: 13, fontFamily: "inherit", cursor: "pointer", background: pagada === val ? bg : C.white, color: pagada === val ? col : C.slate }}>{txt}</button>
+                ))}
+              </div>
+            </Field>
+            {pagada && <Field label="Fecha de pago"><FInput type="date" value={fechaPago} onChange={setFechaPago} /></Field>}
+          </div>
+        )}
         <Field label="Nota (opcional)"><FInput value={form.nota} onChange={(v) => setForm((f) => ({ ...f, nota: v }))} placeholder="Ej: pagada por transferencia el 22/12" /></Field>
       </div>
       {error && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 10 }}>{error}</div>}
