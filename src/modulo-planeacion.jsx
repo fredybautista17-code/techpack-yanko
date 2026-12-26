@@ -33,6 +33,7 @@ import { PLANTA_PROPIA_VENTAS, rangoDelPeriodo, plantasDeEntradas, clientePorLot
 import ResumenAreasCC from "./centro-costo-resumen-areas";
 import ZonaCalorCentro from "./zona-calor-centro";
 import { quincenaCuentaDePersonaCC } from "./centro-costo-quincena";
+import { fraccionEstructuraPeriodo } from "./estructura-retirados";
 import { esAreaZonaCalor } from "./zona-calor-procesos";
 import SubirNominaQuincenaModal, { COLECCION_NOMINA_QUINCENA, COLECCION_NOMINA_CONFIG, NINGUNA as NINGUNA_NOMINA } from "./centro-costo-subir-nomina";
 import { hojaHistoricoCargado, hojaCoberturaNomina, hojaPantalla, hojaNominaSubida } from "./centro-costo-datos-cargados";
@@ -6883,14 +6884,18 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     return !!t.medirComoBaseAdministrativa || modo === "base_dado_por_cumplido" || modo === "reparto_despacho"
       || ((modo === "busint_unidades" || modo === "despachado") && t.tipoNomina !== "Destajo");
   };
-  const personasEstructuraCC = verPorAreaCC
-    ? (trabajadores || []).filter((t) => t.activo !== false && esApoyoCC(t))
+  // (2026-12-26, a pedido de Fredy) Entran también los retirados con sueldo fijo que trabajaron en el período elegido (en proporción de días hasta su retiro); ver estructura-retirados.js.
+  const tramosEstructuraCC = verPorAreaCC
+    ? (trabajadores || []).filter((t) => esApoyoCC(t)).map((t) => ({ t, fr: fraccionEstructuraPeriodo(t, rangoPeriodoSelCC.inicio, rangoPeriodoSelCC.fin) }))
     : [];
+  const personasEstructuraCC = tramosEstructuraCC.filter((x) => x.fr.cuenta).map((x) => x.t);
+  const fraccionEstructuraPorId = new Map(tramosEstructuraCC.filter((x) => x.fr.cuenta).map((x) => [x.t.id, x.fr]));
+  const sinFechaRetiroEstructuraCC = tramosEstructuraCC.filter((x) => x.fr.sinFechaRetiro).map((x) => x.t.nombre);
   const idsEstructuraCC = new Set(personasEstructuraCC.map((t) => t.id));
   const filasProduccionCC = verPorAreaCC ? filas.filter((f) => !idsEstructuraCC.has(f.id)) : filas;
   const estructuraCC = {
-    personas: personasEstructuraCC.map((t) => ({ id: t.id, nombre: t.nombre, area: t.medirComoBaseAdministrativa ? "Líderes (Base Administrativa)" : (t.area || "Sin asignar"), costo: costoPeriodo(costoMensualCompletoCC(t)), sinSueldo: !t.sueldo })),
-    base: recogidoBasesPeriodo, lotes: lotesBaseAdministrativaPeriodo,
+    personas: personasEstructuraCC.map((t) => ({ id: t.id, nombre: t.nombre, area: t.medirComoBaseAdministrativa ? "Líderes (Base Administrativa)" : (t.area || "Sin asignar"), costo: costoPeriodo(costoMensualCompletoCC(t)) * (fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1), sinSueldo: !t.sueldo, retiro: fraccionEstructuraPorId.get(t.id)?.retiro || "", fraccion: fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1 })),
+    base: recogidoBasesPeriodo, lotes: lotesBaseAdministrativaPeriodo, sinFechaRetiro: sinFechaRetiroEstructuraCC,
   };
   // (2026-09-14, a pedido de Fredy) Modo "Reparto por Despacho": varias
   // areas de apoyo (Contabilidad, Diseno, Bodega, Gerencia, Mantenimiento,

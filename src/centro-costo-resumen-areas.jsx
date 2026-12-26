@@ -173,11 +173,12 @@ function FilaEstructura({ estructura, extraProduccion }) {
                 {extra > 0 ? <tr><td style={{ ...td, textAlign: "left", fontWeight: 800 }}>Horas + ayuda de las áreas de producción</td><td style={td}>—</td><td style={td}>{dinero(extra)}</td></tr> : null}
               </tbody>
             </table>
+            {estructura.sinFechaRetiro && estructura.sinFechaRetiro.length > 0 ? <div style={{ fontSize: 12, color: K.amber, padding: "0 0 8px" }}>⚠ {estructura.sinFechaRetiro.length} {estructura.sinFechaRetiro.length === 1 ? "retirado de apoyo no tiene" : "retirados de apoyo no tienen"} fecha de retiro y no se pueden ubicar en ningún período: {estructura.sinFechaRetiro.join(", ")}.</div> : null}
             <table style={{ borderCollapse: "collapse", width: "100%" }}>
               <thead><tr><th style={{ ...th, textAlign: "left" }}>Persona</th><th style={{ ...th, textAlign: "left" }}>Área</th><th style={th}>Costo nómina del período</th></tr></thead>
               <tbody>
                 {estructura.personas.slice().sort((a, b) => (Number(b.costo) || 0) - (Number(a.costo) || 0)).map((p) => (
-                  <tr key={p.id}><td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{p.nombre}</td><td style={{ ...td, textAlign: "left" }}>{p.area}</td><td style={td}>{p.sinSueldo ? <span style={{ color: K.amber }}>sin sueldo cargado</span> : dinero(p.costo)}</td></tr>
+                  <tr key={p.id}><td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{p.nombre}{p.retiro ? <span style={{ marginLeft: 8, fontSize: 10.5, fontWeight: 800, color: K.amber, background: K.amberBg, borderRadius: 999, padding: "1px 8px", whiteSpace: "nowrap" }}>retirado el {p.retiro.slice(8, 10)}/{p.retiro.slice(5, 7)}/{p.retiro.slice(0, 4)}{p.fraccion < 1 ? ` · ${Math.round(p.fraccion * 100)} % del período` : ""}</span> : null}</td><td style={{ ...td, textAlign: "left" }}>{p.area}</td><td style={td}>{p.sinSueldo ? <span style={{ color: K.amber }}>sin sueldo cargado</span> : dinero(p.costo)}</td></tr>
                 ))}
               </tbody>
             </table>
