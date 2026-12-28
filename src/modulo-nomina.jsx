@@ -5056,6 +5056,9 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
     // (2026-11-27, a pedido de Fredy) Casilla «Día completo»: la persona no viene el día entero, así que no hay horas que reponer:
     // se guarda como día sin pago (Licencia No Remunerada) y la nómina descuenta el día (sueldo ÷ 30 y auxilio ÷ 30).
     diaCompleto: !!ausencia?.diaCompleto,
+    // (2026-12-28, a pedido de Fredy -- caso Nikol, aprendiz SENA con el contrato en pausa por vacaciones colectivas) «Pausa total»: la
+    // Suspensión de Contrato descuenta sueldo y auxilio por días de CALENDARIO (mes de 30 días), así una quincena entera queda en $0.
+    pausaTotal: !!ausencia?.pausaTotal,
   });
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
   const trabajadorSeleccionado = trabajadores.find((t) => t.id === form.trabajadorId);
@@ -5154,6 +5157,7 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
       horaFin: comoDiaCompleto ? "" : form.horaFin || "",
       ...(comoDiaCompleto ? { diaCompleto: true, motivoPermiso: form.motivo } : ausencia?.diaCompleto ? { diaCompleto: false, motivoPermiso: "" } : {}),
       observaciones: form.observaciones.trim(),
+      ...(form.motivo === "Suspensión de Contrato" ? { pausaTotal: !!form.pausaTotal } : ausencia?.pausaTotal ? { pausaTotal: false } : {}),
       ...(mostrarContarComoTrabajado ? { contarComoTrabajado: !!form.contarComoTrabajado } : {}),
       ...(form.motivo === "Incapacidad" ? { origenIncapacidad: form.origenIncapacidad === "Laboral" ? "Laboral" : "General" } : {}),
       ...(esMotivoPermiso(form.motivo) && !comoDiaCompleto ? { vinoATrabajar: !!form.vinoATrabajar } : {}),
@@ -5270,6 +5274,17 @@ function AusenciaModal({ ausencia, trabajadores, ausencias, motivosDisponibles =
       {cobroPermiso && cobroPermiso.motivoNoAplica === "sin_sueldo" && (
         <div style={{ fontSize: 11.5, fontWeight: 700, color: C.red, margin: "0 0 12px" }}>
           ⚠ Este trabajador no tiene sueldo en su ficha: no se puede calcular el cobro de las horas.
+        </div>
+      )}
+      {form.motivo === "Suspensión de Contrato" && (
+        <div style={{ background: C.amberBg, border: `1px solid ${C.amber}`, borderRadius: 10, padding: "10px 12px", margin: "0 0 12px" }}>
+          <label htmlFor="pausaTotal" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 800, color: C.ink, cursor: "pointer" }}>
+            <input type="checkbox" id="pausaTotal" checked={!!form.pausaTotal} onChange={(e) => set("pausaTotal")(e.target.checked)} />
+            ⏸ Pausa total (contrato en pausa todos los días)
+          </label>
+          <div style={{ fontSize: 11.5, color: C.slate, marginTop: 4, lineHeight: 1.5 }}>
+            Sin marcar, la suspensión descuenta solo los días hábiles (lunes a viernes). Marcada, descuenta TODOS los días de calendario (sueldo ÷ 30 y auxilio ÷ 30, mes de 30 días): una quincena completa en pausa queda en $0. Ejemplo: vacaciones colectivas de una aprendiz SENA, que vuelve a trabajar el día siguiente a la «Fecha Fin».
+          </div>
         </div>
       )}
       <Field label="Observaciones (opcional)"><FInput value={form.observaciones} onChange={set("observaciones")} /></Field>
@@ -9418,7 +9433,7 @@ function diasSinAuxilioDeAusencias(ausencias, trabajador, turno, inicio, fin) {
   (ausencias || []).forEach((a) => {
     if (a.trabajadorId !== trabajador.id) return;
     const habiles = MOTIVOS_SIN_AUXILIO_TRANSPORTE.includes(a.motivo);
-    const calendario = MOTIVOS_SIN_AUXILIO_CALENDARIO.includes(a.motivo);
+    const calendario = MOTIVOS_SIN_AUXILIO_CALENDARIO.includes(a.motivo) || (a.pausaTotal && a.motivo === "Suspensión de Contrato");
     if (!habiles && !calendario) return;
     const finEf = calendario ? _finComercial(fin) : fin;
     const fechas = listaDeDiasISO(a.fechaInicio, a.fechaFin);
@@ -9446,6 +9461,19 @@ function diasHabilesDeAusencias(ausencias, motivos, trabajador, turno, inicio, f
   (ausencias || []).forEach((a) => {
     if (a.trabajadorId !== trabajador.id) return;
     if (!motivos.includes(a.motivo)) return;
+    // (2026-12-28, a pedido de Fredy) «Pausa total»: cuenta TODOS los días de calendario con el mes de 30 días (el 31 no cuenta; en febrero
+    // el 29 y el 30 se completan si la pausa llega al fin de mes), igual que el auxilio de las vacaciones. Así sueldo/30 × 15 deja la quincena en $0.
+    if (a.pausaTotal) {
+      const finEf = _finComercial(fin);
+      const fechas = listaDeDiasISO(a.fechaInicio, a.fechaFin);
+      fechas.push(..._diasVirtualesFebrero(a.fechaFin));
+      fechas.forEach((fecha) => {
+        if (fecha < inicio || fecha > finEf) return;
+        if (fecha.slice(8, 10) === "31") return;
+        dias.add(fecha);
+      });
+      return;
+    }
     listaDeDiasISO(a.fechaInicio, a.fechaFin).forEach((fecha) => {
       if (fecha < inicio || fecha > fin) return;
       if (!diaEsperado(fecha, turno)) return;
@@ -10796,8 +10824,8 @@ function NovedadesQuincenaView({ trabajadores, faltas, ausencias, turnos, motivo
       // quincena -- una fila por ausencia, contando solo los dias habiles
       // de ESTA quincena.
       (ausencias || []).filter((a) => a.trabajadorId === t.id && a.fechaInicio <= fin && a.fechaFin >= inicio).forEach((a) => {
-        const esCalendario = MOTIVOS_SIN_AUXILIO_CALENDARIO.includes(a.motivo);
-        const diasAusencia = listaDeDiasISO(a.fechaInicio, a.fechaFin).filter((f) => f >= inicio && f <= fin && (esCalendario || diaEsperado(f, turno)));
+        const esCalendario = MOTIVOS_SIN_AUXILIO_CALENDARIO.includes(a.motivo) || (a.pausaTotal && a.motivo === "Suspensión de Contrato");
+        const diasAusencia = listaDeDiasISO(a.fechaInicio, a.fechaFin).filter((f) => f >= inicio && f <= fin && (esCalendario || diaEsperado(f, turno)) && !(a.pausaTotal && f.slice(8, 10) === "31"));
         if (!diasAusencia.length) return;
         const afectaAuxilio = MOTIVOS_SIN_AUXILIO_TRANSPORTE.includes(a.motivo) || esCalendario;
         const afectaSueldo = MOTIVOS_SIN_SUELDO.includes(a.motivo);
