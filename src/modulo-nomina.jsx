@@ -18890,43 +18890,69 @@ function analizarRetirosHistoricos(filasHoja, trabajadoresExistentes, areasNomin
 async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores) {
   const XLSX = await import("xlsx-js-style");
   const rgb = (hex) => hex.replace("#", "");
-  const encabezados = ["Trabajador", "Cédula", "Tipo Nómina", "Área", "Fecha Ingreso", "Fecha Retiro", "Días Trabajados", "Días No Trabajados", "Días Vacaciones Tomadas", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total a Pagar", "Generada", "Estado", "Tipo de valor"];
+  // (2026-12-28, a pedido de Fredy) El Excel discrimina todo para poder pagar solo las primas: los retirados «falta liquidación» traen su desglose estimado
+  // (antes en $0), columnas Empleador, Días de vacaciones en exceso y Total sin prima, valores redondeados al peso, fila de totales y la hoja «Solo primas por pagar».
+  const encabezados = ["Trabajador", "Cédula", "Tipo Nómina", "Área", "Empleador", "Fecha Ingreso", "Fecha Retiro", "Días Trabajados", "Días No Trabajados", "Días Vacaciones Tomadas", "Días Vacaciones en Exceso", "Cesantías", "Intereses", "Prima", "Vacaciones", "Total sin Prima", "Total a Pagar", "Generada", "Estado", "Tipo de valor"];
   const idxTotal = encabezados.indexOf("Total a Pagar");
+  const idxPrima = encabezados.indexOf("Prima");
+  const idxNuevas = [encabezados.indexOf("Empleador"), encabezados.indexOf("Total sin Prima")];
   const idxPrimerNumero = encabezados.indexOf("Días Trabajados");
-  // (2026-12-22, a pedido de Fredy) El Excel trae las MISMAS filas que la tabla del Historial: las liquidaciones guardadas y los retirados
-  // «falta liquidación» (esPendiente) con su monto ESTIMADO, en el mismo orden (por nombre).
+  // El Excel trae las MISMAS filas que la tabla del Historial (liquidaciones guardadas + retirados «falta liquidación» con monto ESTIMADO), por nombre.
   const lista = [...(historial || [])].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"));
-  const idxEstimadas = lista.map((l, i) => (l.esPendiente ? i + 1 : -1)).filter((i) => i > 0);
-  const filas = lista
-    .map((l) => {
-      const trabajador = (trabajadores || []).find((t) => t.id === l.trabajadorId);
-      const pend = !!l.esPendiente;
-      return [
+  const redondo = (v) => Math.round(Number(v) || 0);
+  const datos = lista.map((l) => {
+    const trabajador = (trabajadores || []).find((t) => t.id === l.trabajadorId);
+    const pend = !!l.esPendiente;
+    const d = pend ? (l.desgloseEstimado || {}) : l;
+    const sinEstimar = pend && l.totalEstimado == null;
+    const total = sinEstimar ? null : redondo(pend ? l.totalEstimado : l.totalAPagar);
+    const prima = sinEstimar ? null : redondo(d.prima);
+    return {
+      pend, sinEstimar, total, prima,
+      nombre: l.nombre || trabajador?.nombre || "",
+      cedula: trabajador?.cedula || l.cedula || "",
+      empleador: l.empleador || trabajador?.empleador || "",
+      fila: [
         l.nombre || trabajador?.nombre || "",
         trabajador?.cedula || l.cedula || "",
         l.tipoNomina || "",
         l.area || "",
+        l.empleador || trabajador?.empleador || "",
         l.fechaIngreso || "",
         l.fechaCorte || "",
-        Number(l.diasBase) || 0,
-        Number(l.diasNoRemunerados) || 0,
-        Number(l.diasVacacionesTomados) || 0,
-        Number(l.cesantias) || 0,
-        Number(l.intereses) || 0,
-        Number(l.prima) || 0,
-        Number(l.vacaciones) || 0,
-        pend ? (l.totalEstimado == null ? "" : Number(l.totalEstimado) || 0) : Number(l.totalAPagar) || 0,
+        Number(d.diasBase) || 0,
+        Number(d.diasNoRemunerados) || 0,
+        Number(d.diasVacacionesTomados) || 0,
+        Number(d.diasVacacionesExceso) || 0,
+        sinEstimar ? "" : redondo(d.cesantias),
+        sinEstimar ? "" : redondo(d.intereses),
+        sinEstimar ? "" : prima,
+        sinEstimar ? "" : redondo(d.vacaciones),
+        sinEstimar ? "" : total - prima,
+        sinEstimar ? "" : total,
         l.generadaEn ? new Date(l.generadaEn).toLocaleString("es-CO") : "",
         pend ? "Retirado · falta liquidación" : l.estadoPago === "pagada" ? "Pagada" : "No pagada",
-        pend ? (l.totalEstimado == null ? "Sin estimar" : "Estimado") : "Real",
-      ];
-    });
-  const wsData = [encabezados, ...filas];
+        pend ? (sinEstimar ? "Sin estimar" : "Estimado") : "Real",
+      ],
+    };
+  });
+  const filas = datos.map((x) => x.fila);
+  const idxEstimadas = datos.map((x, i) => (x.pend ? i + 1 : -1)).filter((i) => i > 0);
+  // Fila de totales (suma de cada columna de dinero).
+  const colsDinero = ["Cesantías", "Intereses", "Prima", "Vacaciones", "Total sin Prima", "Total a Pagar"].map((h) => encabezados.indexOf(h));
+  const filaTotales = encabezados.map((_, c) => {
+    if (c === 0) return `TOTAL (${filas.length} filas)`;
+    if (colsDinero.includes(c)) return filas.reduce((a, f) => a + (Number(f[c]) || 0), 0);
+    return "";
+  });
+  const wsData = [encabezados, ...filas, filaTotales];
+  const idxFilaTotales = wsData.length - 1;
   const ws = XLSX.utils.aoa_to_sheet(wsData);
   ws["!cols"] = encabezados.map((h) => ({ wch: Math.max(14, h.length + 2) }));
   ws["!freeze"] = { xSplit: 0, ySplit: 1 };
   const THIN = { style: "thin", color: { rgb: rgb(C.border) } };
   const BOX = { top: THIN, bottom: THIN, left: THIN, right: THIN };
+  const FMT = "#,##0";
   for (let r = 0; r < wsData.length; r++) {
     for (let c = 0; c < encabezados.length; c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
@@ -18934,23 +18960,88 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
       let style = { border: BOX, alignment: { vertical: "center", horizontal: "left", wrapText: false } };
       if (r === 0) {
         style.font = { bold: true, sz: 11, color: { rgb: "FFFFFF" } };
-        style.fill = { patternType: "solid", fgColor: { rgb: rgb(C.ink) } };
+        style.fill = { patternType: "solid", fgColor: { rgb: idxNuevas.includes(c) ? rgb(C.blue) : rgb(C.ink) } };
         style.alignment.horizontal = "center";
+      } else if (r === idxFilaTotales) {
+        style.font = { bold: true, sz: 11 };
+        style.fill = { patternType: "solid", fgColor: { rgb: "EDE8E1" } };
+        if (c >= idxPrimerNumero && c <= idxTotal) style.alignment.horizontal = "right";
       } else if (c === idxTotal) {
         const estimada = idxEstimadas.includes(r);
         style.fill = { patternType: "solid", fgColor: { rgb: rgb(estimada ? C.amberBg : C.greenBg) } };
         style.font = { bold: true, italic: estimada, color: { rgb: rgb(estimada ? C.amber : C.green) } };
         style.alignment.horizontal = "right";
+      } else if (c === idxPrima) {
+        style.fill = { patternType: "solid", fgColor: { rgb: "FFF4D6" } };
+        style.font = { bold: true };
+        style.alignment.horizontal = "right";
+      } else if (idxNuevas.includes(c)) {
+        style.fill = { patternType: "solid", fgColor: { rgb: rgb(C.blueBg) } };
+        style.font = { bold: true, color: { rgb: rgb(C.blue) } };
+        if (c >= idxPrimerNumero) style.alignment.horizontal = "right";
       } else {
         style.fill = { patternType: "solid", fgColor: { rgb: r % 2 === 0 ? rgb(C.canvas) : "FFFFFF" } };
-        if (c >= idxPrimerNumero) style.alignment.horizontal = "right";
+        if (c >= idxPrimerNumero && c <= idxTotal) style.alignment.horizontal = "right";
       }
+      if (c >= idxPrimerNumero && c <= idxTotal && typeof ws[addr].v === "number" && c !== encabezados.indexOf("Días Trabajados") && ![8, 9, 10].includes(c)) ws[addr].z = FMT;
       ws[addr].s = style;
     }
   }
   ws["!rows"] = wsData.map((_, i) => (i === 0 ? { hpt: 22 } : { hpt: 18 }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Liquidaciones de Retiro");
+
+  // Hoja 2: solo lo que falta por pagar (liquidaciones No pagadas + retirados «falta liquidación»), por empleador, con la prima.
+  const porPagar = datos.filter((x, i) => x.pend || lista[i].estadoPago !== "pagada");
+  const enc2 = ["Empleador", "Trabajador", "Cédula", "Fecha Retiro", "Prima a Pagar", "Total de la Liquidación", "Tipo de valor"];
+  const filas2 = [];
+  const marcas = []; // { fila, tipo: "sub" | "total" | "est" }
+  let totalPrimas = 0; let totalLiq = 0;
+  const empleadores = [...new Set(porPagar.map((x) => x.empleador || "Sin empleador"))].sort((a, b) => a.localeCompare(b, "es"));
+  empleadores.forEach((emp) => {
+    const grupo = porPagar.filter((x) => (x.empleador || "Sin empleador") === emp).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+    let subPrima = 0; let subTotal = 0;
+    grupo.forEach((x) => {
+      const i = datos.indexOf(x);
+      filas2.push([emp, x.nombre, x.cedula, lista[i].fechaCorte || "", x.prima == null ? "" : x.prima, x.total == null ? "" : x.total, x.pend ? (x.sinEstimar ? "Sin estimar" : "Estimado") : "Real"]);
+      if (x.pend) marcas.push({ fila: filas2.length, tipo: "est" });
+      subPrima += x.prima || 0; subTotal += x.total || 0;
+    });
+    filas2.push([`Subtotal · ${emp}`, "", "", "", subPrima, subTotal, ""]);
+    marcas.push({ fila: filas2.length, tipo: "sub" });
+    totalPrimas += subPrima; totalLiq += subTotal;
+  });
+  filas2.push(["TOTAL PRIMAS POR PAGAR", "", "", "", totalPrimas, totalLiq, ""]);
+  marcas.push({ fila: filas2.length, tipo: "total" });
+  const data2 = [enc2, ...filas2];
+  const ws2 = XLSX.utils.aoa_to_sheet(data2);
+  ws2["!cols"] = [{ wch: 26 }, { wch: 38 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 24 }, { wch: 14 }];
+  ws2["!freeze"] = { xSplit: 0, ySplit: 1 };
+  for (let r = 0; r < data2.length; r++) {
+    for (let c = 0; c < enc2.length; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      if (!ws2[addr]) ws2[addr] = { t: "s", v: "" };
+      const marca = marcas.find((m) => m.fila === r);
+      let style = { border: BOX, alignment: { vertical: "center", horizontal: c >= 4 && c <= 5 ? "right" : "left", wrapText: false } };
+      if (r === 0) {
+        style.font = { bold: true, sz: 11, color: { rgb: "FFFFFF" } };
+        style.fill = { patternType: "solid", fgColor: { rgb: rgb(C.ink) } };
+        style.alignment.horizontal = "center";
+      } else if (marca && (marca.tipo === "sub" || marca.tipo === "total")) {
+        style.font = { bold: true, sz: 11 };
+        style.fill = { patternType: "solid", fgColor: { rgb: marca.tipo === "total" ? "FFF4D6" : "EDE8E1" } };
+      } else if (c === 4) {
+        style.fill = { patternType: "solid", fgColor: { rgb: "FFF4D6" } };
+        style.font = { bold: true, italic: !!(marca && marca.tipo === "est") };
+      } else {
+        style.fill = { patternType: "solid", fgColor: { rgb: r % 2 === 0 ? rgb(C.canvas) : "FFFFFF" } };
+        if (marca && marca.tipo === "est") style.font = { italic: true, color: { rgb: rgb(C.amber) } };
+      }
+      if ((c === 4 || c === 5) && typeof ws2[addr].v === "number") ws2[addr].z = FMT;
+      ws2[addr].s = style;
+    }
+  }
+  XLSX.utils.book_append_sheet(wb, ws2, "Solo primas por pagar");
   XLSX.writeFile(wb, `Historial_Liquidaciones_Retiro_${today()}.xlsx`);
 }
 // ─── VACACIONES DE TRABAJADORES ───────────────────────────────────────────
@@ -19461,17 +19552,19 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // Se reemplaza por el valor real al subir el documento. Sin fecha de ingreso (o si el cálculo falla) queda sin estimado.
   const estimadosPendientes = useMemo(() => {
     const m = new Map();
+    const calculos = new Map();
     (retirosLote || []).filter((r) => !r.liquidacion && r.estado !== "reversado").forEach((r) => {
       const t = trabajadores.find((x) => x.id === r.trabajadorId);
       if (!t || t.activo !== false || !t.fechaIngreso || !r.fechaRetiro) return;
       try {
         const calc = calcularLiquidacionRetiro(t, r.fechaRetiro, ausencias, faltas, areasNomina, turnos, (liquidacionesRetiro || []).filter((l) => l.trabajadorId === t.id));
         const total = Number(calc?.totalAPagar);
-        if (Number.isFinite(total)) m.set(r.id, total);
+        if (Number.isFinite(total)) { m.set(r.id, total); calculos.set(r.id, calc); }
       } catch (e) {
         // sin estimado para esta persona
       }
     });
+    m.calculos = calculos; // (2026-12-28) desglose completo del estimado, solo para el Excel del Historial
     return m;
   }, [retirosLote, trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro]);
   const pendientesDeTotales = pendientesLiqTodos
@@ -19488,7 +19581,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
       const qCed = normalizarCedula(busquedaHistorial);
       return normalizarNombreParaComparar(r.nombre).includes(q) || (qCed && normalizarCedula(r.cedula || "").includes(qCed));
     })
-    .map((r) => ({ ...r, id: `pendiente_${r.id}`, esPendiente: true, registroLote: r, totalEstimado: estimadosPendientes.has(r.id) ? estimadosPendientes.get(r.id) : null, fechaCorte: r.fechaRetiro, fechaIngreso: trabajadores.find((t) => t.id === r.trabajadorId)?.fechaIngreso || "" }));
+    .map((r) => ({ ...r, id: `pendiente_${r.id}`, esPendiente: true, registroLote: r, desgloseEstimado: (estimadosPendientes.calculos && estimadosPendientes.calculos.get(r.id)) || null, totalEstimado: estimadosPendientes.has(r.id) ? estimadosPendientes.get(r.id) : null, fechaCorte: r.fechaRetiro, fechaIngreso: trabajadores.find((t) => t.id === r.trabajadorId)?.fechaIngreso || "" }));
   const historialFiltrado = historialPorAnioAreaYEmpresa
     .filter((f) => !estadoPagoFiltro || (estadoPagoFiltro === "pagada" ? f.estadoPago === "pagada" : f.estadoPago !== "pagada"))
     .filter((f) => {
