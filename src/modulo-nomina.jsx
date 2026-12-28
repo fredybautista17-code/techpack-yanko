@@ -10441,8 +10441,16 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
               { key: "totalHoras", label: "Total Horas", align: "right", render: (f) => (f.calculo.totalHoras || 0) > 0 ? fmtMoney(f.calculo.totalHoras) : <span style={{ color: C.slate }}>—</span> },
               { key: "totalHorasExtra", label: "Horas Extra", align: "right", render: (f) => (f.calculo.totalHorasExtra || 0) > 0 ? <span style={{ color: C.amber, fontWeight: 700 }}>{fmtMoney(f.calculo.totalHorasExtra)}</span> : <span style={{ color: C.slate }}>—</span> },
               { key: "bonificacionPuntual", label: "Bonificación", align: "right", render: (f) => (f.calculo.bonificacionPuntual || 0) > 0 ? <span style={{ color: C.green, fontWeight: 700 }}>{fmtMoney(f.calculo.bonificacionPuntual)}</span> : <span style={{ color: C.slate }}>—</span> },
-              { key: "epsTrabajador", label: "EPS trab. (-4%)", align: "right", render: (f) => <span style={{ color: C.red }}>-{fmtMoney(f.calculo.epsTrabajador)}</span> },
-              { key: "pensionTrabajador", label: "Pensión trab. (-4%)", align: "right", render: (f) => <span style={{ color: C.red }}>-{fmtMoney(f.calculo.pensionTrabajador)}</span> },
+              { key: "epsTrabajador", label: "EPS trab. (-4%)", align: "right", render: (f) => (
+                <span style={{ color: C.red }}>-{fmtMoney(f.calculo.epsTrabajador)}
+                  {f.calculo.saludPausa > 0 && <span title="Pausa total: la empresa paga la salud (4 %) de los días en pausa" style={{ display: "block", fontSize: 10.5, fontWeight: 700, color: C.amber }}>⏸ empresa paga {fmtMoney(f.calculo.saludPausa)}</span>}
+                </span>
+              ) },
+              { key: "pensionTrabajador", label: "Pensión trab. (-4%)", align: "right", render: (f) => (
+                <span style={{ color: C.red }}>-{fmtMoney(f.calculo.pensionTrabajador)}
+                  {f.calculo.pensionPausa > 0 && <span title="Pausa total: la empresa paga también la parte del trabajador (4 %)" style={{ display: "block", fontSize: 10.5, fontWeight: 700, color: C.amber }}>⏸ empresa paga {fmtMoney(Math.round(f.calculo.pensionPausa * 0.25))}</span>}
+                </span>
+              ) },
               ...colsDescuentosCobros((f) => f.calculo),
               { key: "descuentoDeducciones", label: "Descuento seguros", align: "right", render: (f) => f.calculo.descuentoDeducciones > 0 ? (
                 <span style={{ color: C.red, fontWeight: 700 }} title={(f.calculo.deduccionesDetalle || []).map((d) => `${d.conceptoNombre || "Deducción"}: ${fmtMoney(d.valor)}`).join(" | ")}>-{fmtMoney(f.calculo.descuentoDeducciones)}</span>
@@ -10455,7 +10463,11 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
               ) : <span style={{ color: C.slate }}>—</span> },
               { key: "incapacidad", label: "Incapacidad (empresa / EPS / ARL / mín.)", align: "right", render: (f) => <IncapCelda d={incapDeCalculo(f.calculo)} /> },
               { key: "netoAPagar", label: "Neto a pagar", align: "right", render: (f) => <strong>{fmtMoney(f.calculo.netoAPagar)}</strong> },
-              { key: "pensionEmpleador", label: "Pensión empresa (12%)", align: "right", render: (f) => fmtMoney(f.calculo.pensionEmpleador) },
+              { key: "pensionEmpleador", label: "Pensión empresa (12%)", align: "right", render: (f) => (
+                <span>{fmtMoney(f.calculo.pensionEmpleador)}
+                  {f.calculo.pensionPausa > 0 && <span title="Incluye el 16 % de los días en pausa (parte del trabajador y de la empresa)" style={{ display: "block", fontSize: 10.5, fontWeight: 700, color: C.amber }}>⏸ incl. {fmtMoney(f.calculo.pensionPausa)} de la pausa</span>}
+                </span>
+              ) },
               { key: "arlEmpleador", label: "ARL empresa", align: "right", render: (f) => fmtMoney(f.calculo.arlEmpleador) },
               { key: "cajaCompensacionEmpleador", label: "Caja Comp. (4%)", align: "right", render: (f) => fmtMoney(f.calculo.cajaCompensacionEmpleador) },
               { key: "cesantiasPeriodo", label: "Cesantías (prov.)", align: "right", render: (f) => fmtMoney(f.calculo.cesantiasPeriodo) },
