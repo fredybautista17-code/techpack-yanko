@@ -9456,6 +9456,22 @@ const MOTIVOS_SIN_SUELDO = ["Licencia No Remunerada", "Suspensión de Contrato"]
 // dias de CALENDARIO entre fechaInicio y fechaFin, lo que inflaba el
 // conteo cuando la ausencia cruzaba un fin de semana (ej. viernes a lunes
 // contaba 4 dias en vez de 2 -- caso Jairo Capacho, 2026-09-11).
+function _fechasPausaTotal(a, inicio, fin) {
+  const finEf = _finComercial(fin);
+  const fechas = listaDeDiasISO(a.fechaInicio, a.fechaFin);
+  fechas.push(..._diasVirtualesFebrero(a.fechaFin));
+  return fechas.filter((f) => f >= inicio && f <= finEf && f.slice(8, 10) !== "31");
+}
+// (2026-12-28, a pedido de Fredy) Días de «Pausa total» (Suspensión de Contrato) del trabajador dentro de [inicio, fin]: sueldo y auxilio van en $0,
+// pero la empresa sigue pagando salud y pensión (ver aportesPausa en calcularLiquidacionFiscal).
+function diasPausaTotalDeAusencias(ausencias, trabajador, inicio, fin) {
+  const dias = new Set();
+  (ausencias || []).forEach((a) => {
+    if (a.trabajadorId !== trabajador.id || !a.pausaTotal || a.motivo !== "Suspensión de Contrato") return;
+    _fechasPausaTotal(a, inicio, fin).forEach((f) => dias.add(f));
+  });
+  return dias.size;
+}
 function diasHabilesDeAusencias(ausencias, motivos, trabajador, turno, inicio, fin) {
   const dias = new Set();
   (ausencias || []).forEach((a) => {
@@ -9464,14 +9480,7 @@ function diasHabilesDeAusencias(ausencias, motivos, trabajador, turno, inicio, f
     // (2026-12-28, a pedido de Fredy) «Pausa total»: cuenta TODOS los días de calendario con el mes de 30 días (el 31 no cuenta; en febrero
     // el 29 y el 30 se completan si la pausa llega al fin de mes), igual que el auxilio de las vacaciones. Así sueldo/30 × 15 deja la quincena en $0.
     if (a.pausaTotal) {
-      const finEf = _finComercial(fin);
-      const fechas = listaDeDiasISO(a.fechaInicio, a.fechaFin);
-      fechas.push(..._diasVirtualesFebrero(a.fechaFin));
-      fechas.forEach((fecha) => {
-        if (fecha < inicio || fecha > finEf) return;
-        if (fecha.slice(8, 10) === "31") return;
-        dias.add(fecha);
-      });
+      _fechasPausaTotal(a, inicio, fin).forEach((fecha) => dias.add(fecha));
       return;
     }
     listaDeDiasISO(a.fechaInicio, a.fechaFin).forEach((fecha) => {
@@ -9906,7 +9915,7 @@ function causacionContraNeto(base, { totalHoras = 0, totalHorasExtra = 0, bonifi
   const ayudaCausacion = Math.max(0, bruto - causado);
   return { netoAPagar: bruto + bonificacionCausacion - descuentos, bonificacionCausacion, ayudaCausacion };
 }
-function calcularLiquidacionFiscal(trabajador, diasInasistencia, diasSinAuxilio = 0, diasSinSueldo = 0, causacionManualValor = null, incap = null) {
+function calcularLiquidacionFiscal(trabajador, diasInasistencia, diasSinAuxilio = 0, diasSinSueldo = 0, causacionManualValor = null, incap = null, diasPausa = 0) {
   const sueldo = Number(trabajador.sueldo) || 0;
   const auxilioMensual = sueldo > TOPE_SUELDO_PARA_AUXILIO ? 0 : (Number(trabajador.auxilioTransporte) || 0);
   // (2026-09-12) diasSinSueldo son los dias de Licencia No Remunerada --
@@ -9930,7 +9939,14 @@ function calcularLiquidacionFiscal(trabajador, diasInasistencia, diasSinAuxilio 
   const tasaARL = TASA_ARL_POR_CLASE[trabajador.claseRiesgoARL] || 0;
   const arlEmpleador = aCentena(baseCajaArl * tasaARL);
   const cajaCompensacionEmpleador = aCentena(baseCajaArl * TASA_CAJA_COMPENSACION_EMPLEADOR);
-  const epsEmpleador = 0;
+  // (2026-12-28, a pedido de Fredy -- caso Nikol, aprendiz SENA con la «Pausa total») Durante la pausa no hay sueldo, pero la EMPRESA sigue pagando
+  // salud y pensión (las dos partes: no hay sueldo del cual descontar la del trabajador) sobre el sueldo normal de la ficha: sueldo ÷ 30 por día
+  // de pausa. Sale en epsEmpleador / pensionEmpleador, así suma al costo de la empresa; el neto del trabajador no cambia. ARL y caja: pendientes de confirmar.
+  const diasPausaN = Math.min(Math.max(Number(diasPausa) || 0, 0), 15);
+  const basePausa = (sueldo / 30) * diasPausaN;
+  const saludPausaEmpresa = Math.round(basePausa * TASA_EPS_TRABAJADOR);
+  const pensionPausaEmpresa = Math.round(basePausa * (TASA_PENSION_TRABAJADOR + TASA_PENSION_EMPLEADOR));
+  const epsEmpleador = saludPausaEmpresa;
   const saldoCesantiasInicio = Number(trabajador.cesantiasAcumuladas) || 0;
   const baseConAuxilio = sueldoQuincena + auxilioQuincena;
   const cesantiasPeriodo = baseConAuxilio * TASA_CESANTIAS_MENSUAL_EXACTA;
@@ -9954,7 +9970,8 @@ function calcularLiquidacionFiscal(trabajador, diasInasistencia, diasSinAuxilio 
   }
   return {
     diasInasistencia, diasSinAuxilio, diasSinSueldo, descuentoSueldo, descuentoAuxilio, sueldoQuincena, auxilioQuincena,
-    epsTrabajador, pensionTrabajador, pensionEmpleador, arlEmpleador, cajaCompensacionEmpleador, epsEmpleador,
+    epsTrabajador, pensionTrabajador, pensionEmpleador: pensionEmpleador + pensionPausaEmpresa, arlEmpleador, cajaCompensacionEmpleador, epsEmpleador,
+    diasPausa: diasPausaN, aportesPausa: saludPausaEmpresa + pensionPausaEmpresa, saludPausa: saludPausaEmpresa, pensionPausa: pensionPausaEmpresa,
     causacionManual, causacionManualValor: causacionManualValorNum, bonificacionCausacion, ayudaCausacion,
     ...incapCampos(incap), descuentoIncap: (sueldo / 30) * (incap?.dias || 0),
     netoAPagar: sueldoQuincena + auxilioQuincena - epsTrabajador - pensionTrabajador + bonificacionCausacion - (sueldo / 30) * (incap?.dias || 0) + (incap?.devengado || 0),
@@ -10128,7 +10145,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
       const soloPagosPendientes = esRetiradoAntesDe(t, inicio);
       const base = soloPagosPendientes
         ? calcularLiquidacionFiscal({ ...t, sueldo: 0, auxilioTransporte: 0 }, 0, 0, 0, null)
-        : calcularLiquidacionFiscal(t, dias, diasSinAuxilio, diasSinSueldo, causacionDoc ? causacionDoc.valor : null, incap);
+        : calcularLiquidacionFiscal(t, dias, diasSinAuxilio, diasSinSueldo, causacionDoc ? causacionDoc.valor : null, incap, diasPausaTotalDeAusencias(ausencias, t, inicio, fin));
       // (2026-09-18, a pedido de Fredy) Horas Sueltas (Registrar
       // Producción -> Horas) de la quincena -- se suman al Neto a Pagar,
       // igual que ya hace Resumen Semanal / Cierre de Quincena.
@@ -10414,7 +10431,9 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
                 <span style={{ fontWeight: 700, color: f.calculo.diasSinAuxilio > 0 ? C.amber : C.slate }}>{f.calculo.diasSinAuxilio || 0}</span>
               ) },
               { key: "diasSinSueldo", label: "Días sin sueldo (lic. no remun.)", align: "right", render: (f) => (
-                <span style={{ fontWeight: 700, color: f.calculo.diasSinSueldo > 0 ? C.red : C.slate }}>{f.calculo.diasSinSueldo || 0}</span>
+                <span style={{ fontWeight: 700, color: f.calculo.diasSinSueldo > 0 ? C.red : C.slate }}>{f.calculo.diasSinSueldo || 0}
+                  {f.calculo.aportesPausa > 0 && <span title="Pausa total: la empresa paga salud y pensión de estos días" style={{ display: "block", fontSize: 10.5, fontWeight: 700, color: C.amber }}>⏸ {f.calculo.diasPausa} d en pausa · aportes {fmtMoney(f.calculo.aportesPausa)}</span>}
+                </span>
               ) },
               { key: "sueldoQuincena", label: "Sueldo quincena", align: "right", render: (f) => fmtMoney(f.calculo.sueldoQuincena) },
               { key: "auxilioQuincena", label: "Auxilio quincena", align: "right", render: (f) => fmtMoney(f.calculo.auxilioQuincena) },
@@ -17987,7 +18006,7 @@ function ResumenSemanalView({ sinCorreo = false, liquidacionesPD, trabajadores, 
           incapInfo = calcularIncapacidadPeriodo(ausencias, t, desde, hasta);
           const tCalc = soloPagosPendientes ? { ...t, sueldo: 0, auxilioTransporte: 0 } : t;
           const base = tipo === "Fiscal"
-            ? calcularLiquidacionFiscal(tCalc, diasInasistencia, diasSinAuxilio, diasSinSueldo, null, incapInfo)
+            ? calcularLiquidacionFiscal(tCalc, diasInasistencia, diasSinAuxilio, diasSinSueldo, null, incapInfo, soloPagosPendientes ? 0 : diasPausaTotalDeAusencias(ausencias, t, desde, hasta))
             : calcularLiquidacionFiscalDestajo(tCalc, diasInasistencia, diasSinAuxilio, diasSinSueldo, null, incapInfo);
           sueldoQuincena = base.sueldoQuincena;
           auxilioQuincena = base.auxilioQuincena;
