@@ -126,6 +126,63 @@ function FilaArea({ a, abierta, onToggle, onVerTrabajador, horasPorId, ayudaAdic
   );
 }
 
+// (2026-12-26, a pedido de Fredy) «Pago por días»: personas sin área que se pagan en Nómina Por Días. Lo cerrado de la quincena o, si no, lo cargado (🟡 sin confirmar).
+// Es solo un costo a la vista: no se compara con lo garantizado ni con las bases.
+const MESES_PD = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+function FilaPagoPorDias({ datos }) {
+  const [abierta, setAbierta] = useState(true);
+  const AZUL = "#3D6B9E"; const AZUL_BG = "#EBF1F7";
+  const total = datos.total || 0;
+  const pct = total > 0 ? Math.round((datos.confirmado / total) * 100) : 0;
+  return (
+    <div style={{ background: K.white, border: `1px solid ${K.border}`, borderRadius: 14, marginTop: 14, marginBottom: 8, overflow: "hidden" }}>
+      <div onClick={() => setAbierta(!abierta)} role="button" tabIndex={0} aria-expanded={abierta} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setAbierta(!abierta); } }}
+        style={{ display: "grid", gridTemplateColumns: COLS_AREA, gap: 14, alignItems: "center", padding: "12px 16px", cursor: "pointer", minWidth: 760 }}>
+        <span style={{ color: K.slate, display: "inline-block", transform: abierta ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▸</span>
+        <div style={{ fontWeight: 900, fontSize: 15, color: K.ink }}>Pago por días<div style={{ fontWeight: 500, fontSize: 12, color: K.slate }}>{datos.personas} {datos.personas === 1 ? "persona" : "personas"} · sin área</div></div>
+        <div>
+          <div style={{ height: 10, background: K.track, borderRadius: 99, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: AZUL, borderRadius: 99 }} /></div>
+          <div style={{ fontSize: 11.5, color: K.slate, marginTop: 3 }}>{total > 0 ? `Pagado por días · ${pct} % ya confirmado (${millones(datos.confirmado)} de ${millones(total)})` : "Sin días cargados todavía en este período"}</div>
+        </div>
+        <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+          <div style={{ fontWeight: 900, fontSize: 15, color: AZUL }}>{millones(total)}</div>
+          <div style={{ fontWeight: 500, fontSize: 11.5, color: K.slate }}>nómina por días</div>
+        </div>
+        <div style={{ textAlign: "right", fontWeight: 800, fontSize: 14, color: K.slate }}>—<div style={{ fontWeight: 500, fontSize: 11.5 }}>no se compara con garantizado</div></div>
+        <span style={{ justifySelf: "end", fontSize: 12, fontWeight: 800, borderRadius: 999, padding: "3px 11px", background: AZUL_BG, color: AZUL, whiteSpace: "nowrap" }}>Por días</span>
+      </div>
+      {abierta ? (
+        <div style={{ borderTop: `1px solid ${K.border}`, background: K.panel, padding: "6px 16px 14px 44px", overflowX: "auto" }}>
+          <table style={{ borderCollapse: "collapse", width: "100%", minWidth: 700 }}>
+            <thead><tr><th style={{ ...th, textAlign: "left" }}>Trabajador</th><th style={th}>Quincena</th><th style={th}>Días</th><th style={th}>Valor del día</th><th style={th}>Total</th><th style={th}>Estado</th></tr></thead>
+            <tbody>
+              {datos.filas.map((f) => (
+                <tr key={f.id}>
+                  <td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{f.nombre}</td>
+                  <td style={td}>Q{f.q} {MESES_PD[f.mes - 1]}{f.anio !== new Date().getFullYear() ? ` ${f.anio}` : ""}</td>
+                  <td style={td}>{f.dias}</td>
+                  <td style={td}>{f.valorDia > 0 ? dinero(f.valorDia) : <span style={{ color: K.amber }}>sin valor del día</span>}</td>
+                  <td style={{ ...td, fontWeight: f.confirmada ? 500 : 800, background: f.confirmada ? undefined : "#FFF4D6" }}>{dinero(f.total)}</td>
+                  <td style={{ ...td, fontWeight: 800, color: f.confirmada ? K.green : K.amber }}>{f.confirmada ? "✓ Confirmada" : "🟡 Sin confirmar"}</td>
+                </tr>
+              ))}
+              <tr>
+                <td style={{ ...td, textAlign: "left", fontWeight: 900, borderTop: `2px solid ${K.border}` }}>Total</td>
+                <td style={{ ...td, borderTop: `2px solid ${K.border}` }} />
+                <td style={{ ...td, fontWeight: 900, borderTop: `2px solid ${K.border}` }}>{datos.filas.reduce((x, f) => x + f.dias, 0)}</td>
+                <td style={{ ...td, borderTop: `2px solid ${K.border}` }} />
+                <td style={{ ...td, fontWeight: 900, borderTop: `2px solid ${K.border}` }}>{dinero(total)}</td>
+                <td style={{ ...td, borderTop: `2px solid ${K.border}` }} />
+              </tr>
+            </tbody>
+          </table>
+          <div style={{ fontSize: 12, color: K.slate, marginTop: 8 }}>🟡 Sin confirmar = lo que hoy está cargado en Nómina Por Días (días del huellero × valor del día); se reemplaza solo al darle «Confirmar y guardar». No suma a ¿Cubro mis costos? ni se compara con lo garantizado.</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 // Estructura: las áreas y personas que se pagan con la Base del Dado por Cumplido se miden juntas contra la Base cobrada del período (un solo monto).
 function FilaEstructura({ estructura, extraProduccion }) {
   const [abierta, setAbierta] = useState(false);
@@ -192,7 +249,7 @@ function FilaEstructura({ estructura, extraProduccion }) {
 // filas = SOLO las personas de producción (las de la «Base» van aparte en `estructura`); los totales de la cinta salen de esas mismas filas.
 // estructura = { personas: [{ id, nombre, area, costo, sinSueldo }], base, lotes } — nómina de las áreas/personas que se pagan con la Base del Dado por Cumplido.
 export default function ResumenAreasCC({
-  filas, garantizadoDe, etiquetaPeriodo, unidadesTerminadas, unidadesDespachadas, unidadesCortadas, lotesAprobados, estructura,
+  filas, garantizadoDe, etiquetaPeriodo, unidadesTerminadas, unidadesDespachadas, unidadesCortadas, lotesAprobados, estructura, pagoPorDias,
   totalAyudaQuincenas, totalCostoIndirecto, hayCausado, vista, onVista, onVerTrabajador, onExcel, onDatosCargados, onSubirNomina, horasPorId, ayudaAdicionalPorId,
 }) {
   // La fábrica (arriba) y las plantas externas (Maquila, abajo) se leen por separado: Maquila no interviene en el equilibrio de la fábrica.
@@ -255,6 +312,7 @@ export default function ResumenAreasCC({
           {lista.length ? lista.map((a, i) => (
             <FilaArea key={a.area} a={a} abierta={abierta(a, i)} onToggle={() => setAbiertas({ ...abiertas, [a.area]: !abierta(a, i) })} onVerTrabajador={onVerTrabajador} horasPorId={horasPorId} ayudaAdicionalPorId={ayudaAdicionalPorId} />
           )) : <div style={{ fontSize: 13, color: K.slate, padding: 10 }}>Ninguna área quedó por debajo de lo garantizado en este período.</div>}
+          {pagoPorDias && pagoPorDias.filas.length > 0 ? <FilaPagoPorDias datos={pagoPorDias} /> : null}
           {filasCorte.length > 0 ? (
             <div style={{ marginTop: 14 }}>
               <div style={{ fontSize: 16, fontWeight: 900, color: K.ink, marginBottom: 2 }}>Corte · se mide por equipos y su costo ya va en el lote</div>

@@ -1,0 +1,77 @@
+// (2026-12-26, a pedido de Fredy) Centro de Costo → Por área: tarjeta «Pago por días». Reúne a las personas SIN ÁREA que se pagan en Nómina Por Días:
+// lo CERRADO de la quincena (liquidación confirmada) y, si todavía no se cierra, lo que está CARGADO (días del huellero × valor del día), marcado «sin confirmar».
+// Es solo un costo a la vista: no se compara con lo garantizado ni con las bases. Funciones puras (sin Firebase).
+const num = (v) => Number(v) || 0;
+const dia = (f) => String(f || "").slice(0, 10);
+const pad = (n) => String(n).padStart(2, "0");
+const norm = (s) => String(s || "").trim().toUpperCase().replace(/\s+/g, " ");
+
+export const sinAreaCC = (t) => {
+  const a = String((t && t.area) || "").trim().toLowerCase();
+  return !a || a === "sin asignar";
+};
+
+// Quincenas (Q1 = 1-15, Q2 = 16-fin de mes) que tocan el rango [inicio, fin] (ISO).
+export function quincenasDelRango(inicio, fin) {
+  const ini = dia(inicio); const fn = dia(fin);
+  if (!ini || !fn || fn < ini) return [];
+  let [y, m] = ini.split("-").map(Number);
+  const [yf, mf] = fn.split("-").map(Number);
+  const out = [];
+  while (y < yf || (y === yf && m <= mf)) {
+    const ult = new Date(y, m, 0).getDate();
+    const qs = [
+      { periodoId: `${y}-${pad(m)}-Q1`, inicio: `${y}-${pad(m)}-01`, fin: `${y}-${pad(m)}-15`, q: 1, mes: m, anio: y },
+      { periodoId: `${y}-${pad(m)}-Q2`, inicio: `${y}-${pad(m)}-16`, fin: `${y}-${pad(m)}-${pad(ult)}`, q: 2, mes: m, anio: y },
+    ];
+    qs.forEach((q) => { if (q.fin >= ini && q.inicio <= fn) out.push(q); });
+    m += 1; if (m > 12) { m = 1; y += 1; }
+  }
+  return out;
+}
+
+function coincide(reg, t, nombreNorm) {
+  if (reg.trabajadorId) return reg.trabajadorId === t.id;
+  if (t.idHuellero) return reg.idHuellero != null && String(reg.idHuellero).trim() !== "" && String(reg.idHuellero).trim() === String(t.idHuellero).trim();
+  return reg.nombreNorm === nombreNorm;
+}
+
+const valorDiaDeFicha = (t) => {
+  if (num(t.valorDia) > 0) return num(t.valorDia);
+  return num(t.sueldo) > 0 ? Math.round((num(t.sueldo) + num(t.auxilioTransporte)) / 30) : 0;
+};
+
+// → { filas, ids:Set, total, confirmado, sinConfirmar, personas }
+// filas: [{ id, trabajadorId, nombre, periodoId, q, mes, anio, dias, valorDia, total, confirmada }]
+export function filasPagoPorDias({ trabajadores = [], liquidaciones = [], agregadas = [], diasHuellero = [], inicio, fin, hoy }) {
+  const quincenas = quincenasDelRango(inicio, fin);
+  const hoyISO = dia(hoy) || "9999-12-31";
+  const filas = [];
+  (trabajadores || []).filter(sinAreaCC).forEach((t) => {
+    const nombreNorm = norm(t.nombre);
+    quincenas.forEach((q) => {
+      const liq = (liquidaciones || []).find((l) => l.trabajadorId === t.id && l.periodoId === q.periodoId && l.destajoRetirado !== true);
+      const base = { id: `${t.id}__${q.periodoId}`, trabajadorId: t.id, nombre: t.nombre || "", periodoId: q.periodoId, q: q.q, mes: q.mes, anio: q.anio };
+      if (liq) {
+        const devengado = liq.pagoDias != null
+          ? num(liq.pagoDias) + num(liq.totalHoras) + num(liq.totalHorasExtra) + num(liq.bonificacionPuntual)
+          : num(liq.netoAPagar);
+        filas.push({ ...base, dias: num(liq.diasPagados), valorDia: num(liq.valorDia), total: Math.round(devengado), confirmada: true });
+        return;
+      }
+      const enLaQuincena = (agregadas || []).some((a) => a.trabajadorId === t.id && a.periodoId === q.periodoId && !a.quitada)
+        || (t.tipoNomina === "Por días" && t.activo !== false);
+      if (!enLaQuincena || q.inicio > hoyISO) return;
+      const desdeRetiro = t.activo === false ? dia(t.fechaRetiro) : "";
+      const fechas = new Set((diasHuellero || [])
+        .filter((d) => d.fecha >= q.inicio && d.fecha <= q.fin && d.fecha > desdeRetiro && coincide(d, t, nombreNorm))
+        .map((d) => d.fecha));
+      const vd = valorDiaDeFicha(t);
+      filas.push({ ...base, dias: fechas.size, valorDia: vd, total: Math.round(fechas.size * vd), confirmada: false });
+    });
+  });
+  filas.sort((a, b) => a.nombre.localeCompare(b.nombre, "es") || (a.periodoId < b.periodoId ? -1 : 1));
+  const confirmado = filas.filter((f) => f.confirmada).reduce((s, f) => s + f.total, 0);
+  const sinConfirmar = filas.filter((f) => !f.confirmada).reduce((s, f) => s + f.total, 0);
+  return { filas, ids: new Set(filas.map((f) => f.trabajadorId)), total: confirmado + sinConfirmar, confirmado, sinConfirmar, personas: new Set(filas.map((f) => f.trabajadorId)).size };
+}

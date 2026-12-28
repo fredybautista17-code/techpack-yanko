@@ -10,6 +10,8 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  query,
+  where,
 } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
@@ -34,6 +36,7 @@ import ResumenAreasCC from "./centro-costo-resumen-areas";
 import ZonaCalorCentro from "./zona-calor-centro";
 import { quincenaCuentaDePersonaCC } from "./centro-costo-quincena";
 import { fraccionEstructuraPeriodo } from "./estructura-retirados";
+import { filasPagoPorDias } from "./pago-por-dias-cc";
 import { esAreaZonaCalor } from "./zona-calor-procesos";
 import SubirNominaQuincenaModal, { COLECCION_NOMINA_QUINCENA, COLECCION_NOMINA_CONFIG, NINGUNA as NINGUNA_NOMINA } from "./centro-costo-subir-nomina";
 import { hojaHistoricoCargado, hojaCoberturaNomina, hojaPantalla, hojaNominaSubida } from "./centro-costo-datos-cargados";
@@ -6784,6 +6787,28 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
   // (2026-11-10, a pedido de Fredy) «Todas las áreas» se lee por área primero (ver centro-costo-resumen-areas.jsx); con un área elegida queda como antes.
   const [vistaCC, setVistaCC] = useState("area");
   const verPorAreaCC = !areaFija && !areaSel;
+  // (2026-12-26, a pedido de Fredy) Tarjeta «Pago por días» (personas sin área que se pagan en Nómina Por Días): lo cerrado de la quincena o, si no, lo cargado (huellero × valor del día).
+  const [agregadasPDCC, setAgregadasPDCC] = useState([]);
+  const [huelleroPDCC, setHuelleroPDCC] = useState([]);
+  useEffect(() => {
+    if (!verPorAreaCC) return undefined;
+    const unsub = onSnapshot(collection(db, "nomina_por_dias_agregadas"), (snap) => setAgregadasPDCC(snap.docs.map((d) => ({ ...d.data(), id: d.id }))), () => setAgregadasPDCC([]));
+    return () => unsub();
+  }, [verPorAreaCC]);
+  useEffect(() => {
+    if (!verPorAreaCC) return undefined;
+    // Solo se leen los últimos ~2 meses del huellero que toquen el período: más atrás ya no hay quincenas «sin confirmar» que estimar.
+    const aISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const hoyD = new Date(); const haceD = new Date(); haceD.setDate(haceD.getDate() - 62);
+    const desde = rangoPeriodoSelCC.inicio > aISO(haceD) ? rangoPeriodoSelCC.inicio : aISO(haceD);
+    const hasta = rangoPeriodoSelCC.fin < aISO(hoyD) ? rangoPeriodoSelCC.fin : aISO(hoyD);
+    if (hasta < desde) { setHuelleroPDCC([]); return undefined; }
+    let vivo = true;
+    getDocs(query(collection(db, "nomina_dias_trabajados"), where("fecha", ">=", desde), where("fecha", "<=", hasta)))
+      .then((snap) => { if (vivo) setHuelleroPDCC(snap.docs.map((d) => d.data())); })
+      .catch(() => { if (vivo) setHuelleroPDCC([]); });
+    return () => { vivo = false; };
+  }, [verPorAreaCC, rangoPeriodoSelCC]);
   // (2026-09-14, a pedido de Fredy) Modal para ver, por nombre, quienes son
   // los trabajadores que cuentan en el "Reparto por Despacho" -- antes solo
   // se veia el conteo ("4 de 20"), sin saber quienes son.
@@ -6892,7 +6917,13 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
   const fraccionEstructuraPorId = new Map(tramosEstructuraCC.filter((x) => x.fr.cuenta).map((x) => [x.t.id, x.fr]));
   const sinFechaRetiroEstructuraCC = tramosEstructuraCC.filter((x) => x.fr.sinFechaRetiro).map((x) => x.t.nombre);
   const idsEstructuraCC = new Set(personasEstructuraCC.map((t) => t.id));
-  const filasProduccionCC = verPorAreaCC ? filas.filter((f) => !idsEstructuraCC.has(f.id)) : filas;
+  const pagoPorDiasCC = useMemo(() => {
+    if (!verPorAreaCC) return null;
+    const d = new Date();
+    const hoyISO = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    return filasPagoPorDias({ trabajadores: trabajadores || [], liquidaciones: liquidacionesPorDiasCC, agregadas: agregadasPDCC, diasHuellero: huelleroPDCC, inicio: rangoPeriodoSelCC.inicio, fin: rangoPeriodoSelCC.fin, hoy: hoyISO });
+  }, [verPorAreaCC, trabajadores, liquidacionesPorDiasCC, agregadasPDCC, huelleroPDCC, rangoPeriodoSelCC]);
+  const filasProduccionCC = verPorAreaCC ? filas.filter((f) => !idsEstructuraCC.has(f.id) && !(pagoPorDiasCC && pagoPorDiasCC.ids.has(f.id))) : filas;
   const estructuraCC = {
     personas: personasEstructuraCC.map((t) => ({ id: t.id, nombre: t.nombre, area: t.medirComoBaseAdministrativa ? "Líderes (Base Administrativa)" : (t.area || "Sin asignar"), costo: costoPeriodo(costoMensualCompletoCC(t)) * (fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1), sinSueldo: !t.sueldo, retiro: fraccionEstructuraPorId.get(t.id)?.retiro || "", fraccion: fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1 })),
     base: recogidoBasesPeriodo, lotes: lotesBaseAdministrativaPeriodo, sinFechaRetiro: sinFechaRetiroEstructuraCC,
@@ -7616,7 +7647,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
               {verPorAreaCC && (
                 <ResumenAreasCC
                   filas={filasProduccionCC} garantizadoDe={garantizadoDe} etiquetaPeriodo={etiquetaPeriodo}
-                  estructura={estructuraCC} unidadesTerminadas={unidadesTerminadasPeriodo}
+                  estructura={estructuraCC} pagoPorDias={pagoPorDiasCC} unidadesTerminadas={unidadesTerminadasPeriodo}
                   unidadesDespachadas={unidadesDespachadasPeriodo} unidadesCortadas={unidadesCortadasPeriodo} lotesAprobados={lotesBaseAdministrativaPeriodo}
                   totalAyudaQuincenas={totalAyudaQuincenas} totalCostoIndirecto={totalCostoIndirectoQuincenas}
                   horasPorId={horasPorIdCC} ayudaAdicionalPorId={ayudaAdicionalPorIdCC}
