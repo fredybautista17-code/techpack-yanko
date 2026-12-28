@@ -6923,7 +6923,7 @@ export function CentroCostoPlaneacionView({ trabajadores, produccion, areasNomin
     const hoyISO = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     return filasPagoPorDias({ trabajadores: trabajadores || [], liquidaciones: liquidacionesPorDiasCC, agregadas: agregadasPDCC, diasHuellero: huelleroPDCC, inicio: rangoPeriodoSelCC.inicio, fin: rangoPeriodoSelCC.fin, hoy: hoyISO });
   }, [verPorAreaCC, trabajadores, liquidacionesPorDiasCC, agregadasPDCC, huelleroPDCC, rangoPeriodoSelCC]);
-  const filasProduccionCC = verPorAreaCC ? filas.filter((f) => !idsEstructuraCC.has(f.id) && !(pagoPorDiasCC && pagoPorDiasCC.ids.has(f.id))) : filas;
+  const filasProduccionCC = verPorAreaCC ? filas.filter((f) => !idsEstructuraCC.has(f.id) && !(pagoPorDiasCC && pagoPorDiasCC.idsSinArea.has(f.id))) : filas;
   const estructuraCC = {
     personas: personasEstructuraCC.map((t) => ({ id: t.id, nombre: t.nombre, area: t.medirComoBaseAdministrativa ? "Líderes (Base Administrativa)" : (t.area || "Sin asignar"), costo: costoPeriodo(costoMensualCompletoCC(t)) * (fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1), sinSueldo: !t.sueldo, retiro: fraccionEstructuraPorId.get(t.id)?.retiro || "", fraccion: fraccionEstructuraPorId.get(t.id)?.fraccion ?? 1 })),
     base: recogidoBasesPeriodo, lotes: lotesBaseAdministrativaPeriodo, sinFechaRetiro: sinFechaRetiroEstructuraCC,

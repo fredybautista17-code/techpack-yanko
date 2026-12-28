@@ -12679,7 +12679,8 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     setGuardadoOk(false);
     setEditId(null);
     const a = agregadaDe(id);
-    if (a && onGuardarAgregada) await onGuardarAgregada({ ...a, historial: [...(a.historial || []), evento] });
+    // (2026-12-26, a pedido de Fredy) Los días y el valor del día corregidos quedan guardados con la persona agregada, así Centro de Costo → «Pago por días» los ve (🟡 sin confirmar) antes de confirmar la quincena.
+    if (a && onGuardarAgregada) await onGuardarAgregada({ ...a, diasEditados: dias, valorDiaEditado: valor, historial: [...(a.historial || []), evento] });
   }
   const otraLiquidacionDe = (trabajadorId) => (otrasLiquidaciones || []).find((l) => l.trabajadorId === trabajadorId && l.periodoId === periodoId);
   const yaEstanIds = new Set(personas.map((t) => t.id));

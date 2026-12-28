@@ -139,7 +139,7 @@ function FilaPagoPorDias({ datos }) {
       <div onClick={() => setAbierta(!abierta)} role="button" tabIndex={0} aria-expanded={abierta} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setAbierta(!abierta); } }}
         style={{ display: "grid", gridTemplateColumns: COLS_AREA, gap: 14, alignItems: "center", padding: "12px 16px", cursor: "pointer", minWidth: 760 }}>
         <span style={{ color: K.slate, display: "inline-block", transform: abierta ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▸</span>
-        <div style={{ fontWeight: 900, fontSize: 15, color: K.ink }}>Pago por días<div style={{ fontWeight: 500, fontSize: 12, color: K.slate }}>{datos.personas} {datos.personas === 1 ? "persona" : "personas"} · sin área</div></div>
+        <div style={{ fontWeight: 900, fontSize: 15, color: K.ink }}>Pago por días<div style={{ fontWeight: 500, fontSize: 12, color: K.slate }}>{datos.personas} {datos.personas === 1 ? "persona" : "personas"} · Nómina Por Días</div></div>
         <div>
           <div style={{ height: 10, background: K.track, borderRadius: 99, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: AZUL, borderRadius: 99 }} /></div>
           <div style={{ fontSize: 11.5, color: K.slate, marginTop: 3 }}>{total > 0 ? `Pagado por días · ${pct} % ya confirmado (${millones(datos.confirmado)} de ${millones(total)})` : "Sin días cargados todavía en este período"}</div>
@@ -158,7 +158,7 @@ function FilaPagoPorDias({ datos }) {
             <tbody>
               {datos.filas.map((f) => (
                 <tr key={f.id}>
-                  <td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{f.nombre}</td>
+                  <td style={{ ...td, textAlign: "left", fontWeight: 800 }}>{f.nombre}<div style={{ fontWeight: 500, fontSize: 11.5, color: K.slate }}>{f.tipo || "sin tipo"} · {f.retirado ? "Retirado" : "Activo"}{f.editada ? " · días corregidos a mano" : ""}</div></td>
                   <td style={td}>Q{f.q} {MESES_PD[f.mes - 1]}{f.anio !== new Date().getFullYear() ? ` ${f.anio}` : ""}</td>
                   <td style={td}>{f.dias}</td>
                   <td style={td}>{f.valorDia > 0 ? dinero(f.valorDia) : <span style={{ color: K.amber }}>sin valor del día</span>}</td>

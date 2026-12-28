@@ -18,13 +18,16 @@ describe("pago por días en Centro de Costo", () => {
       diasHuellero: ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"].map((f) => ({ fecha: f, trabajadorId: "x1" })),
       inicio: "2026-12-01", fin: "2026-12-31", hoy: "2026-12-26",
     });
-    expect(r.filas).toHaveLength(2);
-    expect(r.filas[0]).toMatchObject({ confirmada: true, total: 680000, dias: 8 });
-    expect(r.filas[1]).toMatchObject({ confirmada: false, dias: 6, total: 510000 });
-    expect(r.total).toBe(1190000);
-    expect(r.confirmado).toBe(680000);
-    expect(r.sinConfirmar).toBe(510000);
-    expect(r.personas).toBe(1);
+    const deXio = r.filas.filter((f) => f.trabajadorId === "x1");
+    expect(deXio).toHaveLength(2);
+    expect(deXio[0]).toMatchObject({ confirmada: true, total: 680000, dias: 8, sinArea: true });
+    expect(deXio[1]).toMatchObject({ confirmada: false, dias: 6, total: 510000 });
+    // la persona con área también entra (ficha Por días), pero NO sale de su área
+    expect(r.filas.filter((f) => f.trabajadorId === "d1").every((f) => f.sinArea === false)).toBe(true);
+    expect(r.idsSinArea.has("x1")).toBe(true);
+    expect(r.idsSinArea.has("d1")).toBe(false);
+    expect(r.ids.has("d1")).toBe(true);
+    expect(deXio[0].total + deXio[1].total).toBe(1190000);
   });
   test("quincena que no ha empezado no suma", () => {
     const r = filasPagoPorDias({ trabajadores: [xio], inicio: "2026-12-01", fin: "2026-12-31", hoy: "2026-12-10" });
@@ -49,6 +52,20 @@ describe("pago por días en Centro de Costo", () => {
   });
   test("liquidación de Destajo retirado no cuenta aquí", () => {
     const r = filasPagoPorDias({ trabajadores: [{ ...xio, tipoNomina: "Fiscal" }], liquidaciones: [{ trabajadorId: "x1", periodoId: "2026-12-Q1", destajoRetirado: true, netoAPagar: 500000 }], inicio: "2026-12-01", fin: "2026-12-15", hoy: "2026-12-26" });
+    expect(r.filas).toHaveLength(0);
+  });
+  test("días y valor corregidos a mano mandan sobre el huellero", () => {
+    const t = { id: "j1", nombre: "JAIRO", area: "Corte", activo: false, fechaRetiro: "2026-11-30", tipoNomina: "Fiscal Destajo" };
+    const r = filasPagoPorDias({
+      trabajadores: [t], agregadas: [{ trabajadorId: "j1", periodoId: "2026-12-Q2", diasEditados: 4, valorDiaEditado: 66667 }],
+      diasHuellero: [], inicio: "2026-12-16", fin: "2026-12-31", hoy: "2026-12-28",
+    });
+    expect(r.filas).toHaveLength(1);
+    expect(r.filas[0]).toMatchObject({ dias: 4, valorDia: 66667, total: 266668, confirmada: false, editada: true, retirado: true, tipo: "Fiscal Destajo" });
+  });
+  test("un Destajo agregado no se estima por días", () => {
+    const t = { id: "d9", nombre: "DESTAJO RET", area: "", activo: false, fechaRetiro: "2026-11-30", tipoNomina: "Destajo" };
+    const r = filasPagoPorDias({ trabajadores: [t], agregadas: [{ trabajadorId: "d9", periodoId: "2026-12-Q2", diasEditados: 5, valorDiaEditado: 50000 }], inicio: "2026-12-16", fin: "2026-12-31", hoy: "2026-12-28" });
     expect(r.filas).toHaveLength(0);
   });
 });
