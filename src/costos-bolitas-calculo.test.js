@@ -15,6 +15,10 @@ describe("sugerirDestino", () => {
     expect(sugerirDestino({ codConcep: "*CPAPE", conceptoBusint: "COMPRAS VARIAS", proveedor: "X", valor: 1 }).destino).toBe("papeleria");
     expect(sugerirDestino({ codConcep: "CPAPE", concepto: "UTILES DE PAPELERIA Y FOTOCOPIAS", valor: 1 }).destino).toBe("papeleria");
   });
+  test("los dos conceptos de transporte tal como salen en Busint", () => {
+    expect(sugerirDestino({ codConcep: "*CTRAN", conceptoBusint: "*SERVICIO TRANSP. MERCANCÍA CIF", valor: 1 }).destino).toBe("transporte_nacional");
+    expect(sugerirDestino({ codConcep: "*CTRNS", conceptoBusint: "*SERVICIO TRNSP. TELA E INSUMOS CIF", valor: 1 }).destino).toBe("lote");
+  });
   test("papelería y transportes", () => {
     expect(sugerirDestino(bus("PAPELERIA Y UTILES", "X", 1)).destino).toBe("papeleria");
     expect(sugerirDestino(bus("*SERVICIO DE TRANS MERCANCIA CIF", "Servientrega", 1)).destino).toBe("transporte_nacional");
@@ -60,8 +64,10 @@ describe("resumenBolitas", () => {
     expect(imp.filas.some((f) => /PREDIAL/.test(f.concepto) && f.destino === "fuera")).toBe(true);
     expect(imp.cuentan.length).toBe(1);
   });
-  test("lo que no encaja queda en el resto", () => {
-    expect(r.restoActual).toBe(900000);
+  test("lo que no encaja (y lo que dejaste fuera de una bolita) queda en el resto y las tarjetas suman el total", () => {
+    expect(r.restoActual).toBe(900000 + 2300000);
+    const total = actual.filter((l) => l.incluir).reduce((s, l) => s + l.valor, 0);
+    expect(r.sumaBolitasActual + r.restoActual).toBe(total);
   });
   test("el transporte de tela se compara con el lote y no suma", () => {
     expect(tu.actual).toBe(0);

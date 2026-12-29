@@ -62,7 +62,7 @@ export function sugerirDestino(l) {
     return { destino: ID_FUERA, grupo: "impuestos", motivo: "Solo cuentan ICA y retención en la fuente como impuestos de operación" };
   }
   if (/PAPELER|UTILES|TONER|FOTOCOPI/.test(concepto)) return { destino: "papeleria", grupo: "papeleria", motivo: "" };
-  if (/TRANS(PORTE)? MERCANCIA|ENVIO|ENCOMIENDA|FLETE|MENSAJERIA NACIONAL/.test(concepto) || /SERVIENTREGA|COORDINADORA|INTERRAPIDISIMO|\bTCC\b/.test(todo)) {
+  if (/TR(A)?NS(P|PORTE)? MERCANCIA|ENVIO|ENCOMIENDA|FLETE|MENSAJERIA NACIONAL/.test(concepto) || /SERVIENTREGA|COORDINADORA|INTERRAPIDISIMO|\bTCC\b/.test(todo)) {
     return { destino: "transporte_nacional", grupo: "transporte_nacional", motivo: "" };
   }
   if (/MENSAJER|DOMICILIO|TRANSPORTE URBANO|\bTAXI\b|TRANSPORTE INTERNO|ACARREO/.test(concepto)) return { destino: "transporte_urbano", grupo: "transporte_urbano", motivo: "" };
@@ -171,11 +171,11 @@ export function resumenBolitas({ lineasActual, factor = 1, historico = [], meses
     return { filas: filasLote, gasto, enLotes, diferencia: enLotes === null ? null : gasto - enLotes, lotesConDato: transporteLotes?.conDato || 0, lotes: transporteLotes?.lotes || 0 };
   }
   const bolitas = BOLITAS.map(armar);
-  const resto = filas.filter((f) => f.destino === ID_OTROS || (f.destino === ID_FUERA && f.grupo === ID_RESTO));
-  const restoActual = resto.filter((f) => f.destino === ID_OTROS).reduce((s, f) => s + cuentaMes(f, "actual"), 0);
+  // Resto = lo que cuenta en «Gastos del mes» pero no está en las 4 bolitas: lo sin bolita, lo que dejaste «fuera» y, si está activo, el transporte de tela (que ya va en el lote).
+  const resto = filas.filter((f) => f.destino === ID_OTROS || f.destino === ID_FUERA || (f.destino === ID_LOTE && f.actualCuenta > 0));
+  const restoActual = resto.reduce((s, f) => s + f.actualCuenta, 0);
   const sumaBolitasActual = bolitas.reduce((s, b) => s + b.actualSinExtra, 0);
-  const excluidasActual = filas.filter((f) => f.destino === ID_LOTE || (f.destino === ID_FUERA)).reduce((s, f) => s + cuentaMes(f, "actual"), 0);
-  return { bolitas, resto, restoActual, sumaBolitasActual, excluidasActual, prendasBase, prendasOrigen, filasTotal: filas.length };
+  return { bolitas, resto, restoActual, sumaBolitasActual, prendasBase, prendasOrigen, filasTotal: filas.length };
 }
 
 // La bolita se llena en orden con lo recogido: primero el resto de los gastos, luego cada bolita. Devuelve por bolita { pct, cubierto, falta }.

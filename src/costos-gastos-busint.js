@@ -17,6 +17,7 @@ export const FUERA_POR_CODIGO = {
   CHILA: "Hilazas: ya es gasto de Planta",
   REPUE: "Repuestos de maquila: ya es gasto de Planta",
   OBFIN: "Obligaciones financieras: ya están en las cuotas de Endeudamiento",
+  TRTI: "Transporte de tela e insumos: ya va en el costo del lote (se compara en la bolita Transporte urbano)",
 };
 const REGLAS_NOMBRE = [
   // (2026-12-29) El transporte de tela e insumos ya va dentro del costo del lote: queda fuera con su motivo y se compara en la bolita «Transporte urbano» de ¿Cubro mis costos?.
