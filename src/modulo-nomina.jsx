@@ -9464,6 +9464,14 @@ function _fechasPausaTotal(a, inicio, fin) {
 }
 // (2026-12-28, a pedido de Fredy) Días de «Pausa total» (Suspensión de Contrato) del trabajador dentro de [inicio, fin]: sueldo y auxilio van en $0,
 // pero la empresa sigue pagando salud y pensión (ver aportesPausa en calcularLiquidacionFiscal).
+function fechasPausaTotalDeTrabajador(ausencias, trabajador, inicio, fin) {
+  const fechas = new Set();
+  (ausencias || []).forEach((a) => {
+    if (a.trabajadorId !== trabajador.id || !a.pausaTotal || a.motivo !== "Suspensión de Contrato") return;
+    _fechasPausaTotal(a, inicio, fin).forEach((f) => fechas.add(f));
+  });
+  return fechas;
+}
 function diasPausaTotalDeAusencias(ausencias, trabajador, inicio, fin) {
   const dias = new Set();
   (ausencias || []).forEach((a) => {
@@ -10128,7 +10136,11 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
       // estaJustificada) no cuenta como falta sin justificar -- antes hacía
       // falta darle "Quitar" a mano ADEMÁS de justificarlo.
       const dias = faltasDetalle.filter((f) => !estaJustificada(ausencias, t.id, f.fecha)).length;
-      const diasTrabajadosCount = diasTrabajados.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).length;
+      // (2026-12-29, a pedido de Fredy) Los días que viene en la «Pausa total» (Suspensión de Contrato) se pagan por días (Nómina Por Días): en Fiscal
+      // NO se muestran como trabajados ni como «con permiso».
+      const fechasPausa = fechasPausaTotalDeTrabajador(ausencias, t, inicio, fin);
+      const diasTrabajadosFiscal = fechasPausa.size ? diasTrabajados.filter((d) => !(fechasPausa.has(d.fecha) && coincideHuellero(d, t, nombreNorm))) : diasTrabajados;
+      const diasTrabajadosCount = diasTrabajadosFiscal.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).length;
       const turno = (turnos || []).find((tu) => tu.id === t.turnoId);
       const diasIngresoTardio = diasAntesDeIngreso(t.fechaIngreso, inicio, fin);
       // (2026-10-02, a pedido de Fredy) Dias despues de la Fecha de Retiro
@@ -10165,7 +10177,7 @@ function NominaFiscalView({ puedeAbrirQuincena = false, trabajadores, faltas, au
       // (seguros, funeraria, etc.) -- ver DeduccionesFijasView.
       const deduccionesDetalle = soloPagosPendientes ? [] : deduccionesActivasDeTrabajador(deduccionesTrabajador, t.id);
       const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
-      return { trabajador: t, calculo: { ...base, soloPagosPendientes, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, ...causacionContraNeto(base, { totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones }) } };
+      return { trabajador: t, calculo: { ...base, soloPagosPendientes, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajadosFiscal, ausencias), horasDetalle, horasCant, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, ...causacionContraNeto(base, { totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones }) } };
     });
     setResultados(filas);
     setGuardadoOk(false);
@@ -11201,7 +11213,11 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
       // (2026-08-31) Dias trabajados = dias CON marca en el huellero dentro
       // de la quincena -- solo informativo/verificacion (pedido de Fredy),
       // no reemplaza ni toca el descuento por inasistencia de arriba.
-      const diasTrabajadosCount = diasTrabajados.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).length;
+      // (2026-12-29, a pedido de Fredy) Los días que viene en la «Pausa total» (Suspensión de Contrato) se pagan por días (Nómina Por Días): en Fiscal
+      // NO se muestran como trabajados ni como «con permiso».
+      const fechasPausa = fechasPausaTotalDeTrabajador(ausencias, t, inicio, fin);
+      const diasTrabajadosFiscal = fechasPausa.size ? diasTrabajados.filter((d) => !(fechasPausa.has(d.fecha) && coincideHuellero(d, t, nombreNorm))) : diasTrabajados;
+      const diasTrabajadosCount = diasTrabajadosFiscal.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin).length;
       const turno = (turnos || []).find((tu) => tu.id === t.turnoId);
       const diasIngresoTardio = diasAntesDeIngreso(t.fechaIngreso, inicio, fin);
       const diasRetiroTemprano = diasDespuesDeRetiro(t.fechaRetiro, inicio, fin);
@@ -11232,7 +11248,7 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
       // (seguros, funeraria, etc.) -- ver DeduccionesFijasView.
       const deduccionesDetalle = soloPagosPendientes ? [] : deduccionesActivasDeTrabajador(deduccionesTrabajador, t.id);
       const descuentoDeducciones = sumaDeducciones(deduccionesDetalle);
-      return { trabajador: t, calculo: { ...base, soloPagosPendientes, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, ...causacionContraNeto(base, { totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones }) } };
+      return { trabajador: t, calculo: { ...base, soloPagosPendientes, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajadosFiscal, ausencias), horasDetalle, horasCant, totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, deduccionesDetalle, descuentoDeducciones, ...causacionContraNeto(base, { totalHoras, totalHorasExtra, bonificacionPuntual, descuentoCobros, descuentoDeducciones }) } };
     });
     setResultados(filas);
     setGuardadoOk(false);
