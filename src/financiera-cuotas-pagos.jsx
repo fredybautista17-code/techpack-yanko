@@ -9,9 +9,14 @@
 //   y se guarda `contabilidad_cuotas_pagos/liq_prog__{liquidaciónId}__{AAAA-MM}` { kind:"liq_programada", liqId, nombre, ym, monto, dia }. El plan del mes pasa a ser la suma de lo
 //   programado (se escribe solo en `plan_liquidaciones__{ym}`: plan, diaPago = el día más temprano, programado:true, planManual = lo que había escrito a mano), así el cálculo no cambia.
 //   «Pagado» marca la liquidación «Pagada» en Nómina (estadoPago + pagadaEn, igual que Nómina): sale de pendientes y entra a «pagado» del mes sola.
+// (2026-12-29, a pedido de Fredy) Fila «Prestaciones (prima, intereses…)»: lo programado en Nómina → Prestaciones a pagar (colección nomina_liquidaciones_prestaciones: programacion, pagos con recibo).
+//   Plan del mes = cuotas programadas pendientes + lo ya pagado ese mes; «Pagado» abre la ventana de pagos (valor y fecha reales, recibo, saldo de lo que sigue pendiente). Se lee con useCuotasPagos().prestaciones.
 // La colección empieza por «contabilidad_» a propósito: así ya queda cubierta por las reglas de Firestore que ocultan lo interno a los usuarios Cliente.
 import React, { useEffect, useMemo, useState } from "react";
 import { collection, deleteField, doc, onSnapshot, setDoc, writeBatch } from "firebase/firestore";
+import { getAuth } from "firebase/auth";
+import { pagadoPrestacionesMapa, resumenLiquidacion, resumenMes } from "./prestaciones-pagos-calculo";
+import { PagosLiquidacionModal, ProgramarPagoModal, fechaCorta } from "./prestaciones-pagos-vista";
 
 export const COL_PAGOS_CUOTAS = "contabilidad_cuotas_pagos";
 const C = { ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", blue: "#3D6B9E" };
@@ -45,10 +50,12 @@ export const textoSaldoCuota = (c) => (Number(c.arrastre) > 0 ? (c.vencida ? `Sa
 export function useCuotasPagos(db) {
   const [pagos, setPagos] = useState([]);
   const [liquidaciones, setLiquidaciones] = useState([]);
+  const [prestaciones, setPrestaciones] = useState([]);
+  useEffect(() => onSnapshot(collection(db, "nomina_liquidaciones_prestaciones"), (s) => setPrestaciones(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
   useEffect(() => onSnapshot(collection(db, COL_PAGOS_CUOTAS), (s) => setPagos(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
   useEffect(() => onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (s) => setLiquidaciones(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
-  const mapa = useMemo(() => { const o = {}; pagos.forEach((p) => { o[p.id] = p; }); return o; }, [pagos]);
-  return { pagos, mapa, liquidaciones };
+  const mapa = useMemo(() => { const o = {}; pagos.forEach((p) => { o[p.id] = p; }); return { ...o, ...pagadoPrestacionesMapa(prestaciones) }; }, [pagos, prestaciones]);
+  return { pagos, mapa, liquidaciones, prestaciones };
 }
 
 // Una persona con liquidación pendiente: casilla «Pagar este mes» (con monto y día) y botón «Pagado».
@@ -101,7 +108,7 @@ function EditorValor({ valor, onGuardar, ancho = 118 }) {
 }
 
 // cuotasLista = cuotas vigentes del mes (las manuales + la sintética de liquidaciones si ya hay plan). Se muestran las manuales y siempre la fila de liquidaciones.
-export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, puedeEditar, compacto }) {
+export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, prestaciones, puedeEditar, compacto }) {
   const manuales = (cuotasLista || []).filter((c) => !c.auto);
   const planDoc = mapa[`plan_liquidaciones__${ym}`] || null;
   const hoyISO = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
@@ -116,6 +123,17 @@ export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, pued
   const pagadoLiq = hayManual ? Number(planDoc.pagadoManual) || 0 : pagadoAuto;
   const [verPend, setVerPend] = useState(false);
   const [error, setError] = useState("");
+  // Prestaciones programadas en Nómina (2026-12-29)
+  const listaPrest = useMemo(() => prestaciones || [], [prestaciones]);
+  const resPrest = useMemo(() => resumenMes(listaPrest, ym), [listaPrest, ym]);
+  const prestAbiertas = useMemo(() => listaPrest.filter((l) => resumenLiquidacion(l).falta > 0), [listaPrest]);
+  const [verPrest, setVerPrest] = useState(false);
+  const [pagosPrestId, setPagosPrestId] = useState(null);
+  const [programPrest, setProgramPrest] = useState(null);
+  const mostrarPrest = resPrest.plan > 0 || prestAbiertas.length > 0;
+  const guardarPrest = (id, patch) => setDoc(doc(db, "nomina_liquidaciones_prestaciones", id), patch, { merge: true });
+  const usuarioPrest = (() => { try { return getAuth().currentUser?.email || ""; } catch (e) { return ""; } })();
+  const liqPagosPrest = pagosPrestId ? listaPrest.find((l) => l.id === pagosPrestId) || null : null;
 
   const pagoDe = (c) => Number(mapa[`${c.id}__${ym}`]?.pagado) || 0;
   async function guardarPago(c, valor, tipo = "ajuste") {
@@ -176,9 +194,9 @@ export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, pued
     catch (e) { setError(e?.message || "No se pudo volver a automático."); }
   }
 
-  const totValor = manuales.reduce((s, c) => s + (Number(c.valorMensual) || 0), 0) + plan;
-  const totPagado = manuales.reduce((s, c) => s + pagoDe(c), 0) + pagadoLiq;
-  const totFalta = manuales.reduce((s, c) => s + Math.max(0, (Number(c.valorMensual) || 0) - pagoDe(c)), 0) + Math.max(0, plan - pagadoLiq);
+  const totValor = manuales.reduce((s, c) => s + (Number(c.valorMensual) || 0), 0) + plan + resPrest.plan;
+  const totPagado = manuales.reduce((s, c) => s + pagoDe(c), 0) + pagadoLiq + resPrest.pagado;
+  const totFalta = manuales.reduce((s, c) => s + Math.max(0, (Number(c.valorMensual) || 0) - pagoDe(c)), 0) + Math.max(0, plan - pagadoLiq) + resPrest.falta;
   const avisoManualLiq = manuales.some((c) => /liquidaci/i.test(String(c.nombre || "")));
 
   return (
@@ -281,12 +299,67 @@ export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, pued
                 ) : null}
               </td></tr>
             ) : null}
+            {mostrarPrest ? (
+              <tr style={{ background: C.canvas }}>
+                <td style={tdL}>
+                  Prestaciones (prima, intereses…)
+                  <div style={{ fontSize: 11, fontWeight: 500, color: C.slate }}>
+                    Programadas en Nómina: {resPrest.personas.length} {resPrest.personas.length === 1 ? "persona" : "personas"} este mes{prestAbiertas.length ? ` · con algo por pagar: ${prestAbiertas.length}` : ""}{" "}
+                    <button onClick={() => setVerPrest(!verPrest)} style={{ ...btn, padding: "1px 7px", fontSize: 10.5 }}>{verPrest ? "ocultar" : "programar / ver quién"}</button>
+                  </div>
+                </td>
+                <td style={td}>{money(resPrest.plan)}<div style={{ fontSize: 10.5, color: C.slate, fontWeight: 500 }}>suma de lo programado y lo pagado en {mesCorto(ym)}</div></td>
+                <td style={td}>{resPrest.plan > 0 ? `día ${resPrest.dia}` : "—"}</td>
+                {compacto ? null : <td style={td}>—</td>}
+                <td style={{ ...td, color: resPrest.pagado > 0 ? C.green : C.slate, fontWeight: 700 }}>{money(resPrest.pagado)}<div style={{ fontSize: 10.5, color: C.slate, fontWeight: 500 }}>pagos registrados con recibo</div></td>
+                <td style={{ ...td, color: resPrest.falta > 0 ? C.red : C.green, fontWeight: 800 }}>{resPrest.plan > 0 && resPrest.falta <= 0 ? "✓ Cubierto" : money(resPrest.falta)}</td>
+                {puedeEditar ? <td style={td} /> : null}
+              </tr>
+            ) : null}
+            {mostrarPrest && verPrest ? (
+              <tr><td colSpan={compacto ? (puedeEditar ? 6 : 5) : (puedeEditar ? 7 : 6)} style={{ ...td, textAlign: "left", background: C.white, whiteSpace: "normal" }}>
+                <div style={{ fontSize: 11.5, color: C.slate, marginBottom: 6, lineHeight: 1.5 }}>Estas son las liquidaciones de prestaciones de Nómina. <b>Programar</b> pone fechas y montos por concepto; <b>Pagos y recibos</b> registra el pago real (valor y fecha) y saca el recibo con el saldo de lo que sigue pendiente.</div>
+                {resPrest.personas.length ? (
+                  <div style={{ marginBottom: 8 }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: C.slate, textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 }}>Programadas o pagadas en {mesCorto(ym)}</div>
+                    {resPrest.personas.map((pp) => {
+                      const l = listaPrest.find((x) => x.id === pp.liqId) || {};
+                      return (
+                        <div key={pp.liqId} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: 12, padding: "4px 0", borderBottom: `1px solid ${C.border}` }}>
+                          <span><b>{pp.nombre || "—"}</b> <span style={{ color: C.slate }}>{[...pp.prog.map((x) => `📅 ${fechaCorta(x.f)}`), ...pp.pagos.map((x) => `✓ ${fechaCorta(x.fecha)} (${x.recibo})`)].join(" · ")}</span></span>
+                          <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+                            <span style={{ color: pp.pendiente > 0 ? C.red : C.green, fontWeight: 700 }}>{pp.pendiente > 0 ? `falta ${money(pp.pendiente)}` : `pagado ${money(pp.pagado)}`}</span>
+                            {l.id ? <button style={btn} onClick={() => setPagosPrestId(l.id)}>{puedeEditar ? "Pagado / recibo" : "Ver pagos"}</button> : null}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <div style={{ fontSize: 11, fontWeight: 800, color: C.slate, textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 }}>Con algo por pagar</div>
+                {prestAbiertas.length ? prestAbiertas.slice().sort((x, y) => resumenLiquidacion(y).falta - resumenLiquidacion(x).falta).map((l) => {
+                  const r = resumenLiquidacion(l);
+                  return (
+                    <div key={l.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: 12, padding: "4px 0" }}>
+                      <span><b>{l.nombre || "—"}</b> <span style={{ color: C.slate }}>{r.sinProgramar > 0 ? `sin programar ${money(r.sinProgramar)}` : "todo programado"}</span></span>
+                      <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+                        <b>{money(r.falta)}</b>
+                        {puedeEditar ? <button style={btn} onClick={() => setProgramPrest([l.id])}>📅 Programar</button> : null}
+                        <button style={btn} onClick={() => setPagosPrestId(l.id)}>{puedeEditar ? "Pagos y recibos" : "Ver pagos"}</button>
+                      </span>
+                    </div>
+                  );
+                }) : <div style={{ fontSize: 12, color: C.slate }}>No quedan prestaciones por pagar.</div>}
+              </td></tr>
+            ) : null}
             <tr style={{ background: C.canvas }}>
               <td style={{ ...tdL }}>Total</td><td style={{ ...td, fontWeight: 900 }}>{money(totValor)}</td><td style={td} />{compacto ? null : <td style={td} />}<td style={{ ...td, fontWeight: 900, color: C.green }}>{money(totPagado)}</td><td style={{ ...td, fontWeight: 900, color: totFalta > 0 ? C.red : C.green }}>{money(totFalta)}</td>{puedeEditar ? <td style={td} /> : null}
             </tr>
           </tbody>
         </table>
       </div>
+      {liqPagosPrest ? <PagosLiquidacionModal l={liqPagosPrest} todas={listaPrest} puedeEditar={!!puedeEditar} usuario={usuarioPrest} guardar={guardarPrest} onClose={() => setPagosPrestId(null)} /> : null}
+      {programPrest && puedeEditar ? <ProgramarPagoModal liquidaciones={listaPrest.filter((l) => programPrest.includes(l.id))} onGuardar={async (parches) => { for (const x of parches) await guardarPrest(x.id, x.patch); }} onClose={() => setProgramPrest(null)} /> : null}
       {!plan && puedeEditar ? <div style={{ fontSize: 11.5, color: C.slate, marginTop: 6 }}>Abre «programar / ver quién» y marca a quién le vas a pagar este mes, o escribe en «Valor mensual» de liquidaciones cuánto piensas pagar: ese valor entra a «Necesito al mes» como una cuota más.</div> : null}
     </div>
   );

@@ -56,12 +56,14 @@ export function armarOperar({ config, ym, hoy, est, porCategoria, pagosMapa, cuo
   // Cuotas de Endeudamiento (deuda). Las «Liquidaciones de retiro» automáticas se muestran por persona si ya están programadas.
   const progs = liqProgramadas(pagosMapa, ym).filter((d) => (liqRetiro || []).some((l) => l.id === d.liqId));
   (cuotasLista || []).forEach((c) => {
-    const esPlan = String(c.id).startsWith("plan_liquidaciones__");
-    if (esPlan && progs.length) return;
+    const esPlanLiq = String(c.id).startsWith("plan_liquidaciones__");
+    const esPrest = String(c.id).startsWith("plan_prestaciones__"); // Prestaciones programadas en Nómina (2026-12-29)
+    const esPlan = esPlanLiq || esPrest;
+    if (esPlanLiq && progs.length) return;
     const dia = c.diaPago ? Math.min(Math.max(1, Math.round(num(c.diaPago)) || 1), ult) : null;
     const doc = (pagosMapa || {})[`${c.id}__${ym}`];
-    const pagado = esPlan ? num((pagosMapa || {})[`plan_liquidaciones__${ym}__${ym}`] && (pagosMapa || {})[`plan_liquidaciones__${ym}__${ym}`].pagado) : num(doc && doc.pagado);
-    agregar({ id: `cuota_${c.id}`, dia, concepto: esPlan ? "Liquidaciones de retiro (plan del mes)" : `Cuota · ${c.nombre}`, sub: [c.acreedor || "", num(c.arrastre) > 0 ? `incluye $${Math.round(num(c.arrastre)).toLocaleString("es-CO")} atrasado` : ""].filter(Boolean).join(" · "), valor: num(c.valorMensual), pagado, clase: "deuda", rubro: "deuda", ir: "endeudamiento", accion: esPlan ? null : { tipo: "cuota", cuotaId: c.id } });
+    const pagado = esPlanLiq ? num((pagosMapa || {})[`plan_liquidaciones__${ym}__${ym}`] && (pagosMapa || {})[`plan_liquidaciones__${ym}__${ym}`].pagado) : num(doc && doc.pagado);
+    agregar({ id: `cuota_${c.id}`, dia, concepto: esPrest ? "Prestaciones (prima, intereses…)" : esPlanLiq ? "Liquidaciones de retiro (plan del mes)" : `Cuota · ${c.nombre}`, sub: [c.acreedor || "", num(c.arrastre) > 0 ? `incluye $${Math.round(num(c.arrastre)).toLocaleString("es-CO")} atrasado` : ""].filter(Boolean).join(" · "), valor: num(c.valorMensual), pagado, clase: "deuda", rubro: "deuda", ir: "endeudamiento", accion: esPlan ? null : { tipo: "cuota", cuotaId: c.id } });
   });
   progs.forEach((d) => {
     const l = (liqRetiro || []).find((x) => x.id === d.liqId) || {};
@@ -123,7 +125,7 @@ export function armarOperar({ config, ym, hoy, est, porCategoria, pagosMapa, cuo
   const sinDia = items.filter((it) => !it.dia);
 
   // Deuda, aparte
-  const cuotasReales = (cuotasLista || []).filter((c) => !String(c.id).startsWith("plan_liquidaciones__"));
+  const cuotasReales = (cuotasLista || []).filter((c) => !String(c.id).startsWith("plan_liquidaciones__") && !String(c.id).startsWith("plan_prestaciones__"));
   const cuotasMes = cuotasReales.reduce((s, c) => s + num(c.valorMensual), 0);
   const saldoCuotas = cuotasReales
     .filter((c) => c.hasta && !c.vinculoLiquidaciones && !/liquidaci/i.test(String(c.nombre || "")))

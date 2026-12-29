@@ -8,6 +8,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { collection, doc, getDocs, onSnapshot, query, setDoc, deleteDoc, where } from "firebase/firestore";
 import { leerGastosPlanta } from "./financiera-gastos-planta";
 import { cuantoPagarMes, cuotasDelMes, cuotasConLiquidaciones, escalonCuotas, sumarMes, arrastreCuotas, TIPOS_NOMINA, MESES_PONDERADO, cumplimientoPresupuesto } from "./financiera-cuanto-pagar-calculo";
+import { docsPlanPrestaciones } from "./prestaciones-pagos-calculo";
 import { TablaCuotasPago, useCuotasPagos, abonarCuota, textoSaldoCuota } from "./financiera-cuotas-pagos";
 import { httpsCallable } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
@@ -141,8 +142,8 @@ export function CuantoPagarMesView({ db, onIrEndeudamiento, functionsClient, isA
   }
   const { cuotas: cuotasManuales, error: errorCuotas } = useCuotas(db);
   // (2026-11-06) Pagos de cuotas del mes y plan de liquidaciones de retiro (el plan entra como una cuota más).
-  const { pagos: pagosCuotas, mapa: mapaPagos, liquidaciones: liqRetiro } = useCuotasPagos(db);
-  const cuotas = useMemo(() => cuotasConLiquidaciones(cuotasManuales, pagosCuotas), [cuotasManuales, pagosCuotas]);
+  const { pagos: pagosCuotas, mapa: mapaPagos, liquidaciones: liqRetiro, prestaciones } = useCuotasPagos(db);
+  const cuotas = useMemo(() => cuotasConLiquidaciones(cuotasManuales, [...pagosCuotas, ...docsPlanPrestaciones(prestaciones)]), [cuotasManuales, pagosCuotas, prestaciones]);
   // (2026-11-05) Resumen mensual de ingresos de clientes (lo guarda la pantalla «Ingresos» al traer de Busint).
   // Se prefiere el «Total Yanko» (TNS + traslados externos de Busint); si no existe, el de Busint.
   const [cacheBusint, setCacheBusint] = useState(null);
@@ -279,7 +280,7 @@ export function CuantoPagarMesView({ db, onIrEndeudamiento, functionsClient, isA
             <div style={{ flex: 1 }} />
             {onIrEndeudamiento ? <Boton chico onClick={onIrEndeudamiento}>Administrar cuotas →</Boton> : null}
           </div>
-          <TablaCuotasPago db={db} ym={ym} cuotasLista={actual.cuotasLista} mapa={mapaPagos} liquidaciones={liqRetiro} puedeEditar={!!isAdmin} />
+          <TablaCuotasPago db={db} ym={ym} cuotasLista={actual.cuotasLista} mapa={mapaPagos} liquidaciones={liqRetiro} prestaciones={prestaciones} puedeEditar={!!isAdmin} />
         </div>
         <div style={{ ...caja, flex: "1 1 340px" }}>
           <div style={{ fontSize: 13.5, fontWeight: 800, marginBottom: 8 }}>Cuánto baja lo que pago por cuotas</div>
@@ -363,7 +364,7 @@ export function CuantoPagarMesView({ db, onIrEndeudamiento, functionsClient, isA
               </tbody>
             </table>
           ) : (
-            <TablaCuotasPago db={db} ym={ym} cuotasLista={actual.cuotasLista} mapa={mapaPagos} liquidaciones={liqRetiro} puedeEditar={!!isAdmin} compacto />
+            <TablaCuotasPago db={db} ym={ym} cuotasLista={actual.cuotasLista} mapa={mapaPagos} liquidaciones={liqRetiro} prestaciones={prestaciones} puedeEditar={!!isAdmin} compacto />
           )}
         </Ventana>
       ) : null}

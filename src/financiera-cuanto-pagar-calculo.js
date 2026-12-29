@@ -61,7 +61,12 @@ export function cuotasConLiquidaciones(cuotas, pagosDocs) {
   const sinteticas = (pagosDocs || [])
     .filter((d) => d && d.kind === "plan_liquidaciones" && d.ym && num(d.plan) > 0)
     .map((d) => ({ id: `plan_liquidaciones__${d.ym}`, nombre: "Liquidaciones de retiro", acreedor: "Plan del mes (pendientes en Nómina)", valorMensual: num(d.plan), diaPago: num(d.diaPago) >= 1 ? Math.min(31, Math.round(num(d.diaPago))) : 25, desde: d.ym, hasta: d.ym, auto: true }));
-  return [...(cuotas || []), ...sinteticas];
+  // (2026-12-29, a pedido de Fredy) Prestaciones (prima, intereses…) programadas en Nómina: una cuota automática por mes con el plan = lo pendiente programado + lo ya pagado ese mes.
+  // Los docs vienen de docsPlanPrestaciones() (prestaciones-pagos-calculo.js): { id: "plan_prestaciones__AAAA-MM", kind: "plan_prestaciones", ym, plan, diaPago }.
+  const prestaciones = (pagosDocs || [])
+    .filter((d) => d && d.kind === "plan_prestaciones" && d.ym && num(d.plan) > 0)
+    .map((d) => ({ id: `plan_prestaciones__${d.ym}`, nombre: "Prestaciones (prima, intereses…)", acreedor: "Programadas en Nómina", valorMensual: num(d.plan), diaPago: num(d.diaPago) >= 1 ? Math.min(31, Math.round(num(d.diaPago))) : 25, desde: d.ym, hasta: d.ym, auto: true }));
+  return [...(cuotas || []), ...sinteticas, ...prestaciones];
 }
 // (2026-11-21, a pedido de Fredy) Saldo que pasa al mes siguiente: si de una cuota de 700 solo se abonan 500, quedan 200 que se suman a la cuota del mes que sigue.
 // `arrastre` (opcional) = { [idCuota]: saldo } de arrastreCuotas(). Con él, cada cuota trae base (la cuota fija), arrastre (+ debe / − a favor) y valorMensual = base + arrastre

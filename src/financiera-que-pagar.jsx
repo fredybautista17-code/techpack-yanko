@@ -5,6 +5,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { collection, getDocs, onSnapshot, query, where } from "firebase/firestore";
 import { leerGastosPlanta } from "./financiera-gastos-planta";
+import { docsPlanPrestaciones, pagadoPrestacionesMapa } from "./prestaciones-pagos-calculo";
 import { cuantoPagarMes, cuotasConLiquidaciones, cumplimientoPresupuesto, repartirCupo, calendarioObligaciones, sumarMes } from "./financiera-cuanto-pagar-calculo";
 
 const C = { ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", blue: "#3D6B9E" };
@@ -28,13 +29,17 @@ export function useMesFinanciero(db, ym) {
   const [error, setError] = useState("");
   useEffect(() => onSnapshot(collection(db, "financiera_cuotas"), (s) => setCuotasManuales(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
   useEffect(() => onSnapshot(collection(db, "contabilidad_cuotas_pagos"), (s) => setPagosCuotas(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
-  const cuotas = useMemo(() => cuotasConLiquidaciones(cuotasManuales, pagosCuotas), [cuotasManuales, pagosCuotas]);
+  // (2026-12-29) Prestaciones programadas en Nómina entran como una cuota más del mes.
+  const [prestaciones, setPrestaciones] = useState([]);
+  useEffect(() => onSnapshot(collection(db, "nomina_liquidaciones_prestaciones"), (s) => setPrestaciones(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
+  const cuotas = useMemo(() => cuotasConLiquidaciones(cuotasManuales, [...pagosCuotas, ...docsPlanPrestaciones(prestaciones)]), [cuotasManuales, pagosCuotas, prestaciones]);
   const [liqRetiro, setLiqRetiro] = useState([]);
   useEffect(() => onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (s) => setLiqRetiro(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
   // Mapa de pagos por «{idCuota}__{mes}». Para las liquidaciones de retiro, lo pagado = lo escrito a mano o, si no hay, lo marcado «Pagada» este mes en Nómina.
   const pagosMapa = useMemo(() => {
     const o = {};
     pagosCuotas.forEach((x) => { o[x.id] = x; });
+    Object.assign(o, pagadoPrestacionesMapa(prestaciones));
     const plan = pagosCuotas.find((x) => x.id === `plan_liquidaciones__${ym}`);
     if (plan) {
       const auto = liqRetiro.filter((l) => l.estadoPago === "pagada" && String(l.pagadaEn || "").slice(0, 7) === ym).reduce((t, l) => t + (Number(l.totalAPagar) || 0), 0);
@@ -42,7 +47,7 @@ export function useMesFinanciero(db, ym) {
       o[`plan_liquidaciones__${ym}__${ym}`] = { pagado: manual ? Number(plan.pagadoManual) || 0 : auto };
     }
     return o;
-  }, [pagosCuotas, liqRetiro, ym]);
+  }, [pagosCuotas, liqRetiro, prestaciones, ym]);
   useEffect(() => onSnapshot(query(collection(db, "contabilidad_presupuestos_cliente"), where("mes", "==", ym)), (s) => setPres(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db, ym]);
   useEffect(() => onSnapshot(query(collection(db, "contabilidad_movimientos"), where("tipo", "==", "ingreso")), (s) => setMovs(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
   useEffect(() => {

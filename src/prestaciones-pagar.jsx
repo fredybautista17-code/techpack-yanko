@@ -8,6 +8,8 @@ import { useMemo, useState } from "react";
 import {
   C, Btn, Field, FInput, FSel, Modal, today, uid, fmtMoney, fmtFechaISO, calcularLiquidacionRetiro, TIPOS_NOMINA_LIQUIDABLES, normalizarNombreParaComparar,
 } from "./modulo-nomina";
+import { ProgramarPagoModal, PagosLiquidacionModal, fechaCorta } from "./prestaciones-pagos-vista";
+import { resumenLiquidacion, tienePagos } from "./prestaciones-pagos-calculo";
 
 const redondo = (n) => Math.round(Number(n) || 0);
 const dec1 = (n) => (Math.round((Number(n) || 0) * 10) / 10).toLocaleString("es-CO", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
@@ -59,7 +61,7 @@ ${l.diasNoContados ? `<div class="n">Días no contados (restan antigüedad): ${e
   return true;
 }
 
-export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquidacionesRetiro, areasNomina, turnos, liquidaciones, onGuardarLiquidacion, onCambiarEstadoPago, onBorrarLiquidacion, currentUser }) {
+export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquidacionesRetiro, areasNomina, turnos, liquidaciones, onGuardarLiquidacion, onCambiarEstadoPago, onBorrarLiquidacion, onActualizarLiquidacion, currentUser }) {
   const anioActual = today().slice(0, 4);
   const [pestana, setPestana] = useState("liquidar");
   const [anio, setAnio] = useState(anioActual);
@@ -74,6 +76,10 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   const [confirmando, setConfirmando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [borrar, setBorrar] = useState(null);
+  // (2026-12-29, a pedido de Fredy) Programar pagos por concepto/persona, registrar el pago real y sacar un recibo por pago.
+  const [selG, setSelG] = useState({}); // { [idLiquidacion]: true }
+  const [programando, setProgramando] = useState(null); // [idLiquidacion…]
+  const [pagosId, setPagosId] = useState(null);
   const [mensaje, setMensaje] = useState({ ok: true, texto: "" });
 
   const aniosOpc = Array.from({ length: 4 }, (_, i) => String(Number(anioActual) - i));
@@ -244,8 +250,14 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   const td = { padding: "7px 10px", whiteSpace: "nowrap", verticalAlign: "top" };
 
   const guardadas = [...(liquidaciones || [])].sort((a, b) => (b.generadaEn || "").localeCompare(a.generadaEn || ""));
-  const totalPagadoG = guardadas.filter((l) => l.estadoPago === "pagada").reduce((s, l) => s + (Number(l.total) || 0), 0);
-  const totalPorPagarG = guardadas.filter((l) => l.estadoPago !== "pagada").reduce((s, l) => s + (Number(l.total) || 0), 0);
+  const resumenes = new Map(guardadas.map((l) => [l.id, resumenLiquidacion(l)]));
+  const totalPagadoG = guardadas.reduce((s, l) => s + resumenes.get(l.id).pagado, 0);
+  const totalPorPagarG = guardadas.reduce((s, l) => s + resumenes.get(l.id).falta, 0);
+  const totalProgramadoG = guardadas.reduce((s, l) => s + resumenes.get(l.id).programado, 0);
+  const totalSinProgramarG = guardadas.reduce((s, l) => s + resumenes.get(l.id).sinProgramar, 0);
+  const idsSelG = guardadas.filter((l) => selG[l.id] && resumenes.get(l.id).falta > 0).map((l) => l.id);
+  const liqPagos = pagosId ? guardadas.find((l) => l.id === pagosId) || null : null;
+  const guardarParches = async (parches) => { for (const x of parches) await onActualizarLiquidacion(x.id, x.patch); };
 
   return (
     <div>
@@ -378,28 +390,70 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
             {tile("Total pagado", totalPagadoG, C.green, C.greenBg)}
             {tile("Total por pagar", totalPorPagarG, C.red, C.redBg)}
+            {tile("Ya programado", totalProgramadoG, C.amber, C.amberBg)}
+            {tile("Por pagar sin programar", totalSinProgramarG, C.ink, C.white)}
           </div>
+          {onActualizarLiquidacion && guardadas.length > 0 && (
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", background: C.blueBg, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", marginBottom: 10, fontSize: 12.5 }}>
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
+                <input type="checkbox" checked={idsSelG.length > 0 && idsSelG.length === guardadas.filter((l) => resumenes.get(l.id).falta > 0).length} onChange={(e) => setSelG(e.target.checked ? Object.fromEntries(guardadas.filter((l) => resumenes.get(l.id).falta > 0).map((l) => [l.id, true])) : {})} aria-label="Elegir todas las que tienen algo por pagar" />
+                Elegir todas las que tienen algo por pagar
+              </label>
+              <span style={{ color: C.slate }}>{idsSelG.length} seleccionada(s)</span>
+              <Btn small disabled={!idsSelG.length} onClick={() => setProgramando(idsSelG)}>📅 Programar seleccionadas</Btn>
+            </div>
+          )}
           {guardadas.length === 0 ? (
             <div style={{ textAlign: "center", padding: 40, color: C.slate, fontSize: 13 }}>Aún no hay liquidaciones guardadas. Liquida a alguien en la pestaña 1.</div>
           ) : (
             <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                <thead><tr style={{ background: C.ink }}>{th("Trabajador")}{th("Área")}{th("Qué se liquidó")}{th("Total", true)}{th("Estado")}{th("Liquidada")}{th("")}</tr></thead>
+                <thead><tr style={{ background: C.ink }}>{th("")}{th("Trabajador")}{th("Área")}{th("Qué se liquidó")}{th("Total", true)}{th("Estado")}{th("Pago programado")}{th("Liquidada")}{th("")}</tr></thead>
                 <tbody>
                   {guardadas.map((l, i) => (
                     <tr key={l.id} style={{ background: i % 2 === 0 ? C.canvas : C.white, borderBottom: `1px solid ${C.border}` }}>
+                      <td style={td}>{onActualizarLiquidacion && resumenes.get(l.id).falta > 0 ? <input type="checkbox" checked={!!selG[l.id]} onChange={(e) => setSelG((prev) => ({ ...prev, [l.id]: e.target.checked }))} aria-label={`Elegir a ${l.nombre}`} /> : null}</td>
                       <td style={{ ...td, fontWeight: 700 }}>{l.nombre}</td>
                       <td style={td}>{l.area}</td>
                       <td style={td}>{(l.items || []).map((x) => `${x.label} (${x.textoPeriodo})`).join(" · ")}</td>
                       <td style={{ ...td, textAlign: "right", fontWeight: 800 }}>{fmtMoney(l.total)}</td>
                       <td style={td}>
-                        <span
-                          role="button" tabIndex={0}
-                          onClick={() => onCambiarEstadoPago(l.id, l.estadoPago === "pagada" ? "no_pagada" : "pagada")}
-                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCambiarEstadoPago(l.id, l.estadoPago === "pagada" ? "no_pagada" : "pagada"); } }}
-                          title="Clic para cambiar el estado"
-                          style={{ cursor: "pointer", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: l.estadoPago === "pagada" ? C.greenBg : C.redBg, color: l.estadoPago === "pagada" ? C.green : C.red }}
-                        >{l.estadoPago === "pagada" ? "PAGADA" : "NO PAGADA"}</span>
+                        {(() => {
+                          const rr = resumenes.get(l.id);
+                          const conPagos = tienePagos(l);
+                          const parcial = rr.pagado > 0 && !rr.pagada;
+                          const etiqueta = rr.pagada ? "PAGADA" : parcial ? "PAGO PARCIAL" : "NO PAGADA";
+                          const bg = rr.pagada ? C.greenBg : parcial ? C.amberBg : C.redBg;
+                          const col = rr.pagada ? C.green : parcial ? C.amber : C.red;
+                          const cambiar = () => onCambiarEstadoPago(l.id, l.estadoPago === "pagada" ? "no_pagada" : "pagada");
+                          return (
+                            <span
+                              role={conPagos ? undefined : "button"} tabIndex={conPagos ? undefined : 0}
+                              onClick={conPagos ? undefined : cambiar}
+                              onKeyDown={conPagos ? undefined : (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); cambiar(); } }}
+                              title={conPagos ? "El estado se calcula con los pagos registrados" : "Clic para cambiar el estado"}
+                              style={{ cursor: conPagos ? "default" : "pointer", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: bg, color: col }}
+                            >{etiqueta}</span>
+                          );
+                        })()}
+                        {resumenes.get(l.id).pagado > 0 && resumenes.get(l.id).falta > 0 && <div style={{ fontSize: 10.5, color: C.slate, marginTop: 2 }}>falta {fmtMoney(resumenes.get(l.id).falta)}</div>}
+                      </td>
+                      <td style={{ ...td, whiteSpace: "normal", minWidth: 150 }}>
+                        {(() => {
+                          const prog = (resumenes.get(l.id).falta > 0 && Array.isArray(l.programacion) ? l.programacion : []).filter((x) => x.f).slice().sort((a, b) => a.f.localeCompare(b.f));
+                          return (
+                            <span style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                              {prog.length ? prog.slice(0, 3).map((x) => <span key={x.id} style={{ fontSize: 11.5 }}>📅 {fechaCorta(x.f)} · {fmtMoney(x.m)} <span style={{ color: C.slate }}>({(l.items || []).find((i) => i.k === x.k)?.label || x.k})</span></span>) : <span style={{ fontSize: 11.5, color: C.slate }}>{resumenes.get(l.id).falta > 0 ? "Sin programar" : "—"}</span>}
+                              {prog.length > 3 && <span style={{ fontSize: 11, color: C.slate }}>y {prog.length - 3} más…</span>}
+                              {onActualizarLiquidacion && (
+                                <span style={{ display: "flex", gap: 10 }}>
+                                  {resumenes.get(l.id).falta > 0 && enlace("📅 Programar", () => setProgramando([l.id]))}
+                                  {enlace(tienePagos(l) ? "💳 Pagos y recibos" : "💳 Pagos", () => setPagosId(l.id))}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td style={td}>{l.generadaEn ? new Date(l.generadaEn).toLocaleDateString("es-CO") : "—"}</td>
                       <td style={td}>
@@ -450,6 +504,12 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
             <Btn variant="success" disabled={guardando} onClick={liquidar}>{guardando ? "Guardando…" : "Sí, liquidar"}</Btn>
           </div>
         </Modal>
+      )}
+      {programando && onActualizarLiquidacion && (
+        <ProgramarPagoModal liquidaciones={guardadas.filter((l) => programando.includes(l.id))} onGuardar={guardarParches} onClose={() => setProgramando(null)} />
+      )}
+      {liqPagos && onActualizarLiquidacion && (
+        <PagosLiquidacionModal l={liqPagos} todas={liquidaciones || []} puedeEditar usuario={currentUser?.name || currentUser?.username || ""} guardar={onActualizarLiquidacion} onClose={() => setPagosId(null)} />
       )}
       {borrar && (
         <Modal title="Borrar liquidación" onClose={() => setBorrar(null)} width={480}>
