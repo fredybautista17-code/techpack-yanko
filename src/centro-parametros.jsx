@@ -187,10 +187,11 @@ export function construirParametros({ config, users, datos }) {
     reglas.push(fila("rp_destajo_retirados", "Destajo retirados que siguen por operación", "info",
       `Todo trabajador de Destajo que se retira sigue disponible en Registrar Producción (aparece como «retirado · por operación») para causarle producción. En Nómina Destajo entra a la quincena solo si tiene producción registrada en ese periodo y se le paga como a cualquier Destajo. Hoy hay ${plural(retirados.length, "Destajo retirado", "Destajo retirados")}. No cambia su ficha ni su liquidación de retiro, y los retirados de otras nóminas no aparecen.`,
       "Nómina → Registrar Producción y Nómina Destajo. Regla fija"));
-    // (2026-12-29, a pedido de Fredy) Retirados de Fiscal / Fiscal Destajo que siguen haciendo operaciones (caso Erika Meza).
-    reglas.push(fila("rp_fiscal_retirado_operacion", "Fiscal / Fiscal Destajo retirados que siguen por operación", "info",
-      "Un retirado de Fiscal o Fiscal Destajo marcado «sigue viniendo» en el Tabulador de Asistencia (la marca dura 30 días y se renueva al guardar) aparece en Registrar Producción como «retirado · por operación». En Nómina Destajo entra a la quincena solo si tiene producción registrada DESPUÉS de su fecha de retiro (la anterior ya la pagó su nómina Fiscal; el día del retiro no cuenta) y se le paga solo esa producción: sin cesantías, prima ni vacaciones, sin salario mínimo garantizado ni pago por día. Su pago guardado sigue saliendo en esa quincena aunque la marca venza. No aparece en el Resumen semanal de Destajo. Pagar por operación a un retirado puede tener implicaciones laborales: confírmalo con tu abogado o contador (no soy ninguno de los dos).",
-      "Nómina → Tabulador de Asistencia (marcar retirado), Registrar Producción y Nómina Destajo. Regla fija"));
+    // (2026-12-29, a pedido de Fredy) Fiscal / Fiscal Destajo retirados que siguen viniendo: Pago por días.
+    const retFiscal = dTr.data.filter((t) => t.activo === false && (t.tipoNomina === "Fiscal" || t.tipoNomina === "Fiscal Destajo"));
+    reglas.push(fila("rp_fiscal_retirado_dias", "Fiscal y Fiscal Destajo retirados que siguen viniendo: se pagan en Pago por días", "info",
+      `El retirado de Fiscal o Fiscal Destajo que sigue trabajando NO se paga por operación: se paga en Nómina → Pago por días, agregándolo con «＋ Agregar persona» → «Incluir retirados». Solo cuentan los días con huellero posteriores a su fecha de retiro, a valor día de su sueldo, sin cargas prestacionales. Hoy hay ${plural(retFiscal.length, "retirado Fiscal o Fiscal Destajo", "retirados Fiscal o Fiscal Destajo")}. Los de Destajo siguen en Nómina Destajo.`,
+      "Nómina → Pago por días → Agregar persona. Regla fija"));
   } else reglas.push(noLeido(dTr, "Salario mínimo garantizado (Destajo)", "Nómina → Administrativo → Trabajadores"));
   if (dCl) {
     reglas.push(!dCl.ok
