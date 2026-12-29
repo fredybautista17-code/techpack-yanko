@@ -15,6 +15,14 @@ describe("sugerirDestino", () => {
     expect(sugerirDestino({ codConcep: "*CPAPE", conceptoBusint: "COMPRAS VARIAS", proveedor: "X", valor: 1 }).destino).toBe("papeleria");
     expect(sugerirDestino({ codConcep: "CPAPE", concepto: "UTILES DE PAPELERIA Y FOTOCOPIAS", valor: 1 }).destino).toBe("papeleria");
   });
+  test("los códigos de transporte que dio Fredy: STR y *STR a nacional, *TRTI al lote; TMUES queda sin bolita hasta que decida", () => {
+    expect(sugerirDestino({ codConcep: "STR", conceptoBusint: "SERVICIO DE TRANS MERCANCIA", valor: 1 }).destino).toBe("transporte_nacional");
+    expect(sugerirDestino({ codConcep: "*STR", conceptoBusint: "*SERVICIO DE TRANSP. MERCANCIA CIF SIN FACTURA", valor: 1 }).destino).toBe("transporte_nacional");
+    const l = sugerirDestino({ codConcep: "*TRTI", conceptoBusint: "COMPRA", valor: 1 });
+    expect(l.destino).toBe("lote");
+    expect(l.grupo).toBe("transporte_urbano");
+    expect(sugerirDestino({ codConcep: "TMUES", conceptoBusint: "SERVICIO TRANSPORTE MUESTRAS CIF", valor: 1 }).destino).toBe("otros");
+  });
   test("los dos conceptos de transporte tal como salen en Busint", () => {
     expect(sugerirDestino({ codConcep: "*CTRAN", conceptoBusint: "*SERVICIO TRANSP. MERCANCÍA CIF", valor: 1 }).destino).toBe("transporte_nacional");
     expect(sugerirDestino({ codConcep: "*CTRNS", conceptoBusint: "*SERVICIO TRNSP. TELA E INSUMOS CIF", valor: 1 }).destino).toBe("lote");

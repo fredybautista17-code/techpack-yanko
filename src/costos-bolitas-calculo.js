@@ -44,7 +44,9 @@ export function leerDestino(v) {
 
 // Conceptos de Busint que Fredy ya identificó por código (el código manda sobre el nombre).
 export const DESTINO_POR_CODIGO = {
-  CPAPE: "papeleria", // «ÚTILES DE PAPELERÍA Y FOTOCOPIAS»
+  CPAPE: { destino: "papeleria" }, // «ÚTILES DE PAPELERÍA Y FOTOCOPIAS»
+  STR: { destino: "transporte_nacional" }, // «SERVICIO DE TRANS MERCANCÍA» (se factura como Veloenvíos) y «*SERVICIO DE TRANSP. MERCANCÍA CIF SIN FACTURA» (*STR)
+  TRTI: { destino: ID_LOTE, grupo: "transporte_urbano", motivo: "Transporte de tela e insumos (p. ej. domiciliario al comprar insumos): ya va en el costo del lote (se compara, no se suma)" }, // «*SERVICIO TRNSP. TELA E INSUMOS CIF»
 };
 
 // Propuesta automática por código y, si no hay, por nombre. Devuelve { destino, grupo, motivo } (destino "otros" = no encaja en ninguna bolita todavía).
@@ -52,7 +54,7 @@ export function sugerirDestino(l) {
   const concepto = sinAcentos(l?.conceptoBusint || l?.concepto);
   const proveedor = sinAcentos(l?.proveedor);
   const porCodigo = DESTINO_POR_CODIGO[codigoBase(l?.codConcep)];
-  if (porCodigo) return { destino: porCodigo, grupo: porCodigo, motivo: "" };
+  if (porCodigo) return { destino: porCodigo.destino, grupo: porCodigo.grupo || porCodigo.destino, motivo: porCodigo.motivo || "" };
   const todo = `${concepto} ${proveedor}`.trim();
   if (/(TRNSP|TRANSP|TRANSPORTE).*TELA|TELA E INSUMOS.*(TRNSP|TRANSP)/.test(concepto)) {
     return { destino: ID_LOTE, grupo: "transporte_urbano", motivo: "Transporte de tela e insumos: ya va en el costo del lote (se compara, no se suma)" };
