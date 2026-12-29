@@ -28,6 +28,7 @@ import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./n
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { RetiroLoteView, SubirLiquidacionModal } from "./retiro-lote";
 import { PrestacionesPagarView } from "./prestaciones-pagar";
+import { esRetiradoFiscalPorOperacion, idsFiscalPorOperacionQuincena } from "./nomina-retirado-operacion";
 import { esProcesoRollo, esProcesoCalandrar, precioCalandrarAtlas, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
@@ -13577,7 +13578,10 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
     ...(liquidacionesPD || []).filter((l) => l.periodoId === periodoId && l.destajoRetirado).map((l) => l.trabajadorId),
   ]);
   const pagadoEnPorDias = (t) => t.activo === false && idsEnPorDiasQuincena.has(t.id) && !idsConPagoGuardadoQuincena.has(t.id);
-  const personas = trabajadores.filter((t) => t.tipoNomina === "Destajo" && !pagadoEnPorDias(t) && (t.activo !== false || idsConProduccionQuincena.has(t.id) || retiradoEnQuincena(t) || idsConPagoGuardadoQuincena.has(t.id) || idsConCausacionQuincena.has(t.id)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+    // (2026-12-29, a pedido de Fredy) Retirados de Fiscal / Fiscal Destajo que SIGUEN haciendo operaciones (marcados «sigue viniendo» en el Tabulador): entran aquí si tienen
+  // producción POSTERIOR a su retiro en la quincena (o ya tienen su pago guardado aquí). Se pagan solo por esa producción, sin cesantías, prima ni vacaciones ni mínimo garantizado.
+  const idsFiscalOpEntran = idsFiscalPorOperacionQuincena({ trabajadores, marcas: retiradosVienen, produccion, inicio, fin, liquidaciones, periodoId, excluir: pagadoEnPorDias });
+  const personas = trabajadores.filter((t) => ((t.tipoNomina === "Destajo" && !pagadoEnPorDias(t) && (t.activo !== false || idsConProduccionQuincena.has(t.id) || retiradoEnQuincena(t) || idsConPagoGuardadoQuincena.has(t.id) || idsConCausacionQuincena.has(t.id))) || idsFiscalOpEntran.has(t.id)) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   const retiradosEnPorDias = trabajadores.filter((t) => t.tipoNomina === "Destajo" && pagadoEnPorDias(t) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro) && (!empresaFiltro || t.empleador === empresaFiltro)).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
   // (2026-09-22, a pedido de Fredy) yaLiquidado y la recarga de "lo ya
   // guardado" deben respetar los mismos filtros (Área/Empresa) que
@@ -13594,7 +13598,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
   const registrosHuerfanos = liquidaciones.filter((l) => {
     if (l.periodoId !== periodoId) return false;
     const t = trabajadores.find((tt) => tt.id === l.trabajadorId);
-    return t && t.tipoNomina !== "Destajo";
+    return t && t.tipoNomina !== "Destajo" && !l.retiradoPorOperacion;
   });
   const [confirmBorrarHuerfano, setConfirmBorrarHuerfano] = useState(null);
   // (2026-09-21, a pedido de Fredy) "Abrir quincena para editar" -- ver
@@ -13632,10 +13636,11 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       // exactamente igual que siempre.
       const causacionDoc = (causacionManual || []).find((c) => c.id === `${t.id}__${periodoId}`);
       const tieneCausacionManual = !!causacionDoc;
+      const esFiscalOp = idsFiscalOpEntran.has(t.id);
       const netoProduccion = tieneCausacionManual
         ? (Number(causacionDoc.valor) || 0)
         : produccion
-            .filter((p) => p.trabajadorId === t.id && p.fecha >= inicio && p.fecha <= fin)
+            .filter((p) => p.trabajadorId === t.id && p.fecha >= inicio && p.fecha <= fin && (!esFiscalOp || p.fecha > (t.fechaRetiro || "")))
             .reduce((s, p) => s + (Number(p.total) || 0), 0);
       // (2026-08-31) Dias trabajados = dias CON marca en el huellero dentro
       // de la quincena -- puramente informativo/verificacion (pedido de
@@ -13643,7 +13648,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       // suma real de produccion registrada (confirmado 30/08/2026) -- esto
       // NO reemplaza ni afecta esa formula.
       const nombreNorm = normalizarNombreHuellero(t.nombre);
-      const diasTrabajadosCount = diasTrabajados.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin && (!idsRetiradosVienenQuincena.has(t.id) || d.fecha > (t.fechaRetiro || ""))).length;
+      const diasTrabajadosCount = diasTrabajados.filter((d) => coincideHuellero(d, t, nombreNorm) && d.fecha >= inicio && d.fecha <= fin && ((!idsRetiradosVienenQuincena.has(t.id) && !esFiscalOp) || d.fecha > (t.fechaRetiro || ""))).length;
       // (2026-09-10, a pedido de Fredy) Dias sin justificar, igual que en
       // Nomina Fiscal/Fiscal Destajo -- SOLO informativo, para comparar
       // despues contra lo reportado por el Estado. NO se usa para descontar
@@ -13665,19 +13670,21 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
       const bonificacionPuntual = valorBonificacion(bonificaciones, t.id, periodoId);
       const turnoDestajo = resolverTurnoDeTrabajador(t, CONTEXTO_VACACIONES.areasNomina, CONTEXTO_VACACIONES.turnos) || undefined;
       const diasSinSueldoDestajo = diasHabilesDeAusencias(ausencias, MOTIVOS_SIN_SUELDO, t, turnoDestajo, inicio, fin);
-      const baseCalculada = calcularLiquidacionDestajo(t, netoProduccion, totalHorasQuincena, diasTrabajadosCount, diasSinSueldoDestajo);
+      // (2026-12-29) Retirado de Fiscal por operación: se paga solo la producción (sin mínimo garantizado ni pago por día).
+      const tCalc = esFiscalOp ? { ...t, salarioMinimoGarantizado: false, pagoPorDia: false } : t;
+      const baseCalculada = calcularLiquidacionDestajo(tCalc, netoProduccion, totalHorasQuincena, diasTrabajadosCount, diasSinSueldoDestajo);
       // (2026-12-22) Retirado que sigue viniendo: sin cesantías, prima ni vacaciones (se paga por días, sin carga prestacional).
-      const base = idsRetiradosVienenQuincena.has(t.id)
+      const base = (idsRetiradosVienenQuincena.has(t.id) || esFiscalOp)
         ? { ...baseCalculada, cesantiasPeriodo: 0, interesesPeriodo: 0, primaPeriodo: 0, vacacionesPeriodo: 0, saldoCesantiasFin: baseCalculada.saldoCesantiasInicio }
         : baseCalculada;
       // (2026-10-30) Incapacidad: se suma su devengado (con piso del minimo). Si tiene salario minimo garantizado, esos dias se descuentan del pago fijo (SMMLV/30).
       const incap = calcularIncapacidadPeriodo(ausencias, t, inicio, fin);
       const incapNeto = (incap.devengado || 0) - (base.salarioMinimoGarantizado ? (SMMLV_2026 / 30) * incap.dias : 0);
-      const sepCobros = separarCobrosDestajoSegunMinimo(cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin), t, netoProduccion + totalHorasQuincena);
+      const sepCobros = separarCobrosDestajoSegunMinimo(cobrosPendientesDeTrabajador(lotesConCobros, t.id, fin), tCalc, netoProduccion + totalHorasQuincena);
       const cobrosDetalle = sepCobros.aplicados;
       const cobrosNoDescontados = sepCobros.excluidos.map((c) => String(c.loteId || "").replace(/^manual__/, ""));
       const descuentoCobros = sumaCobrosPendientes(cobrosDetalle);
-      return { trabajador: t, calculo: { ...base, cobrosNoDescontados, permisoHoras: horasPermisoEnPeriodo(ausencias, t, inicio, fin), causacionManual: tieneCausacionManual, diasInasistencia, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, netoAntesDeAjuste: base.netoBase - descuentoCobros + totalHorasExtra + bonificacionPuntual + incapNeto, ...incapCampos(incap) } };
+      return { trabajador: t, calculo: { ...base, retiradoPorOperacion: esFiscalOp, cobrosNoDescontados, permisoHoras: horasPermisoEnPeriodo(ausencias, t, inicio, fin), causacionManual: tieneCausacionManual, diasInasistencia, fechasFalta: faltasDetalle.map((f) => f.fecha), diasTrabajados: diasTrabajadosCount, permisoMarcado: resumenPermisoMarcado(t, inicio, fin, diasTrabajados, ausencias), horasDetalle, horasCant, totalHorasExtra, bonificacionPuntual, descuentoCobros, cobrosDetalle, netoAntesDeAjuste: base.netoBase - descuentoCobros + totalHorasExtra + bonificacionPuntual + incapNeto, ...incapCampos(incap) } };
     });
     setResultados(filas);
     setGuardadoOk(false);
@@ -13966,7 +13973,7 @@ function NominaDestajoView({ puedeAbrirQuincena = false, trabajadores, produccio
             vacio="Sin resultados."
             columnas={[
               { key: "nombre", label: "Nombre", render: (f) => (
-                <span>{f.trabajador.nombre}{idsRetiradosVienenQuincena.has(f.trabajador.id) && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: "#E9E4F6", color: "#5B3FA0" }} title="Retirado que sigue viniendo: solo cuentan los días del huellero después de su retiro y no lleva cesantías, prima ni vacaciones">retirado</span>}{f.calculo.salarioMinimoGarantizado && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.amberBg, color: C.amber }} title="Se le paga fijo el salario mínimo, no por producción">🔒 Mínimo</span>}{f.calculo.causacionManual && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.violetBg, color: C.violet }} title="La Producción real de esta quincena viene de Causación Manual, no de Registrar Producción">🖊 Manual</span>}{f.calculo.pagoPorDia && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.blueBg, color: C.blue }} title="Se le paga por día trabajado, no por producción">📅 Por día</span>}</span>
+                <span>{f.trabajador.nombre}{idsFiscalOpEntran.has(f.trabajador.id) && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: "#E9E4F6", color: "#5B3FA0" }} title="Retirado de Fiscal que sigue por operación: solo cuenta la producción posterior a su retiro; sin cesantías, prima ni vacaciones">retirado · por operación</span>}{idsRetiradosVienenQuincena.has(f.trabajador.id) && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: "#E9E4F6", color: "#5B3FA0" }} title="Retirado que sigue viniendo: solo cuentan los días del huellero después de su retiro y no lleva cesantías, prima ni vacaciones">retirado</span>}{f.calculo.salarioMinimoGarantizado && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.amberBg, color: C.amber }} title="Se le paga fijo el salario mínimo, no por producción">🔒 Mínimo</span>}{f.calculo.causacionManual && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.violetBg, color: C.violet }} title="La Producción real de esta quincena viene de Causación Manual, no de Registrar Producción">🖊 Manual</span>}{f.calculo.pagoPorDia && <span style={{ marginLeft: 6, padding: "1px 7px", borderRadius: 20, fontSize: 10, fontWeight: 700, background: C.blueBg, color: C.blue }} title="Se le paga por día trabajado, no por producción">📅 Por día</span>}</span>
               ) },
               { key: "diasInasistencia", label: "Días sin justificar", align: "right", render: (f) => (
                 <span onClick={() => setDetalleFaltas({ trabajador: f.trabajador, fechas: f.calculo.fechasFalta || [] })} style={{ fontWeight: 800, color: f.calculo.diasInasistencia > 0 ? C.red : C.green, cursor: "pointer", textDecoration: "underline" }} title="Ver el detalle de las fechas">{f.calculo.diasInasistencia}</span>
@@ -15783,7 +15790,7 @@ function DeduccionesNominaView({ lotesConCobros, trabajadores, puedeAgregarCobro
   );
 }
 // ─── REGISTRAR PRODUCCIÓN (pago por pieza / proceso) ───────────────────────
-function RegistrarProduccionView({ trabajadores, precios, produccion, produccionCompleta, costosTeoricoProceso, currentUser, onGuardar, onBorrar, isAdmin }) {
+function RegistrarProduccionView({ trabajadores, precios, produccion, produccionCompleta, costosTeoricoProceso, currentUser, onGuardar, onBorrar, isAdmin, retiradosVienen = [] }) {
   const [trabajadorId, setTrabajadorId] = useState("");
   const [fecha, setFecha] = useState(today());
   const [proceso, setProceso] = useState("");
@@ -15977,8 +15984,10 @@ function RegistrarProduccionView({ trabajadores, precios, produccion, produccion
   // siguen trabajando por operación: se ofrecen igual en el selector (marcados
   // «retirado · por operación») para poder causarles producción. Los retirados
   // de otros tipos de nómina NO salen.
+  // (2026-12-29, a pedido de Fredy) También salen los retirados de Fiscal / Fiscal Destajo marcados «sigue viniendo» en el Tabulador de Asistencia
+  // (caso Erika Meza: sigue haciendo operaciones después de retirarse). Solo cuenta su producción posterior a la fecha de retiro (ver Nómina Destajo).
   const trabajadoresActivos = trabajadores
-    .filter((t) => t.activo || (t.activo === false && t.tipoNomina === "Destajo"))
+    .filter((t) => t.activo || (t.activo === false && t.tipoNomina === "Destajo") || esRetiradoFiscalPorOperacion(t, retiradosVienen, today()))
     .map((t) => (t.activo ? t : { ...t, nombre: `${t.nombre} (retirado · por operación)` }));
   const total = (Number(cantidad) || 0) * (Number(precioReal) || 0);
   // El lote encontrado solo cuenta si sigue siendo el de la referencia
@@ -21727,7 +21736,7 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           </h1>
           {!areaLider && <BannerQuincenasAbiertas />}
           {subView === "dashboard" && !areaLider && !soloNovedades && <DashboardNominaView trabajadores={trabajadores} precios={precios} produccion={produccion} horas={horas} />}
-          {subView === "produccion" && !soloNovedades && <RegistrarProduccionView trabajadores={trabajadoresVisibles} precios={precios} produccion={produccionVisible} produccionCompleta={produccion} costosTeoricoProceso={costosTeoricoProceso} currentUser={currentUser} onGuardar={guardarProduccion} onBorrar={borrarProduccion} isAdmin={isAdmin} />}
+          {subView === "produccion" && !soloNovedades && <RegistrarProduccionView trabajadores={trabajadoresVisibles} precios={precios} produccion={produccionVisible} produccionCompleta={produccion} costosTeoricoProceso={costosTeoricoProceso} currentUser={currentUser} onGuardar={guardarProduccion} onBorrar={borrarProduccion} isAdmin={isAdmin} retiradosVienen={retiradosVienen} />}
           {subView === "horas" && !soloNovedades && <RegistrarHorasView trabajadores={trabajadoresVisibles} horas={horasVisibles} currentUser={currentUser} onGuardar={guardarHoras} onBorrar={borrarHoras} isAdmin={isAdmin} puedeEditarHoras={isAdmin || !!puedeEditarHorasExtra} />}
           {subView === "horas_extras" && !soloNovedades && <RegistrarHorasExtrasView trabajadores={trabajadoresVisibles} horasExtras={horasExtras} currentUser={currentUser} onGuardar={guardarHorasExtras} onBorrar={borrarHorasExtras} isAdmin={isAdmin} puedeEditarHorasExtra={isAdmin || !!puedeEditarHorasExtra} />}
           {subView === "bonificaciones" && !soloNovedades && <RegistrarBonificacionView trabajadores={trabajadoresVisibles} bonificaciones={bonificaciones} currentUser={currentUser} onGuardar={guardarBonificacion} onBorrar={borrarBonificacion} isAdmin={isAdmin} puedeEditarBonificacion={isAdmin || !!puedeEditarBonificacion} />}
