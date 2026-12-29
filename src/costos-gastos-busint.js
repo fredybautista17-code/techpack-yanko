@@ -19,6 +19,8 @@ export const FUERA_POR_CODIGO = {
   OBFIN: "Obligaciones financieras: ya están en las cuotas de Endeudamiento",
 };
 const REGLAS_NOMBRE = [
+  // (2026-12-29) El transporte de tela e insumos ya va dentro del costo del lote: queda fuera con su motivo y se compara en la bolita «Transporte urbano» de ¿Cubro mis costos?.
+  [/TR(A)?NSP?\.? .*TELA|TRANSPORTE (DE )?TELA/, "Transporte de tela e insumos: ya va en el costo del lote (se compara en la bolita Transporte urbano)"],
   [/NOMINA/, "Nómina: ya está en la nómina fiscal"],
   [/SEGURIDAD SOCIAL|PARAFISCAL/, "Seguridad social: ya está en la nómina fiscal"],
   [/PRESTACION/, "Prestaciones: ya están en la nómina fiscal"],

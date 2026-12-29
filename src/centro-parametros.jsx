@@ -227,6 +227,32 @@ export function construirParametros({ config, users, datos }) {
   }
   secciones.push({ id: "talento_presupuesto", titulo: "Talento Humano: presupuesto", icono: "💜", filas: th });
 
+  // ── Costos: estructura por bolitas en ¿Cubro mis costos? (2026-12-29) ─────
+  const bol = [];
+  const dBol = datos.bolitasCfg;
+  bol.push(fila("bol_impuestos", "Bolita «Impuestos»", "info",
+    "Solo cuentan ICA (industria y comercio) y retención en la fuente. Predial, vehículos, timbre y demás impuestos quedan fuera de la bolita con su motivo (siguen contando en «Gastos del mes» si están activos). El contador debe confirmar que la retención en la fuente sea costo de la operación; no es asesoría contable.",
+    "Planeación → Tablero de Costos → ¿Cubro mis costos? → 2.1 Bolitas. Regla fija"));
+  bol.push(fila("bol_papeleria", "Bolita «Papelería»", "info",
+    "Va el concepto de Busint con código CPAPE («Útiles de papelería y fotocopias»); también lo que en el nombre diga papelería, útiles, tóner o fotocopias.",
+    "¿Cubro mis costos? → 2.1 Bolitas. Regla fija"));
+  bol.push(fila("bol_transportes", "Bolitas «Transporte nacional» y «Transporte urbano»", "info",
+    "Transporte nacional: «*SERVICIO TRANSP. MERCANCÍA CIF» (envíos a clientes) y las transportadoras. Transporte urbano: mensajería, domicilios y transporte interno. Cada concepto se puede cambiar de bolita desde la ventana de la bolita («Va en la bolita») y vale para todos los meses.",
+    "¿Cubro mis costos? → 2.1 Bolitas. Regla fija"));
+  bol.push(fila("bol_lote", "Transporte de tela e insumos (ya va en el lote)", "info",
+    "«*SERVICIO TRNSP. TELA E INSUMOS CIF» ya va dentro del costo del lote: no suma a ninguna bolita. Se compara el gasto de Busint con el transporte que los lotes del periodo ya llevan (transporte por prenda × prendas despachadas, campo «Transporte» de Dado por Cumplido). La diferencia solo suma si Fredy lo elige. Si el gasto está activo en «Gastos del mes» se avisa porque se estaría contando dos veces.",
+    "¿Cubro mis costos? → 2.1 Bolitas → Transporte urbano. Regla fija"));
+  bol.push(fila("bol_tarifa", "Tarifa por prenda de cada bolita", "info",
+    "Promedio de los últimos 3 meses cerrados con gastos guardados ÷ promedio de prendas despachadas de esos meses (de los cierres guardados; si no hay cierres, las del periodo actual). Las líneas apagadas en «Gastos del mes» no cuentan y se avisan en el cruce de la bolita.",
+    "¿Cubro mis costos? → 2.1 Bolitas. Regla fija"));
+  if (dBol) {
+    bol.push(!dBol.ok ? noLeido(dBol, "Elecciones de bolita guardadas", "¿Cubro mis costos? → 2.1 Bolitas")
+      : fila("bol_elecciones", "Conceptos que elegiste mover de bolita", "info",
+        `${plural(Object.keys(dBol.data?.asignaciones || {}).length, "concepto cambiado a mano", "conceptos cambiados a mano")} · diferencia del transporte de tela: ${dBol.data?.loteSumaDiferencia ? "se suma" : "no se suma"}`,
+        "¿Cubro mis costos? → 2.1 Bolitas → ventana de cada bolita"));
+  }
+  secciones.push({ id: "costos_bolitas", titulo: "Costos: bolitas de estructura", icono: "🫧", filas: bol });
+
   // ── Planta Yanko ──────────────────────────────────────────────────────────
   const dPl = datos.planta;
   const planta = [];
@@ -287,13 +313,14 @@ export default function CentroParametros({ db, T, config, users, onIrTab }) {
   const cargar = useCallback(async () => {
     setCargando(true);
     const anioPresTalento = new Date().getFullYear() + 1;
-    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento] = await Promise.all([
+    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento, bolitasCfg] = await Promise.all([
       leerColeccion(db, "nomina_trabajadores"), leerColeccion(db, "nomina_areas"), leerColeccion(db, "nomina_turnos"), leerColeccion(db, "nomina_grupos_trabajo"),
       leerDoc(db, "config", "planta_modulos"), leerColeccion(db, "cotizador_parametros"), leerDoc(db, "bodega_config", "main"), leerDoc(db, "corte_config", "main"),
       leerDoc(db, "config", "nomina_permisos"), leerColeccion(db, "nomina_quincenas_abiertas"), leerEstadoClave(),
       leerColeccion(db, "nomina_talento_eventos"), leerDoc(db, "nomina_talento_presupuesto", `${anioPresTalento}__todos`), leerColeccion(db, "nomina_talento_gastos"),
+      leerDoc(db, "costos_config", "bolitas"),
     ]);
-    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento, anioPresTalento });
+    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento, bolitasCfg, anioPresTalento });
     setLeidoEn(new Date());
     setCargando(false);
   }, [db]);

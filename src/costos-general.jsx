@@ -7,7 +7,7 @@
 //     y vacaciones de esos trabajadores.
 //   · A quién estamos ayudando: lista por trabajador con lo que produjo, lo que se le pagó y su provisión.
 // Lo que producen los de destajo ya está dentro del costo del lote; por eso aquí solo entra la diferencia.
-// Escribe solo en costos_gastos_mes (gastos cargados) y costos_cierres_mes (foto del cierre). Lo demás solo lo lee.
+// Escribe solo en costos_gastos_mes (gastos cargados), costos_cierres_mes (foto del cierre) y costos_config (lo que se elige, p. ej. a qué bolita va cada gasto). Lo demás solo lo lee.
 import React, { useState, useEffect, useMemo } from "react";
 import { collection, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
 import { getApps } from "firebase/app";
@@ -19,8 +19,10 @@ import { diasDeTrabajoDelMes } from "./dias-habiles";
 import { mismoNombre } from "./corte-equipos";
 import { unirPorAlias } from "./nombres-alias";
 import { lineasDesdeBusint, fusionarBusint } from "./costos-gastos-busint";
-import { cierreGeneral, periodoCosto, lotesDelPeriodo, parsearGastos, totalGastos, detalleLotes, detalleFiscal, estimarQuincenaFiscal, AREAS_FUERA_DEFECTO, cuentaPorDefecto, TIPO_FISCAL, TIPO_FISCAL_DESTAJO, TIPO_PRESTACION, DESTAJO_AYUDA_FUERA_DEFECTO, DESTAJO_PROVISION_FUERA_DEFECTO } from "./costos-general-calculo";
+import { cierreGeneral, despachadaEfectiva, periodoCosto, lotesDelPeriodo, parsearGastos, totalGastos, detalleLotes, detalleFiscal, estimarQuincenaFiscal, AREAS_FUERA_DEFECTO, cuentaPorDefecto, TIPO_FISCAL, TIPO_FISCAL_DESTAJO, TIPO_PRESTACION, DESTAJO_AYUDA_FUERA_DEFECTO, DESTAJO_PROVISION_FUERA_DEFECTO } from "./costos-general-calculo";
 import { TIPO_POR_DIAS } from "./nomina-por-dias";
+import { resumenBolitas, coberturaEnOrden, mesesCerradosAntes, transporteEnLotes, ID_RESTO } from "./costos-bolitas-calculo";
+import { BolitasEstructura, ventanaBolita } from "./costos-bolitas-vista";
 
 const C = {
   ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF",
@@ -396,7 +398,7 @@ export default function CostosGeneralView({ db }) {
     if (!actual === porArea) delete exc[p.key]; else exc[p.key] = !actual;
     guardarDestajo({ ...destajoCfg, [kE]: exc });
   }
-  const [datos, setDatos] = useState({ cargando: true, error: "", lotes: [], bases: [], fichas: [], liqFiscal: [], liqFD: [], liqPS: [], liqPD: [], gastosMes: null, gastosAnterior: null, cierreGuardado: null });
+  const [datos, setDatos] = useState({ cargando: true, error: "", lotes: [], bases: [], fichas: [], liqFiscal: [], liqFD: [], liqPS: [], liqPD: [], gastosMes: null, gastosAnterior: null, cierreGuardado: null, gastosHistorico: [], despachadasCierres: {} });
   const [gastosEdit, setGastosEdit] = useState(null);
   const [archivoGastos, setArchivoGastos] = useState("");
   const [msgGastos, setMsgGastos] = useState("");
@@ -407,6 +409,35 @@ export default function CostosGeneralView({ db }) {
   const [busq, setBusq] = useState("");
   const [verGastos, setVerGastos] = useState(false);
   const [ventana, setVentana] = useState(null);
+  // (2026-12-29, a pedido de Fredy) Bolitas de estructura: a qué bolita va cada concepto de gasto (se guarda en costos_config/bolitas) y qué hacer con la diferencia del transporte de tela.
+  const [asignBolitas, setAsignBolitas] = useState({});
+  const [loteSuma, setLoteSuma] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    getDoc(doc(db, "costos_config", "bolitas"))
+      .then((d) => {
+        if (!vivo || !d.exists()) return;
+        const g = d.data();
+        if (g.asignaciones && typeof g.asignaciones === "object" && !Array.isArray(g.asignaciones)) setAsignBolitas(g.asignaciones);
+        setLoteSuma(!!g.loteSumaDiferencia);
+      })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [db]);
+  async function guardarBolitas(asign, suma) {
+    try { await setDoc(doc(db, "costos_config", "bolitas"), { asignaciones: asign, loteSumaDiferencia: suma, actualizadoEn: new Date().toISOString() }); }
+    catch (e) { setMsgGastos(`No se pudo guardar la elección de la bolita: ${e?.message || e}`); }
+  }
+  function asignarBolita(llave, valor) {
+    const nuevo = { ...asignBolitas };
+    if (valor) nuevo[llave] = valor; else delete nuevo[llave];
+    setAsignBolitas(nuevo);
+    guardarBolitas(nuevo, loteSuma);
+  }
+  function cambiarLoteSuma(v) {
+    setLoteSuma(v);
+    guardarBolitas(asignBolitas, v);
+  }
 
   useEffect(() => {
     let vivo = true;
@@ -444,6 +475,9 @@ export default function CostosGeneralView({ db }) {
           liqPD: liqPD.docs.map((d) => ({ ...d.data(), id: d.id })),
           gastosMes: gs.find((g) => g.id === ym) || null,
           gastosAnterior: anteriores[0] || null,
+          // (2026-12-29) Para las bolitas: todos los meses con gastos guardados y las prendas despachadas de cada cierre.
+          gastosHistorico: gs.map((g) => ({ id: g.id, lineas: Array.isArray(g.lineas) ? g.lineas : [] })),
+          despachadasCierres: Object.fromEntries(cierres.docs.map((d) => [d.id, Number(d.data().resumen?.despachadas) || 0])),
           cierreGuardado: cierres.docs.map((d) => ({ ...d.data(), id: d.id })).find((c) => c.id === ym) || null,
         });
       })
@@ -549,6 +583,13 @@ export default function CostosGeneralView({ db }) {
   const r = useMemo(() => cierreGeneral({ lotes: lotesPeriodo, bases: datos.bases, gastos: lineasGastos, liquidacionesFiscal: liqTodas, areasDestajo, fichas: datos.fichas, areasFuera, excepciones, equiposCorte, destajoOpc: destajoCfg, factorPeriodo: per.factor }), [datos, lotesPeriodo, liqTodas, per, lineasGastos, areasDestajo, areasFuera, excepciones, equiposCorte, destajoCfg]);
   // El cierre del mes que se guarda siempre es del MES COMPLETO, sin importar el periodo que se esté viendo.
   const rMes = useMemo(() => (per.esMes && !liqEst.length ? r : cierreGeneral({ lotes: datos.lotes, bases: datos.bases, gastos: lineasGastos, liquidacionesFiscal: liqMes, areasDestajo, fichas: datos.fichas, areasFuera, excepciones, equiposCorte, destajoOpc: destajoCfg })), [per, r, liqEst, datos, liqMes, lineasGastos, areasDestajo, areasFuera, excepciones, equiposCorte, destajoCfg]);
+  // Bolitas de estructura (Impuestos, Papelería, Transporte urbano y nacional): reparten los gastos del periodo y comparan con los 3 meses cerrados.
+  const mesesCerr = useMemo(() => mesesCerradosAntes(anio, mes), [anio, mes]);
+  const bolitas = useMemo(() => resumenBolitas({
+    lineasActual: lineasGastos, factor: per.factor, historico: datos.gastosHistorico, mesesCerrados: mesesCerr, despachadasMes: datos.despachadasCierres,
+    despachadasActual: r.recogido.despachadas, asignaciones: asignBolitas, transporteLotes: transporteEnLotes(lotesPeriodo, despachadaEfectiva), sumarDiferencia: loteSuma,
+  }), [lineasGastos, per, datos.gastosHistorico, datos.despachadasCierres, mesesCerr, r, asignBolitas, lotesPeriodo, loteSuma]);
+  const coberturaBolitas = useMemo(() => coberturaEnOrden({ recogido: r.recogido.aporte, restoActual: bolitas.restoActual, bolitas: bolitas.bolitas }), [r, bolitas]);
 
   const ayudaQ = useMemo(
     () => ayudaQuincenasPorPersona(ym, r.destajo.personas, { fichas: datos.fichas, ...nominaQ }, hoy.toISOString().slice(0, 10)),
@@ -688,6 +729,13 @@ export default function CostosGeneralView({ db }) {
   function armarVentana(v) {
     const mesTxt = `${MESES[mes - 1]} ${anio}${per.esMes ? "" : ` · ${per.etiqueta}`}`;
     const cerrar = () => setVentana(null);
+    if (v.tipo === "bolita") {
+      const conDatos = mesesCerr.filter((id) => datos.gastosHistorico.some((h) => h.id === id)).length;
+      return ventanaBolita({
+        id: v.id, resumen: bolitas, mesesCerrados: mesesCerr, asignaciones: asignBolitas, onAsignar: asignarBolita, loteSuma, onLoteSuma: cambiarLoteSuma, mesTxt, ym, cerrar,
+        mesesConDatoTxt: `Meses anteriores con gastos guardados: ${conDatos} de ${mesesCerr.length}.`,
+      });
+    }
     const sinDetalle = r.destajo.areas.filter((a) => !a.detalle);
     const porEquipos = r.destajo.areas.filter((a) => a.porEquipos);
     const personasAyuda = r.destajo.personas.filter((p) => p.resultado < 0 || p.horas > 0);
@@ -953,6 +1001,10 @@ export default function CostosGeneralView({ db }) {
           <Boton onClick={() => setVentana({ tipo: "fiscal" })}>Revisar en nómina fiscal</Boton>
         </div>
       )}
+      <div style={{ fontSize: 13.5, fontWeight: 800, color: C.ink, marginBottom: 8 }}>2.1 · De esos gastos, por grupos (bolitas)</div>
+      <BolitasEstructura resumen={bolitas} cobertura={coberturaBolitas} restoCubierto={r.recogido.aporte >= bolitas.restoActual} onAbrir={setVentana} prendasTxt={bolitas.prendasBase > 0 ? `${fmt(bolitas.prendasBase)} prendas despachadas (${bolitas.prendasOrigen})` : "prendas despachadas (aún no hay)"} />
+      <div style={{ height: 18 }} />
+
       <div style={{ fontSize: 15, fontWeight: 800, color: C.ink, marginBottom: 8 }}>3 · Áreas de destajo: lo que pone la estructura</div>
       <div style={caja}>
         <table style={tabla}>
