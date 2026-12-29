@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { candidatosGastos, proveedoresDeTexto } from "./gastos-busint-calculo";
+import PresupuestoEventosView from "./talento-eventos";
 import {
   COL_GASTOS_TALENTO, COL_PRESUPUESTO_TALENTO, CONCEPTOS_TALENTO_DEFECTO, MESES_CORTOS, TODOS,
   armarSerie, sugerirPresupuesto, proyeccionCierre, comparacionAnioEnCurso, gastoTalentoDeFactura, itemsDeGastos, claveItem, idPresupuesto, hoyBogotaISO,
@@ -275,7 +276,7 @@ function GraficaAnios({ serie, totalPres }) {
 }
 
 // ─── Pantalla ───
-export default function GastosTalentoHumanoView({ db, functionsClient, currentUser, isAdmin }) {
+export default function GastosTalentoHumanoView({ db, functionsClient, currentUser, isAdmin, trabajadores }) {
   const hoy = hoyBogotaISO();
   const { lista: gastosRaw, error: errGastos } = useColeccion(db, COL_GASTOS_TALENTO);
   const { lista: presRaw, error: errPres } = useColeccion(db, COL_PRESUPUESTO_TALENTO);
@@ -289,6 +290,8 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
   const [aviso, setAviso] = useState("");
   const [verFacturas, setVerFacturas] = useState(false);
   const [quitar, setQuitar] = useState("");
+  // (2026-12-29, a pedido de Fredy) «Por eventos» es el modo principal del presupuesto; «Mes por mes» queda como respaldo.
+  const [modoPres, setModoPres] = useState("eventos");
 
   const items = useMemo(() => itemsDeGastos(gastos), [gastos]);
   const itemEf = item === TODOS || items.includes(item) ? item : TODOS;
@@ -376,13 +379,20 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
       </div>
       {(errGastos || errPres) && <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 12 }}>⚠ {errGastos || errPres}</div>}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+        {[["eventos", "🎉 Presupuesto por eventos"], ["meses", "📅 Mes por mes"]].map(([id, n]) => (
+          <button key={id} onClick={() => setModoPres(id)} aria-pressed={modoPres === id} style={{ border: `1px solid ${modoPres === id ? C.violet : C.border}`, background: modoPres === id ? C.violet : C.white, color: modoPres === id ? C.white : C.ink, borderRadius: 10, padding: "8px 16px", fontWeight: 800, fontSize: 13.5, cursor: "pointer", fontFamily: "inherit" }}>{n}</button>
+        ))}
+      </div>
+      {modoPres === "eventos" && gastosRaw !== null && <PresupuestoEventosView db={db} gastos={gastos} trabajadores={trabajadores} currentUser={currentUser} hoy={hoy} onTraer={() => setModal(true)} />}
+      {modoPres === "eventos" && gastosRaw === null && <div style={{ padding: 20, color: C.slate, fontSize: 13 }}>Cargando…</div>}
+      {modoPres === "meses" && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
         {[TODOS, ...items].map((x) => (
           <button key={x} onClick={() => setItem(x)} aria-pressed={itemEf === x} style={{ border: `1px solid ${itemEf === x ? C.ink : C.border}`, background: itemEf === x ? C.ink : C.white, color: itemEf === x ? C.white : C.ink, borderRadius: 999, padding: "5px 14px", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>{x === TODOS ? "Todos los ítems" : x}</button>
         ))}
         <button onClick={() => setModal(true)} style={{ border: `1px dashed ${C.border}`, background: C.white, color: C.slate, borderRadius: 999, padding: "5px 14px", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>+ Agregar concepto</button>
-      </div>
+      </div>}
 
-      {gastosRaw === null ? (
+      {modoPres !== "meses" ? null : gastosRaw === null ? (
         <div style={{ padding: 20, color: C.slate, fontSize: 13 }}>Cargando…</div>
       ) : !serie.anios.length ? (
         <div style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: "32px 24px", textAlign: "center" }}>
