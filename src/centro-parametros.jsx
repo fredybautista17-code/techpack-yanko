@@ -16,6 +16,10 @@ const NOM_DIVISOR_HORAS = 210;
 const NOM_RETARDOS_LIBRES = 3;
 const NOM_TOPE_PERMISOS = 3;
 const NOM_FECHA_INICIO = "2026-11-16";
+// (2026-12-29) Tasas que usa la «Pausa total» (TASA_EPS_TRABAJADOR, TASA_PENSION_TRABAJADOR, TASA_PENSION_EMPLEADOR de modulo-nomina.jsx).
+const NOM_SALUD_PAUSA = 4;
+const NOM_PENSION_TRAB = 4;
+const NOM_PENSION_EMP = 12;
 const pesos = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CO");
 
 const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -159,6 +163,10 @@ export function construirParametros({ config, users, datos }) {
     `Sin tolerancia (7:01 ya es retardo). Los ${NOM_RETARDOS_LIBRES} primeros del mes son libres; desde el ${NOM_RETARDOS_LIBRES + 1}.º cada retardo descuenta 1 hora (sueldo ÷ ${NOM_DIVISOR_HORAS}). Aplica a todos y siempre se descuenta, también en Destajo.`,
     "Nómina → Novedades → Retardos del mes (Talento Humano puede forzar un descuento). El resto es regla fija"));
   reglas.push(fila("rp_dia", "Día completo sin venir", "info", "Licencia No Remunerada: se descuenta sueldo ÷ 30 (y auxilio ÷ 30) de ese día; también en Destajo con mínimo garantizado. No se puede reponer con horas.", "Nómina → Novedades → Permisos → «Día completo». Regla fija"));
+  // (2026-12-29, a pedido de Fredy) Suspensión de contrato con «Pausa total» (caso aprendiz SENA con vacaciones colectivas).
+  reglas.push(fila("rp_pausa", "Suspensión de contrato con «Pausa total»", "info",
+    `Se registra con el motivo «Suspensión de Contrato» y la casilla «Pausa total». Sueldo y auxilio de transporte quedan en $0 por días de calendario (mes de 30 días: el 31 no cuenta y febrero se completa a 30). La empresa asume salud (${NOM_SALUD_PAUSA} %) y pensión (${NOM_PENSION_TRAB + NOM_PENSION_EMP} %: ${NOM_PENSION_TRAB} % del trabajador + ${NOM_PENSION_EMP} % de la empresa) sobre el sueldo de la ficha ÷ 30 por cada día de pausa, hasta 15 días por quincena; se ve en las columnas EPS, Pensión trab. y Pensión empresa de Nómina Fiscal (neto del trabajador en $0). ARL y caja no se calculan en la pausa. Los días que la persona venga a trabajar durante la pausa se pagan en Nómina Por Días y no cuentan como trabajados ni «con permiso» en Fiscal. Pensión, ARL y caja del aprendiz: por confirmar con el contador o el SENA.`,
+    "Nómina → Novedades → Motivos de Ausencia → «+ Nueva Ausencia» (casilla «Pausa total»). Regla fija del cálculo"));
   reglas.push(fila("rp_incap", "Incapacidad", "info", "Solo suma al pago de la quincena en Nómina Fiscal (con piso del mínimo, SMMLV ÷ 30 por día). En Fiscal Destajo y Destajo no se suma ni se resta; sigue registrada y cuenta en las estadísticas. «Incapacidades por cobrar» (EPS/ARL) es solo Fiscal.", "Nómina → Novedades → Permisos (registro) · Liquidaciones → Incapacidades por cobrar. Regla fija"));
   if (dTr.ok) {
     const destajo = dTr.data.filter((t) => t.activo !== false && t.tipoNomina === "Destajo");
@@ -188,6 +196,36 @@ export function construirParametros({ config, users, datos }) {
         "Nómina → cada pantalla de nómina → «Abrir quincena para editar»"));
   }
   secciones.push({ id: "nomina_reglas", titulo: "Nómina: reglas de pago", icono: "💵", filas: reglas });
+
+  // ── Talento Humano: presupuesto por eventos (2026-12-29) ──────────────────
+  const th = [];
+  const dEv = datos.eventosTalento, dPr = datos.presTalento, dGa = datos.gastosTalento;
+  const anioP = datos.anioPresTalento || new Date().getFullYear() + 1;
+  if (dEv && dPr) {
+    if (!dEv.ok || !dPr.ok) th.push(noLeido(!dEv.ok ? dEv : dPr, `Presupuesto ${anioP} por eventos`, "Nómina → Personal → Gastos de Talento Humano"));
+    else {
+      const delAnio = dEv.data.filter((e) => e.valores && e.valores[String(anioP)]);
+      const guardadoEv = dPr.existe && dPr.data?.modo === "eventos";
+      th.push(fila("th_presupuesto", `Presupuesto ${anioP} por eventos`, guardadoEv ? "ok" : delAnio.length ? "aviso" : "falta",
+        guardadoEv ? `${plural(delAnio.length, "evento", "eventos")} · guardado por ${pesos(dPr.data.total)}${dPr.data.actualizadoPor ? " (" + dPr.data.actualizadoPor + ")" : ""}`
+          : delAnio.length ? `${plural(delAnio.length, "evento creado", "eventos creados")} pero el presupuesto no se ha guardado (se guarda con «Guardar presupuesto»)`
+            : dPr.existe ? `Hay un presupuesto mes por mes guardado por ${pesos(dPr.data.total)}; todavía no hay eventos` : "Sin eventos: se crean en «Presupuesto por eventos»",
+        "Nómina → Personal → Gastos de Talento Humano → 🎉 Presupuesto por eventos"));
+    }
+  }
+  th.push(fila("th_reglas", "Cómo se calcula el presupuesto por eventos", "info",
+    "Cada evento tiene un mes y un valor: fijo, o por persona × las personas activas (trabajadores activos de Nómina). El presupuesto de cada mes es la suma de sus eventos y el total anual alimenta la tarjeta de Mi Día de Talento Humano. «Mes por mes» muestra ese mismo presupuesto en solo lectura (con un ítem filtrado solo muestra el sugerido como referencia). Un presupuesto mes por mes guardado antes no se borra: al reemplazarlo pide confirmar y queda copiado.",
+    "Nómina → Personal → Gastos de Talento Humano. Regla fija"));
+  th.push(fila("th_comparar", "Comparar eventos con años anteriores", "info",
+    "Lo gastado por evento sale de las facturas de Busint cargadas al evento (dato exacto); si el evento no tiene facturas ese año se toma el total del mes y se marca «~ aproximado». Un gasto de más de 20 veces la mediana de los años con gasto es «dato atípico»: no entra en el promedio y conviene revisar la factura.",
+    "Nómina → Personal → Gastos de Talento Humano → Comparar con años anteriores. Regla fija"));
+  if (dGa) {
+    th.push(!dGa.ok ? noLeido(dGa, "Facturas cargadas a eventos", "Nómina → Personal → Gastos de Talento Humano")
+      : fila("th_facturas", "Facturas de Talento Humano cargadas a un evento", !dGa.data.length ? "info" : dGa.data.some((g) => !g.eventoId) ? "aviso" : "ok",
+        dGa.data.length ? `${dGa.data.filter((g) => g.eventoId).length} con evento · ${dGa.data.filter((g) => !g.eventoId).length} sin evento (de ${dGa.data.length} facturas traídas de Busint)` : "Todavía no se han traído facturas de Busint",
+        "Nómina → Personal → Gastos de Talento Humano → «Asignar facturas» en cada evento"));
+  }
+  secciones.push({ id: "talento_presupuesto", titulo: "Talento Humano: presupuesto", icono: "💜", filas: th });
 
   // ── Planta Yanko ──────────────────────────────────────────────────────────
   const dPl = datos.planta;
@@ -248,12 +286,14 @@ export default function CentroParametros({ db, T, config, users, onIrTab }) {
 
   const cargar = useCallback(async () => {
     setCargando(true);
-    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado] = await Promise.all([
+    const anioPresTalento = new Date().getFullYear() + 1;
+    const [trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento] = await Promise.all([
       leerColeccion(db, "nomina_trabajadores"), leerColeccion(db, "nomina_areas"), leerColeccion(db, "nomina_turnos"), leerColeccion(db, "nomina_grupos_trabajo"),
       leerDoc(db, "config", "planta_modulos"), leerColeccion(db, "cotizador_parametros"), leerDoc(db, "bodega_config", "main"), leerDoc(db, "corte_config", "main"),
       leerDoc(db, "config", "nomina_permisos"), leerColeccion(db, "nomina_quincenas_abiertas"), leerEstadoClave(),
+      leerColeccion(db, "nomina_talento_eventos"), leerDoc(db, "nomina_talento_presupuesto", `${anioPresTalento}__todos`), leerColeccion(db, "nomina_talento_gastos"),
     ]);
-    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado });
+    setDatos({ trabajadores, areas, turnos, grupos, planta, cotParametros, bodega, corte, topePermisos, quincenasAbiertas, claveEstado, eventosTalento, presTalento, gastosTalento, anioPresTalento });
     setLeidoEn(new Date());
     setCargando(false);
   }, [db]);
