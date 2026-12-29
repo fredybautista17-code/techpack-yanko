@@ -129,6 +129,8 @@ export default function LoQueCuestaOperarView({ db, isAdmin, usuario, onIr }) {
       } else if (a.tipo === "cuota") {
         await setDoc(doc(db, COL_PAGOS_OPERAR, `${a.cuotaId}__${ym}`), { kind: "pago", cuotaId: a.cuotaId, ym, pagado: pagado ? Math.round(it.valor) : 0, actualizadoEn: ahora });
       } else if (a.tipo === "liq") {
+        const lq = (liqRetiro || []).find((x) => x.id === a.liqId);
+        if (lq && Array.isArray(lq.pagos) && lq.pagos.length) throw new Error("esta liquidación tiene pagos parciales: registra el pago en Nómina → Liquidaciones → 💳 Pagos");
         await setDoc(doc(db, "nomina_liquidaciones_retiro", a.liqId), { estadoPago: pagado ? "pagada" : "no_pagada", pagadaEn: pagado ? hoy : "" }, { merge: true });
       } else if (a.tipo === "prov") {
         await setDoc(doc(db, "contabilidad_pagos_programados", a.id), pagado ? { estado: "pagado", pagadoEn: hoy, pagadoPor: usuario || "", actualizadoEn: ahora } : { estado: "programado", pagadoEn: null, pagadoPor: null, actualizadoEn: ahora }, { merge: true });

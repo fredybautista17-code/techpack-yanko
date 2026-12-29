@@ -17,6 +17,7 @@ import { collection, deleteField, doc, onSnapshot, setDoc, writeBatch } from "fi
 import { getAuth } from "firebase/auth";
 import { pagadoPrestacionesMapa, resumenLiquidacion, resumenMes } from "./prestaciones-pagos-calculo";
 import { PagosLiquidacionModal, ProgramarPagoModal, fechaCorta } from "./prestaciones-pagos-vista";
+import { saldoRetiro, pagadoRetiroEnMes } from "./liquidacion-retiro-pagos";
 
 export const COL_PAGOS_CUOTAS = "contabilidad_cuotas_pagos";
 const C = { ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", blue: "#3D6B9E" };
@@ -60,7 +61,7 @@ export function useCuotasPagos(db) {
 
 // Una persona con liquidación pendiente: casilla «Pagar este mes» (con monto y día) y botón «Pagado».
 function FilaLiqProg({ l, prog, puedeEditar, onProgramar, onPagada }) {
-  const total = Math.round(Number(l.totalAPagar) || 0);
+  const total = Math.round(saldoRetiro(l));
   const [monto, setMonto] = useState(String(Math.round(prog?.monto ?? total)));
   const [dia, setDia] = useState(String(prog?.dia ?? 25));
   useEffect(() => { setMonto(String(Math.round(prog?.monto ?? total))); setDia(String(prog?.dia ?? 25)); }, [prog?.monto, prog?.dia, total]);
@@ -81,7 +82,7 @@ function FilaLiqProg({ l, prog, puedeEditar, onProgramar, onPagada }) {
         <td style={td}>
           <span style={{ display: "inline-flex", gap: 6 }}>
             {cambio ? <button style={{ ...btn, color: C.green }} onClick={guardarCambio}>Guardar</button> : null}
-            <button style={btn} onClick={onPagada}>Pagado</button>
+            {Array.isArray(l.pagos) && l.pagos.length ? <span style={{ fontSize: 11, color: C.slate }} title="Tiene pagos parciales: se registran en Nómina → Liquidaciones → 💳 Pagos">pago parcial · ver en Nómina</span> : <button style={btn} onClick={onPagada}>Pagado</button>}
           </span>
         </td>
       ) : null}
@@ -117,8 +118,8 @@ export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, pres
   const pagadasMes = (liquidaciones || []).filter((l) => l.estadoPago === "pagada" && String(l.pagadaEn || "").slice(0, 7) === ym);
   const plan = planProgramado ? Math.round(progs.reduce((t, d) => t + (Number(d.monto) || 0), 0)) : Number(planDoc?.plan) || 0;
   const pendientes = (liquidaciones || []).filter((l) => l.estadoPago !== "pagada");
-  const pendTotal = pendientes.reduce((s, l) => s + (Number(l.totalAPagar) || 0), 0);
-  const pagadoAuto = (liquidaciones || []).filter((l) => l.estadoPago === "pagada" && String(l.pagadaEn || "").slice(0, 7) === ym).reduce((s, l) => s + (Number(l.totalAPagar) || 0), 0);
+  const pendTotal = pendientes.reduce((s, l) => s + saldoRetiro(l), 0);
+  const pagadoAuto = (liquidaciones || []).reduce((s, l) => s + pagadoRetiroEnMes(l, ym), 0);
   const hayManual = planDoc && planDoc.pagadoManual !== undefined && planDoc.pagadoManual !== null && planDoc.pagadoManual !== "";
   const pagadoLiq = hayManual ? Number(planDoc.pagadoManual) || 0 : pagadoAuto;
   const [verPend, setVerPend] = useState(false);
@@ -280,7 +281,7 @@ export function TablaCuotasPago({ db, ym, cuotasLista, mapa, liquidaciones, pres
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead><tr><th style={thL}>Persona</th><th style={th}>Liquidación</th><th style={{ ...th, textAlign: "center" }}>Pagar este mes</th><th style={th}>Monto</th><th style={th}>Día</th>{puedeEditar ? <th style={th} /> : null}</tr></thead>
                   <tbody>
-                    {pendientes.slice().sort((x, y) => (Number(y.totalAPagar) || 0) - (Number(x.totalAPagar) || 0)).map((l) => (
+                    {pendientes.slice().sort((x, y) => saldoRetiro(y) - saldoRetiro(x)).map((l) => (
                       <FilaLiqProg key={l.id} l={l} prog={mapa[`liq_prog__${l.id}__${ym}`] || null} puedeEditar={puedeEditar} onProgramar={programar} onPagada={() => marcarPagada(l, true)} />
                     ))}
                     {!pendientes.length ? <tr><td colSpan={6} style={{ ...td, textAlign: "left", color: C.slate }}>No quedan liquidaciones pendientes.</td></tr> : null}

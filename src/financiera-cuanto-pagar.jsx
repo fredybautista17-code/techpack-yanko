@@ -9,6 +9,7 @@ import { collection, doc, getDocs, onSnapshot, query, setDoc, deleteDoc, where }
 import { leerGastosPlanta } from "./financiera-gastos-planta";
 import { cuantoPagarMes, cuotasDelMes, cuotasConLiquidaciones, escalonCuotas, sumarMes, arrastreCuotas, TIPOS_NOMINA, MESES_PONDERADO, cumplimientoPresupuesto } from "./financiera-cuanto-pagar-calculo";
 import { docsPlanPrestaciones } from "./prestaciones-pagos-calculo";
+import { saldoRetiro } from "./liquidacion-retiro-pagos";
 import { TablaCuotasPago, useCuotasPagos, abonarCuota, textoSaldoCuota } from "./financiera-cuotas-pagos";
 import { httpsCallable } from "firebase/functions";
 import { diasDeTrabajoDelMes } from "./dias-habiles";
@@ -542,8 +543,8 @@ export function EndeudamientoView({ db, isAdmin }) {
   const [liqs, setLiqs] = useState([]);
   const [verLiq, setVerLiq] = useState(false);
   useEffect(() => onSnapshot(collection(db, "nomina_liquidaciones_retiro"), (s) => setLiqs(s.docs.map((d) => ({ ...d.data(), id: d.id }))), () => {}), [db]);
-  const liqPend = useMemo(() => liqs.filter((l) => l.estadoPago !== "pagada" && Number(l.totalAPagar) > 0).sort((a, b) => (Number(b.totalAPagar) || 0) - (Number(a.totalAPagar) || 0)), [liqs]);
-  const liqTotal = Math.round(liqPend.reduce((s, l) => s + (Number(l.totalAPagar) || 0), 0));
+  const liqPend = useMemo(() => liqs.filter((l) => l.estadoPago !== "pagada" && saldoRetiro(l) > 0).sort((a, b) => saldoRetiro(b) - saldoRetiro(a)), [liqs]);
+  const liqTotal = Math.round(liqPend.reduce((s, l) => s + saldoRetiro(l), 0));
   const esCuotaLiq = (c) => !!c.vinculoLiquidaciones || /liquidaci/i.test(String(c.nombre || ""));
   async function traerLiq(c) {
     setMsg("");
@@ -726,7 +727,7 @@ export function EndeudamientoView({ db, isAdmin }) {
         <Ventana titulo="Liquidaciones pendientes en Nómina" ancho={520} onClose={() => setVerLiq(false)}>
           {!liqPend.length ? <div style={{ fontSize: 13, color: C.slate }}>No hay liquidaciones «No pagadas» en Nómina.</div> : (
             <div>
-              {liqPend.map((l) => <div key={l.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13, padding: "4px 0", borderBottom: `1px solid ${C.border}` }}><span>{l.nombre || "—"}</span><b style={{ fontVariantNumeric: "tabular-nums" }}>{money(l.totalAPagar)}</b></div>)}
+              {liqPend.map((l) => <div key={l.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13, padding: "4px 0", borderBottom: `1px solid ${C.border}` }}><span>{l.nombre || "—"}</span><b style={{ fontVariantNumeric: "tabular-nums" }}>{money(saldoRetiro(l))}</b></div>)}
               <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13.5, padding: "8px 0 0", fontWeight: 900 }}><span>Total ({liqPend.length})</span><span>{money(liqTotal)}</span></div>
             </div>
           )}

@@ -2,6 +2,7 @@
 // abonos clasificados por rubro, cuotas, liquidaciones programadas, pagos a proveedores programados) para responder tres cosas:
 // 1) ¿cuánto cuesta operar el mes? 2) ¿qué debo pagar y cuándo? 3) ¿cuánto debo aparte (deuda)? Funciones puras (sin Firestore ni React).
 import { lunesDe, sumarDiasISO, esISO } from "./financiera-programar-pagos-calculo";
+import { saldoRetiro } from "./liquidacion-retiro-pagos";
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 export const COL_PAGOS_OPERAR = "contabilidad_cuotas_pagos"; // las marcas «Pagado» de SS, provisiones y gastos van aquí como op__{clave}__{mes}
@@ -131,8 +132,8 @@ export function armarOperar({ config, ym, hoy, est, porCategoria, pagosMapa, cuo
     .filter((c) => c.hasta && !c.vinculoLiquidaciones && !/liquidaci/i.test(String(c.nombre || "")))
     .reduce((s, c) => s + num(c.base !== undefined ? c.base : c.valorMensual) * Math.max(0, mesesEntre(ym, c.hasta) + 1) + Math.max(0, num(c.arrastre)), 0);
   const cuotasSinFin = cuotasReales.filter((c) => !c.hasta && !c.vinculoLiquidaciones && !/liquidaci/i.test(String(c.nombre || ""))).length;
-  const liqPend = (liqRetiro || []).filter((l) => l.estadoPago !== "pagada" && num(l.totalAPagar) > 0);
-  const liqPendTotal = liqPend.reduce((s, l) => s + num(l.totalAPagar), 0);
+  const liqPend = (liqRetiro || []).filter((l) => l.estadoPago !== "pagada" && saldoRetiro(l) > 0);
+  const liqPendTotal = liqPend.reduce((s, l) => s + saldoRetiro(l), 0);
   const liqProgramado = progs.reduce((s, d) => s + num(d.monto), 0);
   const vencidoProv = deudaProv ? num(deudaProv.vencido) : null;
   const deudaTotal = (vencidoProv || 0) + saldoCuotas + liqPendTotal;

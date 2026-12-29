@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import {
   conceptosDe, resumenLiquidacion, armarProgramacion, armarPago, armarAnulacion, siguienteNumeroRecibo, plazoLegal, pasaDelPlazo, datosRecibo,
 } from "./prestaciones-pagos-calculo";
+import { siguienteReciboRetiro } from "./liquidacion-retiro-pagos";
 
 const C = { ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", blue: "#3D6B9E", blueBg: "#EBF1F7" };
 const money = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CO");
@@ -45,6 +46,8 @@ function abrirHtml(titulo, cuerpo) {
   w.document.open(); w.document.write(html); w.document.close();
   return true;
 }
+const per = (t) => (t ? ` <span style="color:#59607a">(${esc(t)})</span>` : "");
+const proxRecibo = (l, todas) => (l && l.esRetiro ? siguienteReciboRetiro(todas) : siguienteNumeroRecibo(todas));
 const cabeza = (l) => `${esc(l.nombre)}${l.cedula ? " · C.C. " + esc(l.cedula) : ""} · ${esc(l.area || "")} · ${esc(l.empleador || "")}<br>Ingreso ${esc(fechaCorta(l.fechaIngreso))}`;
 
 // Recibo de UN pago: lo pagado ese día y el saldo de lo que sigue pendiente de la liquidación.
@@ -52,13 +55,13 @@ export function abrirReciboPago(l, pagoId) {
   const d = datosRecibo(l, pagoId);
   if (!d) return false;
   const p = d.pago;
-  const saldoFilas = d.filas.map((f) => `<tr><td>${esc(f.label)} <span style="color:#59607a">(${esc(f.textoPeriodo)})</span></td><td>${f.proxima ? esc(fechaCorta(f.proxima)) : "sin programar"}</td><td class="r" style="color:#B45309">${esc(money(f.saldo))}</td></tr>`).join("");
+  const saldoFilas = d.filas.map((f) => `<tr><td>${esc(f.label)}${per(f.textoPeriodo)}</td><td>${f.proxima ? esc(fechaCorta(f.proxima)) : "sin programar"}</td><td class="r" style="color:#B45309">${esc(money(f.saldo))}</td></tr>`).join("");
   const anulado = p.anulado ? `<div class="an">ANULADO</div><div class="n" style="text-align:center">Anulado el ${esc(fechaCorta(p.anuladoEn))}${p.anuladoPor ? " por " + esc(p.anuladoPor) : ""}${p.motivo ? " · motivo: " + esc(p.motivo) : ""}. Este recibo ya no es válido como constancia de pago.</div>` : "";
-  const cuerpo = `${anulado}<h1>Recibo de pago de prestaciones</h1>
-<div class="s">${cabeza(l)} · pago registrado el ${esc(fechaCorta(p.fecha))} · Recibo ${esc(p.recibo)}<br>El trabajador continúa activo (este recibo no es de retiro).</div>
+  const cuerpo = `${anulado}<h1>${l.esRetiro ? "Recibo de pago de liquidación de retiro" : "Recibo de pago de prestaciones"}</h1>
+<div class="s">${cabeza(l)} · pago registrado el ${esc(fechaCorta(p.fecha))} · Recibo ${esc(p.recibo)}<br>${l.esRetiro ? "Retiro el " + esc(fechaCorta(l.fechaCorte)) + ". Este recibo no es paz y salvo mientras exista saldo." : "El trabajador continúa activo (este recibo no es de retiro)."}</div>
 <h2>Pagado en esta fecha</h2>
 <table><thead><tr><th>Concepto</th><th class="r">Valor liquidado</th><th class="r">Pagado antes</th><th class="r">Pagado hoy</th></tr></thead><tbody>
-<tr class="pg"><td>${esc(d.item.label)} <span style="color:#59607a">(${esc(d.item.textoPeriodo)})</span>${d.parcial ? ' <span class="pa">PAGO PARCIAL</span>' : ""}</td><td class="r">${esc(money(d.item.monto))}</td><td class="r">${esc(money(d.pagadoAntes))}</td><td class="r">${esc(money(p.monto))}</td></tr></tbody></table>
+<tr class="pg"><td>${esc(d.item.label)}${per(d.item.textoPeriodo)}${d.parcial ? ' <span class="pa">PAGO PARCIAL</span>' : ""}</td><td class="r">${esc(money(d.item.monto))}</td><td class="r">${esc(money(d.pagadoAntes))}</td><td class="r">${esc(money(p.monto))}</td></tr></tbody></table>
 ${p.forma ? `<div class="n" style="margin-top:6px">Forma de pago: ${esc(p.forma)}.</div>` : ""}
 <h2>Saldo pendiente de esta liquidación</h2>
 ${saldoFilas ? `<table><thead><tr><th>Concepto</th><th>Fecha programada</th><th class="r">Saldo</th></tr></thead><tbody>${saldoFilas}<tr class="t"><td colspan="2">TOTAL QUE FALTA</td><td class="r">${esc(money(d.falta))}</td></tr></tbody></table>` : `<div class="n">No queda nada pendiente: esta liquidación quedó pagada por completo.</div>`}
@@ -76,9 +79,9 @@ export function abrirReciboResumen(l) {
     const it = (l.items || []).find((i) => i.k === p.k) || {};
     return `<tr${p.anulado ? ' style="color:#999;text-decoration:line-through"' : ""}><td>${esc(p.recibo)}</td><td>${esc(fechaCorta(p.fecha))}</td><td>${esc(it.label || p.k)}</td><td class="r">${esc(money(p.monto))}</td><td>${p.anulado ? "ANULADO" : ""}</td></tr>`;
   }).join("");
-  const saldos = r.conceptos.map((c) => `<tr><td>${esc(c.label)} <span style="color:#59607a">(${esc(c.textoPeriodo)})</span></td><td class="r">${esc(money(c.total))}</td><td class="r">${esc(money(c.pagado))}</td><td class="r" style="color:${c.falta > 0 ? "#B45309" : "#2D9E6B"}">${esc(money(c.falta))}</td></tr>`).join("");
-  const cuerpo = `<h1>Resumen de pagos de prestaciones</h1>
-<div class="s">${cabeza(l)}<br>El trabajador continúa activo (esta liquidación no es de retiro).</div>
+  const saldos = r.conceptos.map((c) => `<tr><td>${esc(c.label)}${per(c.textoPeriodo)}</td><td class="r">${esc(money(c.total))}</td><td class="r">${esc(money(c.pagado))}</td><td class="r" style="color:${c.falta > 0 ? "#B45309" : "#2D9E6B"}">${esc(money(c.falta))}</td></tr>`).join("");
+  const cuerpo = `<h1>${l.esRetiro ? "Resumen de pagos de la liquidación de retiro" : "Resumen de pagos de prestaciones"}</h1>
+<div class="s">${cabeza(l)}<br>${l.esRetiro ? "Retiro el " + esc(fechaCorta(l.fechaCorte)) + "." : "El trabajador continúa activo (esta liquidación no es de retiro)."}</div>
 <h2>Pagos registrados</h2>
 ${filas ? `<table><thead><tr><th>Recibo</th><th>Fecha</th><th>Concepto</th><th class="r">Valor</th><th></th></tr></thead><tbody>${filas}</tbody></table>` : '<div class="n">Aún no hay pagos registrados.</div>'}
 <h2>Estado por concepto</h2>
@@ -159,7 +162,7 @@ export function ProgramarPagoModal({ liquidaciones, hoy, onGuardar, onClose }) {
       )}>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6, fontSize: 12, color: C.slate }}>
         <span>Atajos para todo:</span>
-        <button type="button" style={btnChico} onClick={enPlazoLegal}>Cada uno en su plazo legal</button>
+        {liquidaciones.some((x) => x.esRetiro) ? null : <button type="button" style={btnChico} onClick={enPlazoLegal}>Cada uno en su plazo legal</button>}
         <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
           <input type="date" value={fechaTodos} onChange={(e) => setFechaTodos(e.target.value)} aria-label="Misma fecha para todo" style={{ ...entrada, width: 140 }} />
           <button type="button" style={btnChico} disabled={!fechaTodos} onClick={() => aplicar((lid, k, c) => ({ ...c, f: fechaTodos }))}>Poner esta fecha a todo</button>
@@ -180,7 +183,7 @@ export function ProgramarPagoModal({ liquidaciones, hoy, onGuardar, onClose }) {
               <div key={c.k} style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 12, margin: "10px 0", overflow: "hidden" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 14px", background: C.canvas, borderBottom: `1px solid ${C.border}`, flexWrap: "wrap" }}>
                   <div>
-                    <div style={{ fontWeight: 800, fontSize: 13.5 }}>{c.label} <span style={{ fontWeight: 600, color: C.slate }}>({c.textoPeriodo})</span></div>
+                    <div style={{ fontWeight: 800, fontSize: 13.5 }}>{c.label}{c.textoPeriodo ? <span style={{ fontWeight: 600, color: C.slate }}> ({c.textoPeriodo})</span> : null}</div>
                     {lg ? <div style={{ fontSize: 11.5, color: lg.f < hoyISO ? "#8a5200" : C.slate }}>Plazo legal de referencia: {lg.texto}{lg.f < hoyISO ? " (ya pasó)" : ""}</div> : null}
                   </div>
                   <div style={{ fontWeight: 800 }}>{money(c.falta)}{c.pagado > 0 ? <span style={{ fontWeight: 600, fontSize: 11.5, color: C.slate }}> · ya pagado {money(c.pagado)}</span> : null}</div>
@@ -227,7 +230,7 @@ function RegistrarPagoModal({ l, k, prog, hoy, recibo, onConfirmar, onClose }) {
     finally { setGuardando(false); }
   }
   return (
-    <Ventana titulo="Registrar pago" sub={`${l.nombre} · ${c.label} (${c.textoPeriodo})`} ancho={520} onClose={onClose}
+    <Ventana titulo="Registrar pago" sub={`${l.nombre} · ${c.label}${c.textoPeriodo ? " (" + c.textoPeriodo + ")" : ""}`} ancho={520} onClose={onClose}
       pie={(<><span style={{ fontSize: 12, color: C.slate }}>Recibo que se generará: <b>{recibo}</b></span><span style={{ display: "inline-flex", gap: 8 }}><button type="button" style={btn} onClick={onClose}>Cancelar</button><button type="button" style={btnPri} onClick={confirmar} disabled={guardando}>{guardando ? "Guardando…" : "Confirmar y ver recibo"}</button></span></>)}>
       <div style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: 10, alignItems: "center", fontSize: 13 }}>
         <span>Falta de este concepto</span><b>{money(c.falta)}</b>
@@ -244,7 +247,7 @@ function RegistrarPagoModal({ l, k, prog, hoy, recibo, onConfirmar, onClose }) {
 
 // ─── Pagos de una liquidación: lo programado, «Pagado», recibos y anulaciones ────────────────────────────────────
 // todas = todas las liquidaciones (para el consecutivo del recibo). guardar(id, patch) escribe en Firestore. puedeEditar = puede registrar/anular.
-export function PagosLiquidacionModal({ l, todas, puedeEditar, usuario, guardar, onClose, hoy }) {
+export function PagosLiquidacionModal({ l, todas, puedeEditar, usuario, guardar, onClose, hoy, onProgramar }) {
   const hoyISO = hoy || hoyBogota();
   const [registrando, setRegistrando] = useState(null); // { k, prog }
   const [recien, setRecien] = useState(null); // { pagoId, recibo, avisoPopup }
@@ -254,11 +257,11 @@ export function PagosLiquidacionModal({ l, todas, puedeEditar, usuario, guardar,
   const r = useMemo(() => resumenLiquidacion(l), [l]);
   const pagos = Array.isArray(l.pagos) ? l.pagos : [];
   const progs = (Array.isArray(l.programacion) ? l.programacion : []).filter((p) => p.f).slice().sort((a, b) => a.f.localeCompare(b.f));
-  const proximoRecibo = siguienteNumeroRecibo(todas || [l]);
-  const rotulo = (k) => { const it = (l.items || []).find((i) => i.k === k); return it ? `${it.label} (${it.textoPeriodo})` : k; };
+  const proximoRecibo = proxRecibo(l, todas || [l]);
+  const rotulo = (k) => { const it = (l.items || []).find((i) => i.k === k); return it ? `${it.label}${it.textoPeriodo ? " (" + it.textoPeriodo + ")" : ""}` : k; };
 
   async function confirmarPago(params) {
-    const res = armarPago(l, { ...params, por: usuario || "", recibo: siguienteNumeroRecibo(todas || [l]), nuevoId });
+    const res = armarPago(l, { ...params, por: usuario || "", recibo: proxRecibo(l, todas || [l]), nuevoId });
     if (!res.ok) return res.error;
     await guardar(l.id, res.patch);
     const ok = abrirReciboPago({ ...l, ...res.patch }, res.pago.id);
@@ -276,7 +279,7 @@ export function PagosLiquidacionModal({ l, todas, puedeEditar, usuario, guardar,
 
   return (
     <Ventana titulo="Pagos y recibos" sub={`${l.nombre} · ${l.area || ""} · total liquidado ${money(r.total)}`} onClose={onClose}
-      pie={(<><span style={{ fontSize: 12.5 }}>Pagado <b style={{ color: C.green }}>{money(r.pagado)}</b> · falta <b style={{ color: r.falta > 0 ? C.red : C.green }}>{money(r.falta)}</b></span>{pagos.length ? <button type="button" style={btn} onClick={() => abrirReciboResumen(l)}>🖨 Recibo resumen</button> : null}</>)}>
+      pie={(<><span style={{ fontSize: 12.5 }}>Pagado <b style={{ color: C.green }}>{money(r.pagado)}</b> · falta <b style={{ color: r.falta > 0 ? C.red : C.green }}>{money(r.falta)}</b></span><span style={{ display: "inline-flex", gap: 8 }}>{puedeEditar && onProgramar && r.falta > 0 ? <button type="button" style={btn} onClick={onProgramar}>📅 Programar pagos</button> : null}{pagos.length ? <button type="button" style={btn} onClick={() => abrirReciboResumen(l)}>🖨 Recibo resumen</button> : null}</span></>)}>
       {error ? <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, marginBottom: 8 }}>{error}</div> : null}
       {recien ? (
         <div style={{ background: C.greenBg, border: `1px solid ${C.green}`, borderRadius: 10, padding: "10px 12px", marginBottom: 10, fontSize: 12.5 }}>
@@ -293,7 +296,7 @@ export function PagosLiquidacionModal({ l, todas, puedeEditar, usuario, guardar,
           <tbody>
             {r.conceptos.map((c) => (
               <tr key={c.k}>
-                <td style={td}>{c.label} <span style={{ color: C.slate }}>({c.textoPeriodo})</span></td>
+                <td style={td}>{c.label}{c.textoPeriodo ? <span style={{ color: C.slate }}> ({c.textoPeriodo})</span> : null}</td>
                 <td style={{ ...td, textAlign: "right" }}>{money(c.total)}</td>
                 <td style={{ ...td, textAlign: "right", color: C.green, fontWeight: 700 }}>{money(c.pagado)}</td>
                 <td style={{ ...td, textAlign: "right", color: c.falta > 0 ? C.red : C.green, fontWeight: 800 }}>{c.falta > 0 ? money(c.falta) : "✓ Pagado"}</td>

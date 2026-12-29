@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { collection, getDocs, onSnapshot, query, where } from "firebase/firestore";
 import { leerGastosPlanta } from "./financiera-gastos-planta";
 import { docsPlanPrestaciones, pagadoPrestacionesMapa } from "./prestaciones-pagos-calculo";
+import { pagadoRetiroEnMes } from "./liquidacion-retiro-pagos";
 import { cuantoPagarMes, cuotasConLiquidaciones, cumplimientoPresupuesto, repartirCupo, calendarioObligaciones, sumarMes } from "./financiera-cuanto-pagar-calculo";
 
 const C = { ink: "#1A1A2E", slate: "#5A5A7A", border: "#E8E2DB", canvas: "#F7F4F0", white: "#FFFFFF", green: "#2D9E6B", greenBg: "#EBF7F2", red: "#E85D4A", redBg: "#FDF0EE", amber: "#C47C1A", amberBg: "#FDF5E6", blue: "#3D6B9E" };
@@ -42,7 +43,7 @@ export function useMesFinanciero(db, ym) {
     Object.assign(o, pagadoPrestacionesMapa(prestaciones));
     const plan = pagosCuotas.find((x) => x.id === `plan_liquidaciones__${ym}`);
     if (plan) {
-      const auto = liqRetiro.filter((l) => l.estadoPago === "pagada" && String(l.pagadaEn || "").slice(0, 7) === ym).reduce((t, l) => t + (Number(l.totalAPagar) || 0), 0);
+      const auto = liqRetiro.reduce((t, l) => t + pagadoRetiroEnMes(l, ym), 0);
       const manual = plan.pagadoManual !== undefined && plan.pagadoManual !== null && plan.pagadoManual !== "";
       o[`plan_liquidaciones__${ym}__${ym}`] = { pagado: manual ? Number(plan.pagadoManual) || 0 : auto };
     }

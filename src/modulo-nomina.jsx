@@ -28,6 +28,8 @@ import { TIPO_POR_DIAS, valorDiaSugerido, calcularLiquidacionPorDias } from "./n
 import { PROCESOS_ZONA_CALOR, esAreaZonaCalor } from "./zona-calor-procesos";
 import { RetiroLoteView, SubirLiquidacionModal } from "./retiro-lote";
 import { PrestacionesPagarView } from "./prestaciones-pagar";
+import { PagosLiquidacionModal, ProgramarPagoModal } from "./prestaciones-pagos-vista";
+import { comoPagable, pagadoYFalta, estadoVisible, primaPagada } from "./liquidacion-retiro-pagos";
 import { esProcesoRollo, esProcesoCalandrar, precioCalandrarAtlas, procesoBusintDe, saldoDeEntrada, registradoPorEntrada, exclusionDeRegistroAutomatico } from "./zona-calor-rollo";
 const firebaseConfig = {
   apiKey: "AIzaSyBDNvCaem-IbP0Z87eBt1pBtDy8sZdkEqc",
@@ -18982,8 +18984,11 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
     const sinEstimar = pend && l.totalEstimado == null;
     const total = sinEstimar ? null : redondo(pend ? l.totalEstimado : l.totalAPagar);
     const prima = sinEstimar ? null : redondo(d.prima);
+    // (2026-12-29) La prima que falta = la liquidada menos la ya pagada con los pagos parciales (los estimados no tienen pagos).
+    const primaPend = sinEstimar ? null : pend ? prima : Math.max(0, prima - primaPagada(l));
+    const parcial = !pend && estadoVisible(l) === "parcial";
     return {
-      pend, sinEstimar, total, prima,
+      pend, sinEstimar, total, prima, primaPend, parcial,
       nombre: l.nombre || trabajador?.nombre || "",
       cedula: trabajador?.cedula || l.cedula || "",
       empleador: l.empleador || trabajador?.empleador || "",
@@ -19006,7 +19011,7 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
         sinEstimar ? "" : total - prima,
         sinEstimar ? "" : total,
         l.generadaEn ? new Date(l.generadaEn).toLocaleString("es-CO") : "",
-        pend ? "Retirado · falta liquidación" : l.estadoPago === "pagada" ? "Pagada" : "No pagada",
+        pend ? "Retirado · falta liquidación" : estadoVisible(l) === "pagada" ? "Pagada" : estadoVisible(l) === "parcial" ? "Pago parcial" : "No pagada",
         pend ? (sinEstimar ? "Sin estimar" : "Estimado") : "Real",
       ],
     };
@@ -19067,7 +19072,7 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
   XLSX.utils.book_append_sheet(wb, ws, "Liquidaciones de Retiro");
 
   // Hoja 2: solo lo que falta por pagar (liquidaciones No pagadas + retirados «falta liquidación»), por empleador, con la prima.
-  const porPagar = datos.filter((x, i) => x.pend || lista[i].estadoPago !== "pagada");
+  const porPagar = datos.filter((x, i) => x.pend || estadoVisible(lista[i]) !== "pagada");
   const enc2 = ["Empleador", "Trabajador", "Cédula", "Fecha Retiro", "Prima a Pagar", "Total de la Liquidación", "Tipo de valor"];
   const filas2 = [];
   const marcas = []; // { fila, tipo: "sub" | "total" | "est" }
@@ -19078,9 +19083,9 @@ async function exportarHistorialLiquidacionesRetiroExcel(historial, trabajadores
     let subPrima = 0; let subTotal = 0;
     grupo.forEach((x) => {
       const i = datos.indexOf(x);
-      filas2.push([emp, x.nombre, x.cedula, lista[i].fechaCorte || "", x.prima == null ? "" : x.prima, x.total == null ? "" : x.total, x.pend ? (x.sinEstimar ? "Sin estimar" : "Estimado") : "Real"]);
+      filas2.push([emp, x.nombre, x.cedula, lista[i].fechaCorte || "", x.primaPend == null ? "" : x.primaPend, x.total == null ? "" : x.total, x.pend ? (x.sinEstimar ? "Sin estimar" : "Estimado") : x.parcial ? "Real · pago parcial (prima = lo que falta)" : "Real"]);
       if (x.pend) marcas.push({ fila: filas2.length, tipo: "est" });
-      subPrima += x.prima || 0; subTotal += x.total || 0;
+      subPrima += x.primaPend || 0; subTotal += x.total || 0;
     });
     filas2.push([`Subtotal · ${emp}`, "", "", "", subPrima, subTotal, ""]);
     marcas.push({ fila: filas2.length, tipo: "sub" });
@@ -19596,6 +19601,9 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // como «RETIRADO · FALTA LIQUIDACIÓN» con el botón Subir. Al subirla se crea la liquidación real (No pagada) y se marca Pagada/No pagada como las demás.
   const [subiendoLiq, setSubiendoLiq] = useState(null);
   const [liquidandoReg, setLiquidandoReg] = useState(null);
+  // (2026-12-29, a pedido de Fredy) Pagos parciales por concepto con recibo por pago: id de la liquidación abierta y si se está programando.
+  const [pagosLiqId, setPagosLiqId] = useState(null);
+  const [programandoLiqId, setProgramandoLiqId] = useState(null);
   // Carga masiva de retiros historicos (ver mas abajo) -- helpers arriba,
   // justo despues de TIPOS_NOMINA_LIQUIDABLES.
   const fileRetirosRef = useRef(null);
@@ -19617,8 +19625,9 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // las dos empresas, en "Yanko" o "Indutex" solo esa.
   const historialPorAnioAreaYEmpresa = historialPorAnioYArea
     .filter((f) => !empresaHistorialFiltro || f.empleador === empresaHistorialFiltro);
-  const totalPagadoHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago === "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
-  const totalPorPagarHistorial = historialPorAnioAreaYEmpresa.filter((f) => f.estadoPago !== "pagada").reduce((s, f) => s + (Number(f.totalAPagar) || 0), 0);
+  // (2026-12-29, a pedido de Fredy) Con pagos parciales: «pagado» = lo realmente pagado y «por pagar» = lo que falta (liquidaciones sin pagos: como siempre).
+  const totalPagadoHistorial = historialPorAnioAreaYEmpresa.reduce((s, f) => s + pagadoYFalta(f).pagado, 0);
+  const totalPorPagarHistorial = historialPorAnioAreaYEmpresa.reduce((s, f) => s + pagadoYFalta(f).falta, 0);
   // Todos los retirados sin liquidación (sin importar los filtros): sirve para el contador de arriba del Historial.
   const pendientesLiqTodos = (retirosLote || [])
     .filter((r) => !r.liquidacion && r.estado !== "reversado")
@@ -19956,19 +19965,28 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
                   {f.empleador || "— (clic para asignar)"}
                 </span>
               ) },
-              { key: "estadoPago", label: "Estado", render: (f) => (
-                <span
-                  onClick={() => !f.esPendiente && onCambiarEstadoPagoLiquidacion && onCambiarEstadoPagoLiquidacion(f.id, f.estadoPago === "pagada" ? "no_pagada" : "pagada")}
-                  title={f.esPendiente ? "Primero sube la liquidación; después podrás marcarla Pagada o No pagada" : "Clic para cambiar el estado"}
-                  style={{ cursor: onCambiarEstadoPagoLiquidacion && !f.esPendiente ? "pointer" : "default", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 700, background: f.esPendiente ? C.amberBg : f.estadoPago === "pagada" ? C.greenBg : C.redBg, color: f.esPendiente ? C.amber : f.estadoPago === "pagada" ? C.green : C.red }}
-                >
-                  {f.esPendiente ? "RETIRADO · FALTA LIQUIDACIÓN" : f.estadoPago === "pagada" ? "PAGADA" : "NO PAGADA"}
-                </span>
-              ) },
+              { key: "estadoPago", label: "Estado", render: (f) => {
+                // (2026-12-29, a pedido de Fredy) Con pagos parciales el estado se calcula: PAGO PARCIAL si falta algo; el clic solo sirve en liquidaciones sin pagos registrados.
+                const ev = f.esPendiente ? "pendiente" : estadoVisible(f);
+                const conPagos = !f.esPendiente && Array.isArray(f.pagos) && f.pagos.length > 0;
+                const pf = !f.esPendiente && conPagos ? pagadoYFalta(f) : null;
+                return (
+                  <span>
+                    <span
+                      onClick={() => !f.esPendiente && !conPagos && onCambiarEstadoPagoLiquidacion && onCambiarEstadoPagoLiquidacion(f.id, f.estadoPago === "pagada" ? "no_pagada" : "pagada")}
+                      title={f.esPendiente ? "Primero sube la liquidación; después podrás marcarla Pagada o No pagada" : conPagos ? "El estado se calcula con los pagos registrados: abre 💳 Pagos" : "Clic para cambiar el estado"}
+                      style={{ cursor: onCambiarEstadoPagoLiquidacion && !f.esPendiente && !conPagos ? "pointer" : "default", padding: "2px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 700, background: ev === "pendiente" ? C.amberBg : ev === "pagada" ? C.greenBg : ev === "parcial" ? C.amberBg : C.redBg, color: ev === "pendiente" ? C.amber : ev === "pagada" ? C.green : ev === "parcial" ? C.amber : C.red, border: ev === "parcial" ? `1px solid ${C.amber}` : "none" }}
+                    >
+                      {ev === "pendiente" ? "RETIRADO · FALTA LIQUIDACIÓN" : ev === "pagada" ? "PAGADA" : ev === "parcial" ? "PAGO PARCIAL" : "NO PAGADA"}
+                    </span>
+                    {pf && ev !== "pagada" ? <span style={{ display: "block", fontSize: 10.5, color: C.slate, fontWeight: 600, marginTop: 2 }}>pagado {fmtMoney(pf.pagado)} · falta {fmtMoney(pf.falta)}</span> : null}
+                  </span>
+                );
+              } },
               { key: "generadaEn", label: "Generada", render: (f) => (f.generadaEn ? new Date(f.generadaEn).toLocaleString("es-CO") : "—") },
               { key: "acciones", label: "", align: "right", render: (f) => (
                 <span style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-                  {onCambiarVacacionesContinuan && f.estadoPago !== "pagada" && ((f.vacaciones || 0) > 0 || f.vacacionesContinuan) && (
+                  {onCambiarVacacionesContinuan && f.estadoPago !== "pagada" && !(Array.isArray(f.pagos) && f.pagos.length) && ((f.vacaciones || 0) > 0 || f.vacacionesContinuan) && (
                     <span
                       onClick={() => { if (window.confirm(f.vacacionesContinuan ? `¿Volver a pagar en dinero las vacaciones de ${f.nombre} (${fmtMoney(f.vacacionesOriginal || 0)}) en esta liquidación?` : `¿Las vacaciones de ${f.nombre} (${fmtMoney(f.vacaciones || 0)}) continúan en la nueva empresa y NO se pagan en dinero en esta liquidación? El total baja en ese valor. Confírmalo antes con tu contador o abogado.`)) onCambiarVacacionesContinuan(f); }}
                       title={f.vacacionesContinuan ? "Las vacaciones continúan en la nueva empresa (no se pagan). Clic para volver a pagarlas" : "Clic: las vacaciones continúan en la nueva empresa (no pagarlas en dinero)"}
@@ -19977,6 +19995,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
                   )}
                   {f.esPendiente && <span onClick={() => setLiquidandoReg(f.registroLote)} style={{ cursor: "pointer", color: C.green, fontWeight: 800 }} title="Guardar la liquidación que calcula ATLAS, como pagada o no pagada (sin subir archivo)">✓ Liquidar</span>}
                   {f.esPendiente && <span onClick={() => setSubiendoLiq(f.registroLote)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Subir el documento de la liquidación de este retirado (opcional)">📎 Subir</span>}
+                  {!f.esPendiente && onGuardarLiquidacionRetiro && <span onClick={() => setPagosLiqId(f.id)} style={{ cursor: "pointer", fontWeight: 700, fontSize: 11, padding: "2px 8px", borderRadius: 20, background: C.blueBg, color: C.blue, border: `1px solid ${C.border}`, whiteSpace: "nowrap" }} title="Pagos parciales por concepto (cesantías, intereses, prima, vacaciones) con recibo por pago">💳 Pagos</span>}
                   {!f.esPendiente && f.liquidacionSubida && f.archivoUrl && <a href={f.archivoUrl} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700, textDecoration: "none" }} title="Ver el documento de la liquidación subida">📎 Ver</a>}
                   {!f.esPendiente && !f.liquidacionSubida && <span onClick={() => descargarRecibo(f)} style={{ cursor: "pointer", color: C.blue, fontWeight: 700 }} title="Descargar recibo de liquidación">🖨</span>}
                   {!f.esPendiente && onBorrarLiquidacionRetiro && <span onClick={() => setConfirmDelLiquidacion(f)} style={{ cursor: "pointer", color: C.red, fontWeight: 700 }} title="Borrar esta liquidación">🗑</span>}
@@ -19985,6 +20004,31 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
             ]}
             filas={[...pendientesLiq, ...historialFiltrado].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"))}
           />
+          {pagosLiqId && (() => {
+            const base = (liquidacionesRetiro || []).find((x) => x.id === pagosLiqId);
+            if (!base) return null;
+            const guardarPagos = async (id, patch) => { await onGuardarLiquidacionRetiro({ id, ...patch }); };
+            return (
+              <>
+                <PagosLiquidacionModal
+                  l={comoPagable(base)}
+                  todas={liquidacionesRetiro || []}
+                  puedeEditar={!!onGuardarLiquidacionRetiro}
+                  usuario={currentUser?.name || currentUser?.username || ""}
+                  guardar={guardarPagos}
+                  onProgramar={() => setProgramandoLiqId(base.id)}
+                  onClose={() => { setPagosLiqId(null); setProgramandoLiqId(null); }}
+                />
+                {programandoLiqId === base.id && (
+                  <ProgramarPagoModal
+                    liquidaciones={[comoPagable(base)]}
+                    onGuardar={async (parches) => { for (const x of parches) await guardarPagos(x.id, x.patch); }}
+                    onClose={() => setProgramandoLiqId(null)}
+                  />
+                )}
+              </>
+            );
+          })()}
           {liquidandoReg && (
             <LiquidarEnAtlasModal
               registro={liquidandoReg}
