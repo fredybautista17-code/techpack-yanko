@@ -208,7 +208,7 @@ function TraerDeBusintModal({ db, functionsClient, gastos, currentUser, onClose,
 }
 
 // ─── Gráficas ───
-function GraficaMeses({ serie, presupuesto }) {
+function GraficaMeses({ serie, presupuesto, etiquetaPres = "presupuesto" }) {
   const W = 560, H = 250, pl = 46, pr = 12, pt = 14, pb = 26;
   const { anios, real } = serie;
   const colorDe = (a) => COLORES_ANIO[Math.max(0, COLORES_ANIO.length - (anios.length - anios.indexOf(a)))] || COLORES_ANIO[0];
@@ -222,7 +222,7 @@ function GraficaMeses({ serie, presupuesto }) {
     <div>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", margin: "8px 0 2px", fontSize: 12, fontWeight: 700, color: C.slate }}>
         {anios.map((a) => <span key={a}><i style={{ display: "inline-block", width: 18, height: 4, borderRadius: 3, background: colorDe(a), marginRight: 6, verticalAlign: "middle" }} />{a}</span>)}
-        <span><i style={{ display: "inline-block", width: 18, height: 4, borderRadius: 3, background: C.presup, marginRight: 6, verticalAlign: "middle" }} />{serie.anioPres} presupuesto</span>
+        <span><i style={{ display: "inline-block", width: 18, height: 4, borderRadius: 3, background: C.presup, marginRight: 6, verticalAlign: "middle" }} />{serie.anioPres} {etiquetaPres}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Gasto por mes, un trazo por año" style={{ width: "100%", height: "auto", display: "block" }}>
         {[0, 1, 2, 3, 4].map((g) => (
@@ -248,11 +248,11 @@ function GraficaMeses({ serie, presupuesto }) {
   );
 }
 
-function GraficaAnios({ serie, totalPres }) {
+function GraficaAnios({ serie, totalPres, etiquetaPres = "pres." }) {
   const W = 360, H = 250, pl = 10, pr = 10, pt = 26, pb = 28;
   const { anios, totales } = serie;
   const colorDe = (a) => COLORES_ANIO[Math.max(0, COLORES_ANIO.length - (anios.length - anios.indexOf(a)))] || COLORES_ANIO[0];
-  const barras = [...anios.map((a) => ({ id: String(a), etiqueta: a === serie.anioActual ? `${a}*` : String(a), valor: totales[a], color: colorDe(a) })), { id: "pres", etiqueta: `${serie.anioPres} pres.`, valor: totalPres, color: C.presup, pres: true }];
+  const barras = [...anios.map((a) => ({ id: String(a), etiqueta: a === serie.anioActual ? `${a}*` : String(a), valor: totales[a], color: colorDe(a) })), { id: "pres", etiqueta: `${serie.anioPres} ${etiquetaPres}`, valor: totalPres, color: C.presup, pres: true }];
   const mx = Math.max(1, ...barras.map((b) => b.valor)) * 1.12;
   const bw = (W - pl - pr) / barras.length;
   return (
@@ -300,8 +300,14 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
   const idPres = idPresupuesto(serie.anioPres, claveIt);
   const guardado = useMemo(() => (presRaw || []).find((p) => p.id === idPres) || null, [presRaw, idPres]);
   const sugerido = useMemo(() => (serie.anios.length ? sugerirPresupuesto({ serie, base, ajuste }) : Array(12).fill(0)), [serie, base, ajuste]);
-  const presupuesto = edit || guardado?.meses || sugerido;
-  const origenPres = edit ? "sin guardar" : guardado ? "guardado" : "sugerido";
+  // (2026-12-29, a pedido de Fredy) Si ya hay un presupuesto guardado «por eventos», esta vista lo refleja (todos los ítems) o muestra el sugerido solo
+  // como referencia (un ítem); no se edita ni se guarda aquí. El presupuesto mes por mes que ya existía no se toca.
+  const presEventos = useMemo(() => { const p = (presRaw || []).find((x) => x.id === idPresupuesto(serie.anioPres, TODOS)); return p && p.modo === "eventos" ? p : null; }, [presRaw, serie.anioPres]);
+  const deEventos = !!presEventos && itemEf === TODOS;
+  const soloReferencia = !!presEventos;
+  const presupuesto = deEventos ? presEventos.meses : soloReferencia ? sugerido : edit || guardado?.meses || sugerido;
+  const origenPres = deEventos ? "por eventos" : soloReferencia ? "referencia" : edit ? "sin guardar" : guardado ? "guardado" : "sugerido";
+  const etiquetaPres = soloReferencia && !deEventos ? "sugerido (este ítem)" : "presupuesto";
   useEffect(() => { setEdit(null); }, [idPres]);
 
   const totalPres = presupuesto.reduce((s, v) => s + (Number(v) || 0), 0);
@@ -407,27 +413,33 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
               comp ? <>{`de enero a ${MESES_CORTOS[serie.mesActual - 1].toLowerCase()} · `}<b style={{ color: comp.pct > 0 ? C.red : C.green }}>{comp.pct === null ? "" : pct(comp.pct)}</b>{` contra el mismo tramo de ${anioAnt} (meses completos)`}</> : "lo que va del año")}
             {serie.real[anioAnt] ? kpi(`${anioAnt} completo`, millones(serie.totales[anioAnt]), serie.real[anioAnt - 1] && serie.totales[anioAnt - 1] > 0 ? `${pct((serie.totales[anioAnt] / serie.totales[anioAnt - 1] - 1) * 100)} contra ${anioAnt - 1}` : "año anterior") : kpi("Año anterior", "—", "sin gastos cargados")}
             {kpi(`Mes más pesado de ${serie.anioActual}`, mesPico ? MESES_CORTOS[mesPico[1]] : "—", mesPico ? millones(mesPico[0]) : "sin gastos")}
-            {kpi(`Presupuesto ${serie.anioPres}`, millones(totalPres), proy > 0 ? <>{`contra ~${millones(proy)} que cerraría ${serie.anioActual} · `}<b style={{ color: totalPres > proy ? C.red : C.green }}>{pct((totalPres / proy - 1) * 100)}</b></> : origenPres, true)}
+            {kpi(soloReferencia && !deEventos ? `Sugerido ${serie.anioPres} (este ítem)` : `Presupuesto ${serie.anioPres}`, millones(totalPres), proy > 0 ? <>{`contra ~${millones(proy)} que cerraría ${serie.anioActual} · `}<b style={{ color: totalPres > proy ? C.red : C.green }}>{pct((totalPres / proy - 1) * 100)}</b></> : origenPres, true)}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14, marginBottom: 14 }}>
             <section aria-label="Mes a mes" style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: "16px 20px" }}>
               <div style={{ fontSize: 15, fontWeight: 900, color: C.ink }}>Mes a mes, año contra año</div>
               <div style={{ fontSize: 12, color: C.slate }}>{itemEf === TODOS ? "Todos los ítems" : itemEf} · los meses que faltan del año en curso no se dibujan</div>
-              <GraficaMeses serie={serie} presupuesto={presupuesto} />
+              <GraficaMeses serie={serie} presupuesto={presupuesto} etiquetaPres={etiquetaPres} />
             </section>
             <section aria-label="Total por año" style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: "16px 20px" }}>
               <div style={{ fontSize: 15, fontWeight: 900, color: C.ink }}>¿Cuánto fue cada año?</div>
               <div style={{ fontSize: 12, color: C.slate }}>Total del año ({serie.anioActual}* = a la fecha)</div>
-              <GraficaAnios serie={serie} totalPres={totalPres} />
+              <GraficaAnios serie={serie} totalPres={totalPres} etiquetaPres={soloReferencia && !deEventos ? "sugerido" : "pres."} />
             </section>
           </div>
 
           <section aria-label="Presupuesto" style={{ background: C.white, border: `1px solid ${C.border}`, borderRadius: 16, padding: "18px 20px", marginBottom: 14 }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "baseline" }}>
               <div style={{ fontSize: 15, fontWeight: 900, color: C.ink }}>Presupuesto {serie.anioPres} · {itemEf === TODOS ? "todos los ítems" : itemEf}</div>
-              <span style={{ fontSize: 12, fontWeight: 800, borderRadius: 999, padding: "2px 11px", background: origenPres === "guardado" ? C.greenBg : C.presupBg, color: origenPres === "guardado" ? C.green : C.amber }}>{origenPres === "guardado" ? "✓ guardado" : origenPres === "sin guardar" ? "cambios sin guardar" : "sugerido, sin guardar"}</span>
+              <span style={{ fontSize: 12, fontWeight: 800, borderRadius: 999, padding: "2px 11px", background: origenPres === "guardado" || origenPres === "por eventos" ? C.greenBg : C.presupBg, color: origenPres === "guardado" || origenPres === "por eventos" ? C.green : C.amber }}>{origenPres === "guardado" ? "✓ guardado" : origenPres === "por eventos" ? "✓ viene de los eventos" : origenPres === "referencia" ? "sugerido, solo referencia" : origenPres === "sin guardar" ? "cambios sin guardar" : "sugerido, sin guardar"}</span>
             </div>
-            <div style={{ fontSize: 12, color: C.slate }}>Parte de lo gastado y lo puedes ajustar mes por mes. Se guarda por año e ítem.</div>
+            {soloReferencia ? (
+              <div style={{ fontSize: 12.5, color: C.ink, background: C.greenBg, border: `1px solid ${C.green}`, borderRadius: 10, padding: "9px 12px", margin: "8px 0 4px", lineHeight: 1.5 }}>
+                {deEventos
+                  ? <>Este presupuesto <b>viene de tu presupuesto por eventos</b> ({pesos(presEventos.total)}). Se edita en <b>🎉 Presupuesto por eventos</b>; aquí solo se ve mes por mes.</>
+                  : <>El presupuesto por eventos ({pesos(presEventos.total)}) es de <b>todos los ítems</b>. Lo de abajo es solo el <b>sugerido de «{itemEf}»</b> a partir de lo gastado, como referencia: no se guarda como presupuesto.</>}
+              </div>
+            ) : <div style={{ fontSize: 12, color: C.slate }}>Parte de lo gastado y lo puedes ajustar mes por mes. Se guarda por año e ítem.</div>}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end", background: C.soft, border: `1px dashed ${C.border}`, borderRadius: 12, padding: "12px 14px", margin: "10px 0 12px" }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 800, color: C.slate, marginBottom: 3 }}>PARTIR DE</div>
@@ -441,7 +453,7 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
                 <div style={{ fontSize: 11, fontWeight: 800, color: C.slate, marginBottom: 3 }}>AJUSTE %</div>
                 <input type="number" step="0.5" value={ajuste} onChange={(e) => setAjuste(e.target.value)} style={{ ...campo, width: 80 }} aria-label="Ajuste en porcentaje" />
               </div>
-              <button onClick={calcular} style={boton("amb")}>Calcular sugerido</button>
+              {!soloReferencia && <button onClick={calcular} style={boton("amb")}>Calcular sugerido</button>}
               <span style={{ fontSize: 12, color: C.slate }}>Sugerido: {millones(sugerido.reduce((s, v) => s + v, 0))}{serie.real[anioAnt] && serie.totales[anioAnt] > 0 ? ` (${pct((sugerido.reduce((s, v) => s + v, 0) / serie.totales[anioAnt] - 1) * 100)} sobre ${anioAnt} completo)` : ""}</span>
             </div>
             <div style={{ overflowX: "auto" }}>
@@ -451,7 +463,7 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
                     <th style={{ ...th, textAlign: "left" }}>Mes</th>
                     {serie.anios.map((a) => <th key={a} style={th}>{a}</th>)}
                     <th style={th}>Cambio {serie.anioActual}</th>
-                    <th style={{ ...th, background: C.presupBg }}>Presupuesto {serie.anioPres}</th>
+                    <th style={{ ...th, background: C.presupBg }}>{soloReferencia && !deEventos ? `Sugerido ${serie.anioPres}` : `Presupuesto ${serie.anioPres}`}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -468,7 +480,7 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
                         })}
                         <td style={{ ...td, color: cambio === null ? C.border : cambio > 0 ? C.red : C.green }}>{cambio === null ? "—" : pct(cambio)}</td>
                         <td style={{ ...td, background: C.presupBg }}>
-                          <input value={f0.format(presupuesto[i] || 0)} onChange={(e) => cambiarMes(i, e.target.value)} aria-label={`Presupuesto de ${m} ${serie.anioPres}`} inputMode="numeric" style={{ width: 112, height: 30, textAlign: "right", border: `1px solid ${C.presup}`, background: C.white, color: C.ink, borderRadius: 7, padding: "0 8px", fontWeight: 800, fontFamily: "inherit" }} />
+                          <input value={f0.format(presupuesto[i] || 0)} onChange={(e) => cambiarMes(i, e.target.value)} readOnly={soloReferencia} aria-label={`Presupuesto de ${m} ${serie.anioPres}`} inputMode="numeric" style={{ width: 112, height: 30, textAlign: "right", border: `1px solid ${soloReferencia ? C.border : C.presup}`, background: soloReferencia ? C.soft : C.white, color: C.ink, borderRadius: 7, padding: "0 8px", fontWeight: 800, fontFamily: "inherit" }} />
                         </td>
                       </tr>
                     );
@@ -484,7 +496,7 @@ export default function GastosTalentoHumanoView({ db, functionsClient, currentUs
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
               <span style={{ fontSize: 12, color: C.slate }}>* {serie.anioActual} es a la fecha (el punto marca el mes en curso, todavía incompleto). Los meses que faltan se sugieren con lo gastado en {anioAnt}.</span>
-              <button onClick={guardarPresupuesto} disabled={guardando} style={{ ...boton("pri"), opacity: guardando ? 0.6 : 1 }}>{guardando ? "Guardando…" : `Guardar presupuesto ${serie.anioPres}`}</button>
+              {!soloReferencia && <button onClick={guardarPresupuesto} disabled={guardando} style={{ ...boton("pri"), opacity: guardando ? 0.6 : 1 }}>{guardando ? "Guardando…" : `Guardar presupuesto ${serie.anioPres}`}</button>}
             </div>
             {aviso && <div style={{ marginTop: 10, fontSize: 13, fontWeight: 600, borderRadius: 8, padding: "8px 12px", background: aviso.startsWith("✓") ? C.greenBg : C.redBg, color: aviso.startsWith("✓") ? C.green : C.red }}>{aviso}</div>}
           </section>
