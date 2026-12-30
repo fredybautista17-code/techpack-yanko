@@ -12655,7 +12655,10 @@ function NominaPorDiasView({ puedeAbrirQuincena = false, trabajadores, liquidaci
     // (2026-12-23, a pedido de Fredy) Destajo RETIRADO que sigue viniendo: se agrega aquí, pero NO se paga por días sino por su PRODUCCIÓN de la quincena
     // (Registrar Producción, o Causación Manual si la tiene: reemplaza a la producción, igual que en Nómina Destajo), más horas sueltas, horas extra y bonificación,
     // menos cobros. Sin cesantías, prima ni vacaciones, sin auxilio de transporte y sin «Salario mínimo garantizado». Solo cuentan los días del huellero posteriores al retiro (informativo).
-    if (t.tipoNomina === "Destajo") {
+    // (2026-12-30, a pedido de Fredy) EXCEPCIÓN: el Destajo RETIRADO con «Pagarle por día trabajado» en su ficha (sin salario mínimo garantizado) se paga aquí por DÍAS:
+    // días del huellero posteriores a su retiro × el valor del día de su ficha (o el que se escriba en la fila), sin cargas ni producción. Sigue el cálculo normal de abajo.
+    const destajoRetiradoPorDia = t.tipoNomina === "Destajo" && retirado && !!t.pagoPorDia && !t.salarioMinimoGarantizado;
+    if (t.tipoNomina === "Destajo" && !destajoRetiradoPorDia) {
       const causacionDoc = (causacionManual || []).find((c) => c.id === `${t.id}__${periodoId}`);
       const produccionReal = causacionDoc
         ? (Number(causacionDoc.valor) || 0)
