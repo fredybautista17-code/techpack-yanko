@@ -19702,6 +19702,9 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // liquidaciones de mas abajo -- por defecto el año actual, para que al
   // entrar vea de una lo pagado este año; "Todos los años" para ver todo.
   const [anioFiltroHistorial, setAnioFiltroHistorial] = useState(String(new Date().getFullYear()));
+  // (2027-01-01, a pedido de Fredy) Al cambiar de año, el Historial abría en el año nuevo (sin liquidaciones) y se veía vacío aunque el selector decía
+  // «Todos los años». Mientras el usuario no elija un año, se abre en el año actual si tiene liquidaciones y, si no, en el más reciente que sí tenga.
+  const [anioHistorialElegido, setAnioHistorialElegido] = useState(false);
   // (2026-09-26, a pedido de Fredy) Filtro de Estado de pago (Pagada/No
   // pagada) del Historial de mas abajo, junto a Año/Área.
   const [estadoPagoFiltro, setEstadoPagoFiltro] = useState("");
@@ -19733,8 +19736,9 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   const personas = trabajadores.filter((t) => TIPOS_NOMINA_LIQUIDABLES.includes(t.tipoNomina) && (!areaFiltro || (t.area || "Sin asignar") === areaFiltro));
   const trabajador = trabajadores.find((t) => t.id === trabajadorId);
   const aniosHistorial = [...new Set((liquidacionesRetiro || []).map((f) => (f.fechaCorte || "").slice(0, 4)).filter(Boolean))].sort().reverse();
+  const anioEfectivoHistorial = anioHistorialElegido || aniosHistorial.includes(anioFiltroHistorial) ? anioFiltroHistorial : (aniosHistorial[0] || anioFiltroHistorial);
   const historialPorAnioYArea = (liquidacionesRetiro || [])
-    .filter((f) => !anioFiltroHistorial || (f.fechaCorte || "").slice(0, 4) === anioFiltroHistorial)
+    .filter((f) => !anioEfectivoHistorial || (f.fechaCorte || "").slice(0, 4) === anioEfectivoHistorial)
     .filter((f) => !areaFiltro || (f.area || "Sin asignar") === areaFiltro);
   // (2026-09-26, a pedido de Fredy) Los totales de Pagado/Por Pagar se
   // calculan sobre Año+Área+Empresa (sin el filtro de Estado ni el
@@ -19787,7 +19791,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
     setLiquidandoTodos(false);
   }
   const pendientesDeTotales = pendientesLiqTodos
-    .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
+    .filter((r) => !anioEfectivoHistorial || (r.fechaRetiro || "").slice(0, 4) === anioEfectivoHistorial)
     .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
     .filter((r) => !empresaHistorialFiltro || r.empleador === empresaHistorialFiltro);
   const totalEstimadoPendientes = pendientesDeTotales.reduce((s, r) => s + (estimadosPendientes.get(r.id) || 0), 0);
@@ -20057,7 +20061,7 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
                 <FInput value={busquedaHistorial} onChange={setBusquedaHistorial} placeholder="Buscar por nombre o cédula..." icon="🔍" />
               </div>
               <div style={{ maxWidth: 200 }}>
-                <FSel value={anioFiltroHistorial} onChange={setAnioFiltroHistorial} options={aniosHistorial} placeholder="Todos los años" />
+                <FSel value={anioEfectivoHistorial} onChange={(v) => { setAnioHistorialElegido(true); setAnioFiltroHistorial(v); }} options={aniosHistorial} placeholder="Todos los años" />
               </div>
               <div style={{ maxWidth: 180 }}>
                 <FSel value={estadoPagoFiltro} onChange={setEstadoPagoFiltro} options={[{ value: "pagada", label: "Pagadas" }, { value: "no_pagada", label: "No pagadas" }]} placeholder="Todos los estados" />
