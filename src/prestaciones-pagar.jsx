@@ -74,6 +74,7 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   const [sel, setSel] = useState({});
   const [detalle, setDetalle] = useState(null); // { t, fila, cual: "vac"|"nc" }
   const [confirmando, setConfirmando] = useState(false);
+  const [conPago, setConPago] = useState(false); // true = la confirmación viene del botón «Liquidar y registrar pago»
   const [guardando, setGuardando] = useState(false);
   const [borrar, setBorrar] = useState(null);
   // (2026-12-29, a pedido de Fredy) Programar pagos por concepto/persona, registrar el pago real y sacar un recibo por pago.
@@ -338,7 +339,8 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
 
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
             <Btn variant="secondary" onClick={elegirTodos}>Elegir todos</Btn>
-            <Btn variant="success" disabled={!seleccionadas.length || guardando || !activosConc.length} onClick={() => setConfirmando(true)}>{seleccionadas.length ? `Liquidar ${seleccionadas.length} seleccionado${seleccionadas.length > 1 ? "s" : ""}` : "Liquidar seleccionados"}</Btn>
+            <Btn variant="success" disabled={!seleccionadas.length || guardando || !activosConc.length} onClick={() => { setConPago(false); setConfirmando(true); }}>{seleccionadas.length ? `Liquidar ${seleccionadas.length} seleccionado${seleccionadas.length > 1 ? "s" : ""}` : "Liquidar seleccionados"}</Btn>
+            <Btn variant="success" disabled={!seleccionadas.length || guardando || !activosConc.length || !onActualizarLiquidacion} onClick={() => { setConPago(true); setConfirmando(true); }}>💳 Liquidar y registrar pago</Btn>
             <Btn variant="secondary" disabled={!filas.length} onClick={descargarExcel}>📊 Descargar Excel</Btn>
             {mensaje.texto && <span style={{ fontSize: 12.5, fontWeight: 700, color: mensaje.ok ? C.green : C.red }}>{mensaje.texto}</span>}
           </div>
@@ -514,8 +516,8 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
           <div style={{ fontSize: 12, color: C.slate, marginBottom: 14 }}>Se guarda una liquidación por persona, sin retirar a nadie. Lo liquidado queda «✓ liquidada» y no se vuelve a cobrar. Podrás cambiarla a Pagada, imprimir el recibo o borrarla.</div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" disabled={guardando} onClick={() => setConfirmando(false)}>Cancelar</Btn>
-            <Btn variant="secondary" disabled={guardando} onClick={() => liquidar(false)}>{guardando ? "Guardando…" : "Solo liquidar"}</Btn>
-            <Btn variant="success" disabled={guardando || !onActualizarLiquidacion} onClick={() => liquidar(true)}>{guardando ? "Guardando…" : "Liquidar y registrar pago"}</Btn>
+            {!conPago && <Btn variant="secondary" disabled={guardando} onClick={() => liquidar(false)}>{guardando ? "Guardando…" : "Solo liquidar"}</Btn>}
+            {(conPago || onActualizarLiquidacion) && <Btn variant="success" disabled={guardando || !onActualizarLiquidacion} onClick={() => liquidar(true)}>{guardando ? "Guardando…" : "Liquidar y registrar pago"}</Btn>}
           </div>
         </Modal>
       )}
