@@ -166,29 +166,42 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
     setSel(nuevo);
   }
 
-  async function liquidar() {
+  // (2026-12-30, a pedido de Fredy) «Liquidar y registrar pago»: liquida y abre de una vez los pagos (una persona: su ventana de Pagos; varias: la pestaña de guardadas con ellas marcadas).
+  async function liquidar(abrirPagos = false) {
     setGuardando(true);
     setMensaje({ ok: true, texto: "" });
     try {
       const quien = currentUser?.name || currentUser?.username || "";
       const ahora = new Date().toISOString();
       let n = 0;
+      const idsNuevos = [];
       for (const f of seleccionadas) {
         const items = activosConc.filter((k) => !liquidadas.has(f.claves[k]) && f.valores[k] > 0)
           .map((k) => ({ k, label: ETQ[k], periodo: periodoDe(k, anio, corte), textoPeriodo: textoPeriodo(k, anio, corte), clave: f.claves[k], monto: f.valores[k] }));
         if (!items.length) continue;
         const conVac = items.some((i) => i.k === "vac");
+        const liqId = uid();
         await onGuardarLiquidacion({
-          id: uid(), trabajadorId: f.t.id, nombre: f.t.nombre, cedula: f.t.cedula || "", area: f.t.area || "Sin asignar", tipoNomina: f.t.tipoNomina, empleador: f.t.empleador || "",
+          id: liqId, trabajadorId: f.t.id, nombre: f.t.nombre, cedula: f.t.cedula || "", area: f.t.area || "Sin asignar", tipoNomina: f.t.tipoNomina, empleador: f.t.empleador || "",
           fechaIngreso: f.t.fechaIngreso, anio: Number(anio), fechaCorte: corte, items, total: items.reduce((s, i) => s + i.monto, 0),
           vacGanados: conVac ? f.vac.ganados : null, vacTomados: conVac ? f.vac.tomados : null, vacValorTomado: conVac ? f.vac.valorTomado : null, vacFechas: conVac ? f.vac.fechas : [],
           diasNoContados: f.noContados, noContadosDetalle: f.noContadosDetalle,
           estadoPago: "no_pagada", generadaEn: ahora, generadaPor: quien,
         });
+        idsNuevos.push(liqId);
         n++;
       }
       setSel({});
-      setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidación(es). Míralas en la pestaña «Liquidaciones guardadas».` });
+      if (abrirPagos && idsNuevos.length === 1) {
+        setMensaje({ ok: true, texto: "Listo: se guardó la liquidación. Registra el pago en la ventana que se abrió." });
+        setPagosId(idsNuevos[0]);
+      } else if (abrirPagos && idsNuevos.length > 1) {
+        setSelG(Object.fromEntries(idsNuevos.map((id) => [id, true])));
+        setPestana("guardadas");
+        setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidaciones, ya marcadas en «Liquidaciones guardadas». Usa «📅 Programar seleccionadas» o «💳 Pagos» en cada fila.` });
+      } else {
+        setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidación(es). Míralas en la pestaña «Liquidaciones guardadas».` });
+      }
     } catch (err) {
       setMensaje({ ok: false, texto: `No se pudo terminar: ${err?.message || err}. Revisa la pestaña «Liquidaciones guardadas»: puede haber quedado alguna ya guardada.` });
     } finally {
@@ -501,7 +514,8 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
           <div style={{ fontSize: 12, color: C.slate, marginBottom: 14 }}>Se guarda una liquidación por persona, sin retirar a nadie. Lo liquidado queda «✓ liquidada» y no se vuelve a cobrar. Podrás cambiarla a Pagada, imprimir el recibo o borrarla.</div>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <Btn variant="secondary" disabled={guardando} onClick={() => setConfirmando(false)}>Cancelar</Btn>
-            <Btn variant="success" disabled={guardando} onClick={liquidar}>{guardando ? "Guardando…" : "Sí, liquidar"}</Btn>
+            <Btn variant="secondary" disabled={guardando} onClick={() => liquidar(false)}>{guardando ? "Guardando…" : "Solo liquidar"}</Btn>
+            <Btn variant="success" disabled={guardando || !onActualizarLiquidacion} onClick={() => liquidar(true)}>{guardando ? "Guardando…" : "Liquidar y registrar pago"}</Btn>
           </div>
         </Modal>
       )}
