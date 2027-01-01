@@ -6457,8 +6457,10 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
 
   const areaEfectiva = areaLider || areaSel;
   const marcaVigentePorId = new Map((retiradosVienen || []).filter((m) => m.hasta && m.hasta >= today()).map((m) => [m.trabajadorId, m]));
+  // (2026-12-30, a pedido de Fredy) Un retirado también sale en los días en que todavía trabajaba (desde su ingreso hasta su fecha de retiro): es un hecho que ya pasó.
+  const trabajabaEseDia = (t) => t.activo === false && !!t.fechaRetiro && fecha <= t.fechaRetiro && (!t.fechaIngreso || fecha >= t.fechaIngreso);
   const trabajadoresMostrados = (areaEfectiva ? trabajadores.filter((t) => (t.area || "Sin asignar") === areaEfectiva) : [])
-    .filter((t) => t.activo !== false || marcaVigentePorId.has(t.id))
+    .filter((t) => t.activo !== false || marcaVigentePorId.has(t.id) || trabajabaEseDia(t))
     .slice()
     .sort((a, b) => a.nombre.localeCompare(b.nombre));
 
@@ -6627,7 +6629,8 @@ function TabuladorAsistenciaView({ areasNomina, trabajadores, areaLider, turnos,
                       <td style={{ padding: "8px 12px" }}>
                         <div style={{ fontWeight: 600 }}>
                           {t.nombre}
-                          {t.activo === false && <span title={`Retirado el ${fmtFechaISO(t.fechaRetiro)}; la marca vence el ${fmtFechaISO((marcaVigentePorId.get(t.id) || {}).hasta)}`} style={{ marginLeft: 6, padding: "1px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: C.violetBg, color: C.violet }}>retirado · sigue viniendo</span>}
+                          {t.activo === false && trabajabaEseDia(t) && <span title={`Retirado el ${fmtFechaISO(t.fechaRetiro)}; ese día todavía trabajaba`} style={{ marginLeft: 6, padding: "1px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: C.amberBg, color: C.amber }}>retirado el {fmtFechaISO(t.fechaRetiro)}</span>}
+                          {t.activo === false && !trabajabaEseDia(t) && <span title={`Retirado el ${fmtFechaISO(t.fechaRetiro)}; la marca vence el ${fmtFechaISO((marcaVigentePorId.get(t.id) || {}).hasta)}`} style={{ marginLeft: 6, padding: "1px 8px", borderRadius: 20, fontSize: 10.5, fontWeight: 800, background: C.violetBg, color: C.violet }}>retirado · sigue viniendo</span>}
                         </div>
                         <div style={{ fontSize: 10.5, color: C.slate }}>{t.activo === false ? `Retiro ${fmtFechaISO(t.fechaRetiro)} · ${t.tipoNomina || ""}` : (t.zona || t.cargo || "")}</div>
                         {ausencia && (
