@@ -194,6 +194,10 @@ export function construirParametros({ config, users, datos }) {
   reglas.push(fila("rp_tabulador_retirados_fecha", "Tabulador de Asistencia: los retirados salen en las fechas en que aún trabajaban", "info",
     "En el Tabulador de Asistencia del área, al escoger una fecha salen también los trabajadores que hoy están retirados y que en ese día todavía trabajaban (fecha entre su ingreso y su fecha de retiro, inclusive), con la etiqueta «retirado el dd/mm/aaaa»: es un hecho que ya pasó y su asistencia o falta de ese día cuenta. Después de su fecha de retiro solo salen los marcados «retirado · sigue viniendo». No cambia el retiro, la liquidación ni la nómina; la asistencia que se marque sí queda registrada como la de cualquier otro día.",
     "Nómina → Tabulador de Asistencia. Regla fija"));
+  // (2026-12-30, a pedido de Fredy) Recibo de liquidación de retiro: fechas de la licencia no remunerada.
+  reglas.push(fila("rp_liq_fechas_licencia", "Liquidación de retiro: el recibo muestra las fechas que faltó", "info",
+    "El recibo de la liquidación de retiro, además de «Días no trabajados (sin sueldo)», muestra las fechas: una sección «Fechas de licencia no remunerada» (cada rango con los días laborales que descuenta) y la ya existente «Fechas de días sin justificar». También se ven en la pantalla al calcular la liquidación. En las liquidaciones guardadas antes, las fechas de la licencia se calculan al imprimir el recibo con los permisos registrados.",
+    "Nómina → Liquidaciones → Historial → 🖨 recibo. Regla fija"));
   reglas.push(fila("rp_incap", "Incapacidad", "info", "Solo suma al pago de la quincena en Nómina Fiscal (con piso del mínimo, SMMLV ÷ 30 por día). En Fiscal Destajo y Destajo no se suma ni se resta; sigue registrada y cuenta en las estadísticas. «Incapacidades por cobrar» (EPS/ARL) es solo Fiscal.", "Nómina → Novedades → Permisos (registro) · Liquidaciones → Incapacidades por cobrar. Regla fija"));
   if (dTr.ok) {
     const destajo = dTr.data.filter((t) => t.activo !== false && t.tipoNomina === "Destajo");

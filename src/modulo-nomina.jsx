@@ -9663,6 +9663,30 @@ function diasHabilesPorMotivos(ausencias, trabajador, areasNomina, turnos, motiv
 function diasCalendarioSinSueldo(ausencias, trabajador, areasNomina, turnos, desde, hasta) {
   return diasHabilesPorMotivos(ausencias, trabajador, areasNomina, turnos, MOTIVOS_SIN_SUELDO, desde, hasta);
 }
+// (2026-12-30, a pedido de Fredy) Fechas de la Licencia No Remunerada que se descontó en la liquidación: los mismos rangos (ya fusionados) que cuenta
+// diasCalendarioSinSueldo, cada uno con los días laborales que descuenta. Solo sale el rango que descuenta algún día.
+export function periodosLicenciaNoRemunerada(ausencias, trabajador, areasNomina, turnos, desde, hasta) {
+  if (!trabajador || !desde || !hasta) return [];
+  const intervalos = [];
+  (ausencias || []).forEach((a) => {
+    if (a.trabajadorId !== trabajador.id) return;
+    if (!MOTIVOS_SIN_SUELDO.includes(a.motivo)) return;
+    const inicio = a.fechaInicio > desde ? a.fechaInicio : desde;
+    const fin = a.fechaFin < hasta ? a.fechaFin : hasta;
+    if (inicio > fin) return;
+    intervalos.push([inicio, fin]);
+  });
+  intervalos.sort((a, b) => a[0].localeCompare(b[0]));
+  const fusionados = [];
+  intervalos.forEach(([inicio, fin]) => {
+    const ultimo = fusionados[fusionados.length - 1];
+    if (ultimo && inicio <= ultimo[1]) { if (fin > ultimo[1]) ultimo[1] = fin; } else fusionados.push([inicio, fin]);
+  });
+  const turno = resolverTurnoDeTrabajador(trabajador, areasNomina, turnos);
+  return fusionados
+    .map(([inicio, fin]) => ({ desde: inicio, hasta: fin, dias: diasLaboralesEnIntervalo(inicio, fin, turno, false) }))
+    .filter((x) => x.dias > 0);
+}
 // (2026-09-16, a pedido de Fredy) Igual que la Licencia No Remunerada, los
 // dias que el trabajador no vino a laborar y no tenia permiso registrado
 // (guardados en nomina_faltas_sin_justificar al subir el huellero en
@@ -9790,6 +9814,7 @@ export function calcularLiquidacionRetiro(trabajador, fechaCorte, ausencias, fal
   // Justificados" -- diasNoRemunerados (arriba) sigue siendo el TOTAL de
   // los dos, para no romper nada de lo que ya lee ese campo.
   const diasLicenciaNoRemunerada = diasCalendarioSinSueldo(ausencias, trabajador, areasNomina, turnos, fechaIngreso, fechaCorte);
+  const periodosLicencia = periodosLicenciaNoRemunerada(ausencias, trabajador, areasNomina, turnos, fechaIngreso, fechaCorte);
   const diasSinJustificar = diasSinJustificarEnRango(faltas, ausencias, trabajador, nombreNorm, fechaIngreso, fechaCorte);
   const fechasSinJustificar = fechasSinJustificarEnRango(faltas, ausencias, trabajador, nombreNorm, fechaIngreso, fechaCorte);
   // (2026-11-27, a pedido de Fredy) Continuidad entre contratos (Yanko -> Indutex): las vacaciones se cuentan desde la antigüedad continua
@@ -9805,7 +9830,7 @@ export function calcularLiquidacionRetiro(trabajador, fechaCorte, ausencias, fal
   const totalAPagar = cesantias + intereses + prima + vacaciones;
   // (2026-11-27, a pedido de Fredy) Si disfrutó más días de los que ganó, el adelanto no se descuenta (vacaciones queda en $0) pero se muestra.
   const exc = excesoVacaciones({ diasBase: diasBaseVac, tomados: diasVacacionesTomados + diasPagadosAntes, sueldo: sueldoMensual });
-  return { fechaIngreso, fechaCorte, diasCalendario, diasNoRemunerados, diasLicenciaNoRemunerada, diasSinJustificar, fechasSinJustificar, diasBase, diasVacacionesTomados, diasBaseVacaciones: diasBaseVac, diasVacacionesPagadasAntes: diasPagadosAntes, continuidadDesde: iniCont, diasVacacionesGanados: exc.ganados, diasVacacionesExceso: exc.dias, valorVacacionesExceso: exc.valor, cesantias, intereses, prima, vacaciones, totalAPagar };
+  return { fechaIngreso, fechaCorte, diasCalendario, diasNoRemunerados, diasLicenciaNoRemunerada, periodosLicenciaNoRemunerada: periodosLicencia, diasSinJustificar, fechasSinJustificar, diasBase, diasVacacionesTomados, diasBaseVacaciones: diasBaseVac, diasVacacionesPagadasAntes: diasPagadosAntes, continuidadDesde: iniCont, diasVacacionesGanados: exc.ganados, diasVacacionesExceso: exc.dias, valorVacacionesExceso: exc.valor, cesantias, intereses, prima, vacaciones, totalAPagar };
 }
 // (2026-09-13, a pedido de Fredy) Cesantias/intereses de un trabajador
 // Fiscal se deben consignar al fondo antes del 14 de febrero del anio
@@ -12057,6 +12082,11 @@ export function armarReciboLiquidacionRetiroHTML({ trabajador, liquidacion }) {
       ${liquidacion.continuidadDesde ? `<tr><td>Antigüedad continua para vacaciones desde</td><td style="text-align:right">${fmtFechaISO(liquidacion.continuidadDesde)}${(liquidacion.diasVacacionesPagadasAntes || 0) > 0.05 ? ` · ${fmtDiasVac(liquidacion.diasVacacionesPagadasAntes)} d ya pagados antes` : ""}</td></tr>` : ""}
       ${(liquidacion.valorVacacionesExceso || 0) > 0 ? `<tr><td style="color:#B23A48">Vacaciones adelantadas (no se descuentan)</td><td style="text-align:right;color:#B23A48;font-weight:700">${fmtDiasVac(liquidacion.diasVacacionesExceso)} días · ${fmtMoney(liquidacion.valorVacacionesExceso)}</td></tr>` : ""}
     </tbody></table>
+    ${(liquidacion.periodosLicenciaNoRemunerada && liquidacion.periodosLicenciaNoRemunerada.length) ? `
+    <div class="section-title">📋 Fechas de licencia no remunerada</div>
+    <table><tbody>
+      ${liquidacion.periodosLicenciaNoRemunerada.map((p) => `<tr><td style="font-size:12px">${p.desde === p.hasta ? fmtFechaISO(p.desde) : `${fmtFechaISO(p.desde)} al ${fmtFechaISO(p.hasta)}`}</td><td style="text-align:right;font-size:12px">${fmtNum(p.dias)} ${p.dias === 1 ? "día" : "días"} sin sueldo</td></tr>`).join("")}
+    </tbody></table>` : ""}
     ${(liquidacion.fechasSinJustificar && liquidacion.fechasSinJustificar.length) ? `
     <div class="section-title">📋 Fechas de días sin justificar</div>
     <table><tbody>
@@ -19738,7 +19768,9 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   // y exportarHistorialLiquidacionesRetiroExcel mas arriba.
   function descargarRecibo(l) {
     const trab = trabajadores.find((t) => t.id === l.trabajadorId);
-    exportReciboLiquidacionRetiroHTML({ trabajador: trab, liquidacion: l });
+    // Las liquidaciones guardadas antes de esta mejora no traen las fechas de la licencia: se calculan al imprimir con las mismas ausencias.
+    const conFechas = (l.periodosLicenciaNoRemunerada || !l.diasLicenciaNoRemunerada) ? l : { ...l, periodosLicenciaNoRemunerada: periodosLicenciaNoRemunerada(ausencias, trab, areasNomina, turnos, l.fechaIngreso, l.fechaCorte) };
+    exportReciboLiquidacionRetiroHTML({ trabajador: trab, liquidacion: conFechas });
   }
   async function descargarExcelHistorial() {
     await exportarHistorialLiquidacionesRetiroExcel([...pendientesLiq, ...historialFiltrado], trabajadores);
@@ -19925,6 +19957,11 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
             <div style={{ fontSize: 12.5, color: C.ink, background: C.redBg, border: `1px solid ${C.red}33`, borderRadius: 8, padding: "10px 12px", marginBottom: 14, maxWidth: 700, lineHeight: 1.55 }}>
               <b style={{ color: C.red }}>⏩ Vacaciones adelantadas: {fmtDiasVac(resultado.diasVacacionesExceso)} días ({fmtMoney(resultado.valorVacacionesExceso)})</b><br />
               Disfrutó {fmtNum(resultado.diasVacacionesTomados)} días de vacaciones{resultado.diasVacacionesPagadasAntes > 0.05 ? ` (más ${fmtDiasVac(resultado.diasVacacionesPagadasAntes)} ya pagados en dinero en la liquidación anterior)` : ""} y ganó {fmtDiasVac(resultado.diasVacacionesGanados)}{resultado.continuidadDesde ? ` (antigüedad continua desde ${fmtFechaISO(resultado.continuidadDesde)})` : ""}. En esta liquidación las vacaciones quedan en $0: ATLAS no descuenta el adelanto; si se va a descontar, debe tener autorización escrita del trabajador.
+            </div>
+          )}
+          {!!(resultado.periodosLicenciaNoRemunerada || []).length && (
+            <div style={{ fontSize: 12, color: C.slate, marginBottom: 8, maxWidth: 700 }}>
+              <strong style={{ color: C.ink }}>Licencia no remunerada descontada:</strong> {resultado.periodosLicenciaNoRemunerada.map((p) => `${p.desde === p.hasta ? fmtFechaISO(p.desde) : `${fmtFechaISO(p.desde)} al ${fmtFechaISO(p.hasta)}`} (${fmtNum(p.dias)} ${p.dias === 1 ? "día" : "días"})`).join(" · ")}
             </div>
           )}
           {!!(resultado.fechasSinJustificar || []).length && (
