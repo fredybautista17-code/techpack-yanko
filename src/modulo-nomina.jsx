@@ -11572,17 +11572,22 @@ function NominaFiscalDestajoView({ puedeAbrirQuincena = false, trabajadores, fal
 // Los días salen de Ausencias con motivo «Vacaciones» (días hábiles según su turno, igual que la Liquidación de
 // Trabajador). Como los recibos se arman en muchas pantallas (y en Financiera) sin recibir las ausencias, estas
 // se dejan en un contexto del módulo que llena ModuloNomina (o useContextoVacaciones en Financiera).
-let CONTEXTO_VACACIONES = { ausencias: [], areasNomina: [], turnos: [], horasExtras: [] };
+let CONTEXTO_VACACIONES = { ausencias: [], areasNomina: [], turnos: [], horasExtras: [], faltas: [] };
 export function fijarContextoVacaciones(ctx) {
-  CONTEXTO_VACACIONES = { ausencias: ctx?.ausencias || [], areasNomina: ctx?.areasNomina || [], turnos: ctx?.turnos || [], horasExtras: ctx?.horasExtras || [] };
+  CONTEXTO_VACACIONES = { ausencias: ctx?.ausencias || [], areasNomina: ctx?.areasNomina || [], turnos: ctx?.turnos || [], horasExtras: ctx?.horasExtras || [], faltas: ctx?.faltas || CONTEXTO_VACACIONES.faltas || [] };
+}
+// (2027-01-01, a pedido de Fredy) Las faltas sin justificar (huellero) también quedan en el contexto del módulo: el recibo quincenal las usa para
+// el bloque «Días que no vino» cuando la liquidación guardada no trae las fechas (Por días, Prestación de Servicios, quincenas antiguas).
+export function fijarFaltasContexto(faltas) {
+  CONTEXTO_VACACIONES = { ...CONTEXTO_VACACIONES, faltas: faltas || [] };
 }
 export function useContextoVacaciones(db) {
   useEffect(() => {
     if (!db) return undefined;
-    const ctx = { ausencias: [], areasNomina: [], turnos: [], horasExtras: [] };
+    const ctx = { ausencias: [], areasNomina: [], turnos: [], horasExtras: [], faltas: [] };
     const publicar = () => fijarContextoVacaciones({ ...ctx });
     const leer = (col, clave) => onSnapshot(collection(db, col), (snap) => { ctx[clave] = snap.docs.map((d) => ({ ...d.data(), id: d.id })); publicar(); }, () => {});
-    const desuscribir = [leer("nomina_ausencias", "ausencias"), leer("nomina_areas", "areasNomina"), leer("nomina_turnos", "turnos"), leer("nomina_horas_extras", "horasExtras"),
+    const desuscribir = [leer("nomina_ausencias", "ausencias"), leer("nomina_areas", "areasNomina"), leer("nomina_turnos", "turnos"), leer("nomina_horas_extras", "horasExtras"), leer("nomina_faltas_sin_justificar", "faltas"),
       onSnapshot(collection(db, "nomina_fechas_especiales"), (snap) => { fijarFechasEspeciales(snap.docs.map((d) => d.data())); publicar(); }, () => {})];
     return () => desuscribir.forEach((f) => f());
   }, [db]);
@@ -11742,6 +11747,56 @@ function abrirDesprendiblePagoVacaciones({ tipoNomina, trabajador, periodos, res
   setTimeout(() => URL.revokeObjectURL(url), 120000);
   return !!w;
 }
+// (2027-01-01, a pedido de Fredy) Bloque «Días que no vino» del recibo de pago quincenal (todos los tipos de nómina): cada fecha en que no vino,
+// con su motivo: «Falta sin justificar» (huellero, sin ausencia registrada) o «Licencia no remunerada» / «Suspensión de contrato» (días laborales
+// según su turno, los mismos que descuentan «Días sin sueldo»). Permisos con sueldo, vacaciones e incapacidades NO entran. Las faltas salen de
+// liquidacion.fechasFalta si la quincena guardada las trae; si no (Por días, Prestación de Servicios, quincenas viejas), del huellero en el
+// contexto del módulo. No cambia ningún valor de la nómina. «Pausa total» no se lista (es una suspensión pactada que se paga por días).
+function diasQueNoVinoQuincena(trabajador, liquidacion) {
+  const inicio = liquidacion?.inicio;
+  const fin = liquidacion?.fin;
+  if (!trabajador || !trabajador.id || !inicio || !fin) return [];
+  const { ausencias, areasNomina, turnos, faltas } = CONTEXTO_VACACIONES;
+  let fechasFalta;
+  if (Array.isArray(liquidacion.fechasFalta)) {
+    fechasFalta = liquidacion.fechasFalta;
+  } else {
+    const nombreNorm = normalizarNombreHuellero(trabajador.nombre);
+    fechasFalta = (faltas || []).filter((f) => coincideHuellero(f, trabajador, nombreNorm)).map((f) => f.fecha);
+  }
+  const filas = new Map();
+  fechasFalta.forEach((fecha) => {
+    if (!fecha || fecha < inicio || fecha > fin) return;
+    if (trabajador.fechaIngreso && fecha < trabajador.fechaIngreso) return;
+    if (estaJustificada(ausencias, trabajador.id, fecha)) return;
+    filas.set(fecha, "Falta sin justificar");
+  });
+  const turno = resolverTurnoDeTrabajador(trabajador, areasNomina, turnos);
+  (ausencias || []).forEach((a) => {
+    if (a.trabajadorId !== trabajador.id || !MOTIVOS_SIN_SUELDO.includes(a.motivo) || a.pausaTotal) return;
+    listaDeDiasISO(a.fechaInicio, a.fechaFin).forEach((fecha) => {
+      if (fecha < inicio || fecha > fin || !diaEsperado(fecha, turno)) return;
+      filas.set(fecha, a.motivo === "Licencia No Remunerada" ? "Licencia no remunerada" : "Suspensión de contrato");
+    });
+  });
+  return [...filas.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([fecha, motivo]) => ({ fecha, motivo }));
+}
+function seccionDiasQueNoVinoHTML(tipoNomina, trabajador, liquidacion) {
+  const filas = diasQueNoVinoQuincena(trabajador, liquidacion);
+  if (!filas.length) return "";
+  const conDescuento = tipoNomina === "Fiscal" || tipoNomina === "Fiscal Destajo";
+  const sueldo = Number(trabajador?.sueldo) || 0;
+  const auxilio = sueldo > TOPE_SUELDO_PARA_AUXILIO ? 0 : (Number(trabajador?.auxilioTransporte) || 0);
+  const descDia = (sueldo + auxilio) / 30;
+  const efecto = conDescuento && descDia > 0 ? `-${fmtMoney(descDia)}` : tipoNomina === "Destajo" ? "Se paga por producción" : tipoNomina === TIPO_POR_DIAS ? "Ese día no se paga" : "—";
+  const estiloEfecto = conDescuento && descDia > 0 ? "text-align:right;color:#B23A48" : "text-align:right;color:#5A5A7A;font-size:12px";
+  return `
+    <div class="section-title">📋 Días que no vino</div>
+    <table><thead><tr><th>Fecha</th><th>Motivo</th><th class="r">${conDescuento ? "Descuento" : "Efecto en el pago"}</th></tr></thead><tbody>
+      ${filas.map((f) => `<tr><td>${fmtFechaISO(f.fecha)}</td><td>${f.motivo}</td><td style="${estiloEfecto}">${efecto}</td></tr>`).join("")}
+      <tr><td colspan="3" style="font-size:11px;color:#5A5A7A;padding-top:2px">Si tienes una observación sobre alguno de estos días, avisa a Recursos Humanos.</td></tr>
+    </tbody></table>`;
+}
 function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
   const fechaGen = new Date().toISOString().slice(0, 10);
   const esFiscal = tipoNomina === "Fiscal Destajo";
@@ -11893,6 +11948,7 @@ function armarReciboLiquidacionHTML({ tipoNomina, trabajador, liquidacion }) {
     </div>
     <div class="section-title">💰 Pago de la quincena</div>
     <table class="sec-2col"><tbody>${filasPago}</tbody></table>
+    ${seccionDiasQueNoVinoHTML(tipoNomina, trabajador, liquidacion)}
     ${cajaVacaciones}
     ${seccionAportesPatronales}
     ${sinCargaPrestacional ? "" : `
@@ -20662,6 +20718,8 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   }, []);
   const valorQuincenasAbiertas = useMemo(() => ({ listo: quincenasAbiertasListo, abiertas: quincenasAbiertas, abrir: abrirQuincenaNube, cerrar: cerrarQuincenaNube }), [quincenasAbiertasListo, quincenasAbiertas, abrirQuincenaNube, cerrarQuincenaNube]);
   const [faltasSinJustificar, setFaltasSinJustificar] = useState([]);
+  // (2027-01-01) Las tirillas de pago leen de aquí las fechas en que no vino (ver diasQueNoVinoQuincena).
+  useEffect(() => { fijarFaltasContexto(faltasSinJustificar); }, [faltasSinJustificar]);
   const [diasTrabajadosHuellero, setDiasTrabajadosHuellero] = useState([]);
   const [anomaliasHuellero, setAnomaliasHuellero] = useState([]);
   const [retardosHuellero, setRetardosHuellero] = useState([]);
