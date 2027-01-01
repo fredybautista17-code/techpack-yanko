@@ -81,6 +81,7 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   const [selG, setSelG] = useState({}); // { [idLiquidacion]: true }
   const [programando, setProgramando] = useState(null); // [idLiquidacion…]
   const [pagosId, setPagosId] = useState(null);
+  const [colaPagos, setColaPagos] = useState([]); // liquidaciones que siguen, cuando se liquidan varias con «Liquidar y registrar pago»
   const [mensaje, setMensaje] = useState({ ok: true, texto: "" });
 
   const aniosOpc = Array.from({ length: 4 }, (_, i) => String(Number(anioActual) - i));
@@ -168,6 +169,44 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
   }
 
   // (2026-12-30, a pedido de Fredy) «Liquidar y registrar pago»: liquida y abre de una vez los pagos (una persona: su ventana de Pagos; varias: la pestaña de guardadas con ellas marcadas).
+  // (2026-12-30, a pedido de Fredy) Guarda UNA liquidación (NO PAGADA) con lo que falta por liquidar de esa persona en los conceptos activos; devuelve su id (o null si no hay nada).
+  async function guardarLiquidacionFila(f, quien, ahora) {
+    const items = activosConc.filter((k) => !liquidadas.has(f.claves[k]) && f.valores[k] > 0)
+      .map((k) => ({ k, label: ETQ[k], periodo: periodoDe(k, anio, corte), textoPeriodo: textoPeriodo(k, anio, corte), clave: f.claves[k], monto: f.valores[k] }));
+    if (!items.length) return null;
+    const conVac = items.some((i) => i.k === "vac");
+    const liqId = uid();
+    await onGuardarLiquidacion({
+      id: liqId, trabajadorId: f.t.id, nombre: f.t.nombre, cedula: f.t.cedula || "", area: f.t.area || "Sin asignar", tipoNomina: f.t.tipoNomina, empleador: f.t.empleador || "",
+      fechaIngreso: f.t.fechaIngreso, anio: Number(anio), fechaCorte: corte, items, total: items.reduce((s2, i) => s2 + i.monto, 0),
+      vacGanados: conVac ? f.vac.ganados : null, vacTomados: conVac ? f.vac.tomados : null, vacValorTomado: conVac ? f.vac.valorTomado : null, vacFechas: conVac ? f.vac.fechas : [],
+      diasNoContados: f.noContados, noContadosDetalle: f.noContadosDetalle,
+      estadoPago: "no_pagada", generadaEn: ahora, generadaPor: quien,
+    });
+    return liqId;
+  }
+
+  // Botón «💳 Pagos» de cada fila de la pestaña «Liquidar»: si falta liquidar algo de los conceptos activos, lo liquida y abre la ventana de pagos; si ya está liquidado, abre la liquidación guardada.
+  async function abrirPagosFila(f) {
+    if (!onActualizarLiquidacion || guardando) return;
+    setMensaje({ ok: true, texto: "" });
+    if (porLiquidarFila(f) > 0) {
+      setGuardando(true);
+      try {
+        const id = await guardarLiquidacionFila(f, currentUser?.name || currentUser?.username || "", new Date().toISOString());
+        if (id) { setSel((p) => ({ ...p, [f.t.id]: false })); setColaPagos([]); setPagosId(id); }
+      } catch (err) {
+        setMensaje({ ok: false, texto: `No se pudo guardar la liquidación de ${f.t.nombre}: ${err?.message || err}.` });
+      } finally { setGuardando(false); }
+      return;
+    }
+    const suyas = guardadas.filter((l) => l.trabajadorId === f.t.id && String(l.anio) === String(anio));
+    const conFalta = suyas.find((l) => resumenLiquidacion(l).falta > 0);
+    const elegida = conFalta || suyas[0];
+    if (elegida) { setColaPagos([]); setPagosId(elegida.id); }
+    else setMensaje({ ok: false, texto: `${f.t.nombre} no tiene una liquidación guardada de ${anio} con estos conceptos.` });
+  }
+
   async function liquidar(abrirPagos = false) {
     setGuardando(true);
     setMensaje({ ok: true, texto: "" });
@@ -177,18 +216,8 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
       let n = 0;
       const idsNuevos = [];
       for (const f of seleccionadas) {
-        const items = activosConc.filter((k) => !liquidadas.has(f.claves[k]) && f.valores[k] > 0)
-          .map((k) => ({ k, label: ETQ[k], periodo: periodoDe(k, anio, corte), textoPeriodo: textoPeriodo(k, anio, corte), clave: f.claves[k], monto: f.valores[k] }));
-        if (!items.length) continue;
-        const conVac = items.some((i) => i.k === "vac");
-        const liqId = uid();
-        await onGuardarLiquidacion({
-          id: liqId, trabajadorId: f.t.id, nombre: f.t.nombre, cedula: f.t.cedula || "", area: f.t.area || "Sin asignar", tipoNomina: f.t.tipoNomina, empleador: f.t.empleador || "",
-          fechaIngreso: f.t.fechaIngreso, anio: Number(anio), fechaCorte: corte, items, total: items.reduce((s, i) => s + i.monto, 0),
-          vacGanados: conVac ? f.vac.ganados : null, vacTomados: conVac ? f.vac.tomados : null, vacValorTomado: conVac ? f.vac.valorTomado : null, vacFechas: conVac ? f.vac.fechas : [],
-          diasNoContados: f.noContados, noContadosDetalle: f.noContadosDetalle,
-          estadoPago: "no_pagada", generadaEn: ahora, generadaPor: quien,
-        });
+        const liqId = await guardarLiquidacionFila(f, quien, ahora);
+        if (!liqId) continue;
         idsNuevos.push(liqId);
         n++;
       }
@@ -197,9 +226,9 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
         setMensaje({ ok: true, texto: "Listo: se guardó la liquidación. Registra el pago en la ventana que se abrió." });
         setPagosId(idsNuevos[0]);
       } else if (abrirPagos && idsNuevos.length > 1) {
-        setSelG(Object.fromEntries(idsNuevos.map((id) => [id, true])));
-        setPestana("guardadas");
-        setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidaciones, ya marcadas en «Liquidaciones guardadas». Usa «📅 Programar seleccionadas» o «💳 Pagos» en cada fila.` });
+        setColaPagos(idsNuevos.slice(1));
+        setPagosId(idsNuevos[0]);
+        setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidaciones. Registra los pagos de cada una: al cerrar una ventana se abre la siguiente (faltan ${idsNuevos.length - 1}).` });
       } else {
         setMensaje({ ok: true, texto: `Listo: se guardaron ${n} liquidación(es). Míralas en la pestaña «Liquidaciones guardadas».` });
       }
@@ -353,12 +382,12 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
                   {th("Trabajador")}{th("Área")}{th("Ingreso")}
                   {activosConc.map((k) => <th key={k} style={{ padding: "9px 10px", color: "#fff", textAlign: "right", fontWeight: 700, fontSize: 10.5, whiteSpace: "nowrap" }}>{ETQ[k]}</th>)}
                   {hayVac && th("Vacaciones ganadas / tomadas")}
-                  {th("Días no contados", true)}{th("Por liquidar", true)}
+                  {th("Días no contados", true)}{th("Por liquidar", true)}{onActualizarLiquidacion && th("💳 Pagos")}
                 </tr>
               </thead>
               <tbody>
                 {filas.length === 0 && (
-                  <tr><td colSpan={7 + activosConc.length} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
+                  <tr><td colSpan={8 + activosConc.length} style={{ textAlign: "center", padding: 30, color: C.slate }}>No hay trabajadores activos con estos filtros.</td></tr>
                 )}
                 {filas.map((f, i) => {
                   const por = porLiquidarFila(f);
@@ -388,6 +417,15 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
                       )}
                       <td style={{ ...td, textAlign: "right" }}>{f.noContados ? enlace(`${dec1(f.noContados)} días`, () => setDetalle({ f, cual: "nc" })) : "0"}</td>
                       <td style={{ ...td, textAlign: "right", fontWeight: 800, color: por ? C.red : C.green }}>{por ? fmtMoney(por) : "✓ al día"}</td>
+                      {onActualizarLiquidacion && (
+                        <td style={td}>
+                          <button type="button" disabled={guardando} onClick={() => abrirPagosFila(f)}
+                            title={por > 0 ? "Liquida lo que falta (queda NO PAGADA) y abre Pagos y recibos" : "Abre Pagos y recibos de su liquidación"}
+                            style={{ fontFamily: "inherit", fontWeight: 800, fontSize: 12, padding: "5px 10px", borderRadius: 8, cursor: guardando ? "default" : "pointer", background: C.white, color: C.blue, border: `1px solid ${C.border}`, whiteSpace: "nowrap" }}>
+                            {por > 0 ? "💳 Pagos" : "💳 Pagos y recibos"}
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -525,7 +563,7 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
         <ProgramarPagoModal liquidaciones={guardadas.filter((l) => programando.includes(l.id))} onGuardar={guardarParches} onClose={() => setProgramando(null)} />
       )}
       {liqPagos && onActualizarLiquidacion && (
-        <PagosLiquidacionModal l={liqPagos} todas={liquidaciones || []} puedeEditar usuario={currentUser?.name || currentUser?.username || ""} guardar={onActualizarLiquidacion} onClose={() => setPagosId(null)} />
+        <PagosLiquidacionModal l={liqPagos} todas={liquidaciones || []} puedeEditar usuario={currentUser?.name || currentUser?.username || ""} guardar={onActualizarLiquidacion} onClose={() => { const sig = colaPagos[0]; setColaPagos((c) => c.slice(1)); setPagosId(sig || null); }} />
       )}
       {borrar && (
         <Modal title="Borrar liquidación" onClose={() => setBorrar(null)} width={480}>
