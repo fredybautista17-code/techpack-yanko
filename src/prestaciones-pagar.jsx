@@ -9,7 +9,7 @@ import {
   C, Btn, Field, FInput, FSel, Modal, today, uid, fmtMoney, fmtFechaISO, calcularLiquidacionRetiro, TIPOS_NOMINA_LIQUIDABLES, normalizarNombreParaComparar,
 } from "./modulo-nomina";
 import { ProgramarPagoModal, PagosLiquidacionModal, fechaCorta } from "./prestaciones-pagos-vista";
-import { resumenLiquidacion, tienePagos } from "./prestaciones-pagos-calculo";
+import { resumenLiquidacion, tienePagos, pagadoDeConcepto } from "./prestaciones-pagos-calculo";
 
 const redondo = (n) => Math.round(Number(n) || 0);
 const dec1 = (n) => (Math.round((Number(n) || 0) * 10) / 10).toLocaleString("es-CO", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
@@ -403,7 +403,25 @@ export function PrestacionesPagarView({ trabajadores, ausencias, faltas, liquida
                         return (
                           <td key={k} style={{ ...td, textAlign: "right" }}>
                             {!v && !ya ? <span style={{ color: C.slate }}>—</span> : ya
-                              ? <span><span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, background: C.greenBg, color: C.green, border: `1px solid ${C.green}` }}>✓ liquidada</span><div style={{ fontSize: 10.5, color: C.slate, fontWeight: 600 }}>{fmtMoney(v)}</div></span>
+                              ? (() => {
+                                // (2026-12-30, a pedido de Fredy) «Liquidada» no significa pagada: cada celda dice si ya se pagó (lo pagado y lo que falta, según los pagos registrados).
+                                const info = liquidadas.get(f.claves[k]);
+                                const monto = Math.round(Number(info?.monto) || Number(v) || 0);
+                                const pagado = info?.liq ? Math.min(monto, Math.round(pagadoDeConcepto(info.liq, k))) : 0;
+                                const falta = Math.max(0, monto - pagado);
+                                const estado = pagado >= monto && monto > 0 ? "pagada" : pagado > 0 ? "parcial" : "sin_pagar";
+                                const col = estado === "pagada" ? C.green : C.amber;
+                                const bg = estado === "pagada" ? C.greenBg : C.amberBg;
+                                const txt = estado === "pagada" ? "✓ pagada" : estado === "parcial" ? "pago parcial" : "liquidada · sin pagar";
+                                return (
+                                  <span>
+                                    <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, background: bg, color: col, border: `1px solid ${col}` }}>{txt}</span>
+                                    <div style={{ fontSize: 10.5, color: C.slate, fontWeight: 600 }}>
+                                      {estado === "pagada" ? `pagado ${fmtMoney(pagado)}` : estado === "parcial" ? `pagado ${fmtMoney(pagado)} · falta ${fmtMoney(falta)}` : `${fmtMoney(monto)} por pagar`}
+                                    </div>
+                                  </span>
+                                );
+                              })()
                               : <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 8, fontWeight: 700, fontSize: 12, border: `1px solid ${C.border}`, background: C.white }}>{fmtMoney(v)}</span>}
                           </td>
                         );
