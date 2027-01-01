@@ -174,7 +174,7 @@ export function SubirLiquidacionModal({ registro, trabajadores, currentUser, onS
     </Modal>
   );
 }
-export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuardarRetiroLote, onGuardarLiquidacionRetiro, onGuardarTrabajador, onSubirArchivo, currentUser }) {
+export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuardarRetiroLote, onGuardarLiquidacionRetiro, onGuardarTrabajador, onSubirArchivo, currentUser, onLiquidarAuto }) {
   const [pestana, setPestana] = useState("retirar");
   const [areaFiltro, setAreaFiltro] = useState("");
   const [empresaFiltro, setEmpresaFiltro] = useState("");
@@ -262,16 +262,29 @@ export function RetiroLoteView({ trabajadores, retirosLote, cartasRetiro, onGuar
       const ahora = new Date().toISOString();
       const loteId = uid();
       let n = 0;
+      let conLiq = 0;
+      const sinLiq = [];
       for (const t of seleccionados) {
-        await onGuardarRetiroLote({
+        const reg = {
           id: uid(), loteId, trabajadorId: t.id, nombre: t.nombre, cedula: t.cedula || "", tipoNomina: t.tipoNomina, area: t.area || "Sin asignar", empleador: t.empleador || "",
           fechaRetiro: fecha, causa, retiradoPor: quien, retiradoEn: ahora, liquidacion: null,
-        });
-        await onGuardarTrabajador({ ...t, fechaRetiro: fecha, activo: false, causaRetiro: nombreCausa(causa) });
+        };
+        await onGuardarRetiroLote(reg);
+        const retirado = { ...t, fechaRetiro: fecha, activo: false, causaRetiro: nombreCausa(causa) };
+        await onGuardarTrabajador(retirado);
         n++;
+        // (2026-12-30, a pedido de Fredy) Apenas queda retirado se genera su liquidación (NO PAGADA) con el cálculo de ATLAS; si no se puede, queda «por subir».
+        if (onLiquidarAuto) {
+          try {
+            const x = await onLiquidarAuto(reg, retirado);
+            if (x && x.ok) conLiq++; else sinLiq.push(`${t.nombre} (${x?.error || "no se pudo"})`);
+          } catch (e) { sinLiq.push(`${t.nombre} (${e?.message || e})`); }
+        }
       }
       setSel({});
-      setMensaje(`Listo: ${n} trabajador(es) quedaron retirados con fecha ${fmtFechaISO(fecha)}. Les falta la liquidación: súbela en la pestaña «Liquidaciones por subir».`);
+      setMensaje(onLiquidarAuto
+        ? `Listo: ${n} trabajador(es) quedaron retirados con fecha ${fmtFechaISO(fecha)}. ${conLiq} con su liquidación ya generada (No pagada; se paga desde el Historial → 💳 Pagos).${sinLiq.length ? ` Sin liquidación: ${sinLiq.join("; ")}. Quedan en la pestaña «Liquidaciones por subir».` : ""}`
+        : `Listo: ${n} trabajador(es) quedaron retirados con fecha ${fmtFechaISO(fecha)}. Les falta la liquidación: súbela en la pestaña «Liquidaciones por subir».`);
     } catch (err) {
       setMensaje(`No se pudo terminar el retiro: ${err?.message || err}. Revisa la pestaña «Liquidaciones por subir»: puede haber quedado alguno ya retirado.`);
     } finally {

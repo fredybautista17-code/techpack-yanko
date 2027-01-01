@@ -19495,6 +19495,30 @@ function VacacionesView({ trabajadores, ausencias, faltas, areasNomina, turnos, 
 }
 // (2026-12-24, a pedido de Fredy) Liquidar en ATLAS a un retirado «Falta liquidación»: se guarda la liquidación que calcula ATLAS (misma fórmula de Liquidación de Trabajador), ya Pagada o No pagada,
 // sin subir archivo; después se descarga el recibo (🖨) desde el Historial. El total NO se edita aquí: si algo sale distinto se corrige primero en ATLAS (ingreso, ausencias, etc.).
+// (2026-12-30, a pedido de Fredy) Liquidación de retiro que ATLAS genera sola al retirar (o con «Liquidar todos»): misma cuenta y mismos campos que ✓ Liquidar, siempre NO PAGADA
+// (se paga después, por partes si se quiere, desde 💳 Pagos). Sin fecha de ingreso, sin fecha de retiro, con un cálculo que falla o cruzada con otra liquidación: no genera nada y dice por qué.
+export function armarLiquidacionRetiroAtlas(t, registro, { ausencias, faltas, areasNomina, turnos, liquidacionesRetiro, usuario }) {
+  if (!t) return { ok: false, error: "no encuentro al trabajador" };
+  if (!t.fechaIngreso) return { ok: false, error: "no tiene fecha de ingreso en su ficha" };
+  if (!registro || !registro.fechaRetiro) return { ok: false, error: "el retiro no tiene fecha" };
+  const previas = (liquidacionesRetiro || []).filter((l) => l.trabajadorId === t.id);
+  let calculo;
+  try { calculo = calcularLiquidacionRetiro(t, registro.fechaRetiro, ausencias, faltas, areasNomina, turnos, previas); }
+  catch (e) { return { ok: false, error: `ATLAS no pudo calcularla (${e?.message || e})` }; }
+  const conflicto = previas.find((l) => l.fechaIngreso <= calculo.fechaCorte && calculo.fechaIngreso <= l.fechaCorte);
+  if (conflicto) return { ok: false, error: `ya existe una liquidación entre ${fmtFechaISO(conflicto.fechaIngreso)} y ${fmtFechaISO(conflicto.fechaCorte)} que se cruza` };
+  const liqId = uid();
+  const ahora = new Date().toISOString();
+  return {
+    ok: true,
+    total: Number(calculo.totalAPagar) || 0,
+    liquidacion: {
+      id: liqId, trabajadorId: t.id, nombre: t.nombre, tipoNomina: t.tipoNomina, area: t.area || "Sin asignar", empleador: t.empleador || "",
+      ...calculo, estadoPago: "no_pagada", pagadaEn: "", notaLiquidacion: "", generadaEn: ahora, origen: "retiro_lote", loteRetiroId: registro.loteId || "", liquidadaEnAtlas: true, generadaAutomaticamente: true,
+    },
+    registro: { ...registro, liquidacion: { liquidacionId: liqId, origen: "atlas", fecha: today(), total: Number(calculo.totalAPagar) || 0, nota: "", subidaPor: usuario || "", subidaEn: ahora, automatica: true } },
+  };
+}
 function LiquidarEnAtlasModal({ registro, trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro, currentUser, onGuardarLiquidacionRetiro, onGuardarRetiroLote, onClose }) {
   const r = registro;
   const t = trabajadores.find((x) => x.id === r.trabajadorId);
@@ -19567,7 +19591,7 @@ function LiquidarEnAtlasModal({ registro, trabajadores, ausencias, faltas, areas
     </Modal>
   );
 }
-function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote, onSubirArchivo, ausencias, faltas, liquidacionesRetiro, prestamos, areasNomina, turnos, onGuardarLiquidacionRetiro, onGuardarTrabajador, onGuardarAusencia, onCambiarEstadoPagoLiquidacion, onCambiarEmpleadorLiquidacion, onCambiarVacacionesContinuan, onBorrarLiquidacionRetiro, currentUser }) {
+function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote, onSubirArchivo, ausencias, faltas, liquidacionesRetiro, prestamos, areasNomina, turnos, onGuardarLiquidacionRetiro, onGuardarTrabajador, onGuardarAusencia, onCambiarEstadoPagoLiquidacion, onCambiarEmpleadorLiquidacion, onCambiarVacacionesContinuan, onBorrarLiquidacionRetiro, currentUser, onLiquidarAuto }) {
   const [areaFiltro, setAreaFiltro] = useState("");
   const [trabajadorId, setTrabajadorId] = useState("");
   const [fechaRetiro, setFechaRetiro] = useState("");
@@ -19605,6 +19629,8 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
   const [subiendoLiq, setSubiendoLiq] = useState(null);
   const [liquidandoReg, setLiquidandoReg] = useState(null);
   // (2026-12-29, a pedido de Fredy) Pagos parciales por concepto con recibo por pago: id de la liquidación abierta y si se está programando.
+  const [liquidandoTodos, setLiquidandoTodos] = useState(false);
+  const [resultadoLiqTodos, setResultadoLiqTodos] = useState(null);
   const [pagosLiqId, setPagosLiqId] = useState(null);
   const [programandoLiqId, setProgramandoLiqId] = useState(null);
   // Carga masiva de retiros historicos (ver mas abajo) -- helpers arriba,
@@ -19654,6 +19680,23 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
     m.calculos = calculos; // (2026-12-28) desglose completo del estimado, solo para el Excel del Historial
     return m;
   }, [retirosLote, trabajadores, ausencias, faltas, areasNomina, turnos, liquidacionesRetiro]);
+  // (2026-12-30, a pedido de Fredy) Genera de una vez la liquidación de todos los retirados que siguen sin liquidación (cada una queda NO PAGADA, con el total que calcula ATLAS).
+  async function liquidarTodos() {
+    if (!onLiquidarAuto || !pendientesLiqTodos.length || liquidandoTodos) return;
+    if (!window.confirm(`¿Generar la liquidación de ${pendientesLiqTodos.length} retirado(s) que siguen sin liquidación? Cada una queda como NO PAGADA con el total que calcula ATLAS; después se paga (por partes si quieres) desde 💳 Pagos. No cambia a quienes ya tienen liquidación.`)) return;
+    setLiquidandoTodos(true);
+    setResultadoLiqTodos(null);
+    let ok = 0;
+    const fallos = [];
+    for (const r of pendientesLiqTodos) {
+      try {
+        const x = await onLiquidarAuto(r);
+        if (x && x.ok) ok++; else fallos.push(`${r.nombre}: ${x?.error || "no se pudo"}`);
+      } catch (e) { fallos.push(`${r.nombre}: ${e?.message || e}`); }
+    }
+    setResultadoLiqTodos({ ok, fallos });
+    setLiquidandoTodos(false);
+  }
   const pendientesDeTotales = pendientesLiqTodos
     .filter((r) => !anioFiltroHistorial || (r.fechaRetiro || "").slice(0, 4) === anioFiltroHistorial)
     .filter((r) => !areaFiltro || (r.area || "Sin asignar") === areaFiltro)
@@ -19936,6 +19979,18 @@ function LiquidacionRetiroView({ trabajadores, retirosLote, onGuardarRetiroLote,
               {pendientesLiqTodos.length} retirado(s) con falta de liquidación en total
               {totalEstimadoPendientes > 0 ? ` · estimado de los pendientes: ${fmtMoney(totalEstimadoPendientes)}${sinEstimarPendientes ? ` (${sinEstimarPendientes} sin estimar por falta de fecha de ingreso)` : ""}` : ""}
               {pendientesLiq.length !== pendientesLiqTodos.length ? ` · se muestran ${pendientesLiq.length} con los filtros de arriba (quita año, área, empresa, buscador o estado para ver todos)` : " · todos se muestran abajo"}.
+              {onLiquidarAuto && (
+                <div style={{ marginTop: 8 }}>
+                  <Btn small onClick={liquidarTodos} disabled={liquidandoTodos}>{liquidandoTodos ? "Generando liquidaciones…" : `✓ Liquidar todos (${pendientesLiqTodos.length})`}</Btn>
+                  <span style={{ marginLeft: 8, fontWeight: 600, color: C.slate }}>Queda cada una como NO PAGADA, lista para pagar por partes en 💳 Pagos.</span>
+                </div>
+              )}
+            </div>
+          )}
+          {resultadoLiqTodos && (
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: resultadoLiqTodos.fallos.length ? C.amber : C.green, background: resultadoLiqTodos.fallos.length ? C.amberBg : C.greenBg, borderRadius: 8, padding: "8px 12px", marginBottom: 12, maxWidth: 820 }}>
+              {resultadoLiqTodos.ok} liquidación(es) generada(s) como NO PAGADA.
+              {resultadoLiqTodos.fallos.length > 0 && ` No se pudo con ${resultadoLiqTodos.fallos.length}: ${resultadoLiqTodos.fallos.join(" · ")}. Siguen como «falta liquidación»: complétales lo que falta o usa ✓ Liquidar / 📎 Subir.`}
             </div>
           )}
           <div style={{ display: "flex", gap: 14, marginBottom: 14, flexWrap: "wrap" }}>
@@ -21388,6 +21443,15 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   // (2026-12-29) Programación de pagos, pagos reales y recibos: se guardan en la misma liquidación (campos programacion, pagos, estadoPago, pagadaEn).
   async function actualizarLiquidacionPrestaciones(id, patch) { await fsSave("nomina_liquidaciones_prestaciones", id, patch); }
   async function guardarRetiroLote(r) { await fsSave("nomina_retiros_lote", r.id, r); }
+  // (2026-12-30, a pedido de Fredy) Genera la liquidación de retiro de ATLAS (NO PAGADA) de un retirado y marca su registro de Retiro en lote como liquidado.
+  async function liquidarRetiroAutomatico(reg, trab) {
+    const t = trab || trabajadores.find((x) => x.id === reg.trabajadorId);
+    const r = armarLiquidacionRetiroAtlas(t, reg, { ausencias, faltas: faltasSinJustificar, areasNomina, turnos, liquidacionesRetiro, usuario: currentUser?.name || currentUser?.username || "" });
+    if (!r.ok) return r;
+    await guardarLiquidacionRetiro(r.liquidacion);
+    await guardarRetiroLote(r.registro);
+    return { ok: true, total: r.total };
+  }
   async function subirArchivoLiquidacionRetiro(f) {
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -21402,7 +21466,12 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
   // (2026-09-26, a pedido de Fredy) Borrar una liquidacion de retiro del
   // Historial -- pensado para corregir duplicados (por ejemplo si se guardo
   // la misma liquidacion dos veces por error).
-  async function borrarLiquidacionRetiro(id) { await fsDelete("nomina_liquidaciones_retiro", id); }
+  // (2026-12-30) Si la liquidación borrada era la que ATLAS generó para un retiro en lote, ese retiro vuelve a «falta liquidación» para poder generarla de nuevo.
+  async function borrarLiquidacionRetiro(id) {
+    await fsDelete("nomina_liquidaciones_retiro", id);
+    const reg = (retirosLote || []).find((r) => r.liquidacion && r.liquidacion.liquidacionId === id && r.liquidacion.origen === "atlas");
+    if (reg) await guardarRetiroLote({ ...reg, liquidacion: null });
+  }
   // (2026-09-26, a pedido de Fredy) Cambiar una liquidacion de retiro de
   // "No pagada" a "Pagada" (o viceversa, por si se equivoca) desde el
   // Historial -- ver LiquidacionRetiroView.
@@ -21803,9 +21872,9 @@ export default function ModuloNomina({ currentUser, onVolver, onLogout, soloNove
           {subView === "novedades_tns" && !areaLider && !soloNovedades && <NovedadesTNSView trabajadores={trabajadores} />}
           {subView === "comparar_tns" && !areaLider && !soloNovedades && <CompararNominaTNSView trabajadores={trabajadores} liquidacionesF={liquidacionesF} liquidacionesFD={liquidacionesFD} liquidacionesD={liquidacionesD} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "novedades_quincena" && !areaLider && !soloNovedades && <NovedadesQuincenaView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} turnos={turnos} motivosDisponibles={nombresMotivosDisponibles} currentUser={currentUser} onGuardarAusencia={guardarAusencia} onGuardarPrestamo={guardarPrestamo} />}
-          {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} retirosLote={retirosLote} onGuardarRetiroLote={guardarRetiroLote} onSubirArchivo={subirArchivoLiquidacionRetiro} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} />}
+          {subView === "liquidacion_retiro" && !areaLider && (!soloNovedades || soloLiquidaciones) && <LiquidacionRetiroView trabajadores={trabajadores} retirosLote={retirosLote} onGuardarRetiroLote={guardarRetiroLote} onSubirArchivo={subirArchivoLiquidacionRetiro} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} prestamos={prestamos} areasNomina={areasNomina} turnos={turnos} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onGuardarAusencia={guardarAusencia} onCambiarEstadoPagoLiquidacion={cambiarEstadoPagoLiquidacion} onCambiarEmpleadorLiquidacion={cambiarEmpleadorLiquidacion} onCambiarVacacionesContinuan={cambiarVacacionesContinuanLiquidacion} onBorrarLiquidacionRetiro={borrarLiquidacionRetiro} currentUser={currentUser} onLiquidarAuto={liquidarRetiroAutomatico} />}
           {subView === "dias_no_justificados" && !areaLider && (!soloNovedades || soloLiquidaciones) && <DiasNoJustificadosView trabajadores={trabajadores} faltas={faltasSinJustificar} ausencias={ausencias} motivosDisponibles={nombresMotivosDisponibles} onJustificarFalta={justificarFaltaDesdeNomina} onLimpiarFaltaJustificada={limpiarFaltaYaJustificada} areasNomina={areasNomina} />}
-          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView trabajadores={trabajadores} retirosLote={retirosLote} cartasRetiro={cartasRetiro} onGuardarRetiroLote={guardarRetiroLote} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onSubirArchivo={subirArchivoLiquidacionRetiro} currentUser={currentUser} />}
+          {subView === "retiro_lote" && !areaLider && (!soloNovedades || soloLiquidaciones) && <RetiroLoteView onLiquidarAuto={liquidarRetiroAutomatico} trabajadores={trabajadores} retirosLote={retirosLote} cartasRetiro={cartasRetiro} onGuardarRetiroLote={guardarRetiroLote} onGuardarLiquidacionRetiro={guardarLiquidacionRetiro} onGuardarTrabajador={guardarTrabajador} onSubirArchivo={subirArchivoLiquidacionRetiro} currentUser={currentUser} />}
           {subView === "prestaciones_pagar" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestacionesPagarView trabajadores={trabajadores} ausencias={ausencias} faltas={faltasSinJustificar} liquidacionesRetiro={liquidacionesRetiro} areasNomina={areasNomina} turnos={turnos} liquidaciones={prestacionesLiq} onGuardarLiquidacion={guardarLiquidacionPrestaciones} onCambiarEstadoPago={cambiarEstadoPagoPrestaciones} onBorrarLiquidacion={borrarLiquidacionPrestaciones} onActualizarLiquidacion={actualizarLiquidacionPrestaciones} currentUser={currentUser} />}
           {subView === "provision_liquidaciones" && !areaLider && (!soloNovedades || soloLiquidaciones) && <ProvisionLiquidacionesView trabajadores={trabajadores} ausencias={ausencias} areasNomina={areasNomina} turnos={turnos} />}
           {subView === "prestamos" && !areaLider && (!soloNovedades || soloLiquidaciones) && <PrestamosView trabajadores={trabajadores} prestamos={prestamos} onGuardar={guardarPrestamo} onBorrar={borrarPrestamo} currentUser={currentUser} />}
